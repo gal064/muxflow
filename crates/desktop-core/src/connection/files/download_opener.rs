@@ -51,19 +51,54 @@ fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     launch("/usr/bin/open", &["-R"], path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn open_with_default_application(path: &Path) -> Result<(), String> {
+    open_with_explorer(path, false)
+}
+
+#[cfg(windows)]
+fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    open_with_explorer(path, true)
+}
+
+#[cfg(windows)]
+fn open_with_explorer(path: &Path, reveal: bool) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+
+    let mut command = Command::new("explorer.exe");
+    if reveal {
+        command.arg(format!("/select,{}", path.display()));
+    } else {
+        command.arg(path);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+        .spawn()
+        .map_err(|error| format!("could not open the download with Explorer: {error}"))?;
+    Ok(())
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn open_with_default_application(path: &Path) -> Result<(), String> {
     launch("xdg-open", &[], path)
 }
 
 /// No `xdg` verb selects a file, so the parent directory is the closest honest
 /// answer on this platform.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     launch("xdg-open", &[], path.parent().unwrap_or(path))
 }
 
+<<<<<<< HEAD
 fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
+=======
+#[cfg(all(not(target_os = "macos"), not(windows)))]
+fn xdg_open(target: &Path) -> Result<(), String> {
+>>>>>>> 088b550a (add Windows remote client compatibility)
     use std::process::{Command, Stdio};
 
     // The opener runs detached, so a file moved or deleted since the download
@@ -84,6 +119,10 @@ fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
 
 /// Starts a program without waiting for it, and waits on a thread of its own:
 /// a child nobody waits for stays a zombie until the app exits.
+<<<<<<< HEAD
+=======
+#[cfg(all(not(target_os = "macos"), not(windows)))]
+>>>>>>> 088b550a (add Windows remote client compatibility)
 fn spawn_reaped(mut command: std::process::Command) -> std::io::Result<u32> {
     let mut child = command.spawn()?;
     let pid = child.id();

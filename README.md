@@ -132,6 +132,17 @@ curl -fsSL https://github.com/gal064/muxflow/releases/latest/download/install.sh
 For Android, install the APK from the
 [releases page](https://github.com/gal064/muxflow/releases/latest).
 
+## Windows remote client
+
+The Windows build is a remote-first client. It manages tmux sessions on Linux,
+macOS, or WSL2 through OpenSSH and does not start a local `muxflow-host` or
+local tmux server. Install the Windows OpenSSH Client, make sure `ssh
+<host>` works in PowerShell, and install `muxflow-host` on each remote host.
+The client uses the same SSH keys, agent, and config aliases as OpenSSH.
+
+Windows-specific build and connection notes are in
+[Windows remote client](./docs/windows.md).
+
 ## Connect to a remote machine
 
 1. Make sure tmux 3.3 or newer is installed on the remote machine.

@@ -4,12 +4,14 @@ use std::{
     ffi::OsStr,
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -518,6 +520,7 @@ fn stream_download(
         }
     }
     output.sync_all().map_err(|error| error.to_string())?;
+    #[cfg(unix)]
     if !descriptor.folder_archive {
         output
             .set_permissions(fs::Permissions::from_mode(descriptor.mode & 0o777))

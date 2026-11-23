@@ -14,10 +14,22 @@ mod clipboard_staging;
 #[cfg(windows)]
 #[path = "files/clipboard_staging_windows.rs"]
 mod clipboard_staging;
+#[cfg(not(windows))]
+mod destination_lease;
+#[cfg(windows)]
+#[path = "files/destination_lease_windows.rs"]
 mod destination_lease;
 pub mod download_manager;
+#[cfg(not(windows))]
+mod download_naming;
+#[cfg(windows)]
+#[path = "files/download_naming_windows.rs"]
 mod download_naming;
 pub mod download_opener;
+#[cfg(not(windows))]
+mod local_destination;
+#[cfg(windows)]
+#[path = "files/local_destination_windows.rs"]
 mod local_destination;
 #[cfg(not(windows))]
 mod local_staging;

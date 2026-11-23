@@ -1,6 +1,10 @@
 use std::{
     io::Write,
+<<<<<<< HEAD
     os::fd::{AsRawFd, RawFd},
+=======
+    process::ChildStdin,
+>>>>>>> 088b550a (add Windows remote client compatibility)
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -9,6 +13,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(not(windows))]
+use std::os::fd::{AsRawFd, RawFd};
 
 use tmux_agent_protocol::{v1, write_frame_sync};
 
@@ -137,7 +144,7 @@ impl ControlWriterHandle {
         Self::start_with_epoch(stdin, name, input_epoch)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     pub(super) fn start_with<W>(writer: W, name: &str) -> Result<Self, String>
     where
         W: Write + AsRawFd + Send + 'static,
@@ -145,9 +152,40 @@ impl ControlWriterHandle {
         Self::start_with_epoch(writer, name, 0)
     }
 
+    #[cfg(all(test, windows))]
+    pub(super) fn start_with<W>(writer: W, name: &str) -> Result<Self, String>
+    where
+        W: Write + Send + 'static,
+    {
+        Self::start_with_epoch(writer, name, 0)
+    }
+
+    #[cfg(not(windows))]
     fn start_with_epoch<W>(writer: W, name: &str, input_epoch: u64) -> Result<Self, String>
     where
         W: Write + AsRawFd + Send + 'static,
+    {
+        let (sender, receiver) = mpsc::sync_channel(CONTROL_WRITE_QUEUE);
+        let closed = Arc::new(AtomicBool::new(false));
+        let writer_closed = Arc::clone(&closed);
+        let depth = ControlQueueDepth::default();
+        let writer_depth = depth.clone();
+        thread::Builder::new()
+            .name(format!("host-control-writer-{name}"))
+            .spawn(move || run_control_writer(writer, receiver, writer_closed, writer_depth))
+            .map_err(|error| format!("failed to start host control writer: {error}"))?;
+        Ok(Self {
+            sender,
+            closed,
+            depth,
+            input_epoch: InputConnectionEpoch::new(input_epoch),
+        })
+    }
+
+    #[cfg(windows)]
+    fn start_with_epoch<W>(writer: W, name: &str, input_epoch: u64) -> Result<Self, String>
+    where
+        W: Write + Send + 'static,
     {
         let (sender, receiver) = mpsc::sync_channel(CONTROL_WRITE_QUEUE);
         let closed = Arc::new(AtomicBool::new(false));
@@ -270,6 +308,7 @@ impl ControlWriterHandle {
     }
 }
 
+#[cfg(not(windows))]
 fn run_control_writer<W>(
     mut writer: W,
     receiver: mpsc::Receiver<ControlWrite>,
@@ -311,6 +350,39 @@ fn run_control_writer<W>(
     closed.store(true, Ordering::Release);
 }
 
+#[cfg(windows)]
+fn run_control_writer<W>(
+    mut writer: W,
+    receiver: mpsc::Receiver<ControlWrite>,
+    closed: Arc<AtomicBool>,
+    depth: ControlQueueDepth,
+) where
+    W: Write,
+{
+    while let Ok(command) = receiver.recv() {
+        let measurement = depth.dequeued(command.measurement);
+        let result = write_until(&mut writer, &command.bytes, command.deadline, &closed);
+        let poisoned = result.is_err();
+        let result = result.map(|()| measurement.finish());
+        let _ = command.completion.send(result);
+        if poisoned {
+            closed.store(true, Ordering::Release);
+            while let Ok(pending) = receiver.try_recv() {
+                let _ = depth.dequeued(pending.measurement);
+                let _ = pending.completion.send(Err(
+                    "host bridge control writer is poisoned after a physical write failure".into(),
+                ));
+            }
+            break;
+        }
+        if closed.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    closed.store(true, Ordering::Release);
+}
+
+#[cfg(not(windows))]
 fn set_nonblocking(fd: RawFd) -> Result<(), String> {
     // SAFETY: fcntl receives a live descriptor and does not retain it.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -324,6 +396,7 @@ fn set_nonblocking(fd: RawFd) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn write_until(
     writer: &mut impl Write,
     fd: RawFd,
@@ -363,7 +436,32 @@ fn write_until(
     writer.flush().map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn write_until(
+    writer: &mut impl Write,
+    bytes: &[u8],
+    deadline: Instant,
+    closed: &AtomicBool,
+) -> Result<(), String> {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        if closed.load(Ordering::Acquire) {
+            return Err("host bridge control writer was cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("host request timed out while writing to the bridge".into());
+        }
+        match writer.write(&bytes[offset..]) {
+            Ok(0) => return Err("host bridge control pipe closed during write".into()),
+            Ok(written) => offset += written,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    writer.flush().map_err(|error| error.to_string())
+}
+
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use std::{fs::File, os::fd::FromRawFd, sync::Mutex};
