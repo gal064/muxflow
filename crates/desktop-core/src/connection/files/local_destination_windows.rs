@@ -23,9 +23,7 @@ pub(super) struct ReservedDestination {
 }
 pub(super) struct PreparedDestination {
     _reservation: Arc<ReservedDestination>,
-    directory_path: PathBuf,
     final_display: PathBuf,
-    final_name: std::ffi::OsString,
     partial_path: PathBuf,
     overwrite_identity: Option<FileIdentity>,
     collision: DownloadCollisionPolicy,
@@ -91,8 +89,6 @@ impl ReservedDestination {
     pub(super) fn final_path(&self) -> &Path {
         &self.final_display
     }
-    #[cfg(test)]
-    fn release_as(&self, _owner: Uuid) {}
 }
 
 impl PreparedDestination {
@@ -119,9 +115,7 @@ impl PreparedDestination {
         fs::remove_file(probe).map_err(|error| error.to_string())?;
         Ok(Self {
             _reservation: reserved.clone(),
-            directory_path: reserved.directory_path.clone(),
             final_display: reserved.final_display.clone(),
-            final_name: reserved.final_name.clone(),
             partial_path,
             overwrite_identity: reserved.overwrite_identity,
             collision: reserved.collision,

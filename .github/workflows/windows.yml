@@ -19,10 +19,22 @@ jobs:
         with:
           toolchain: 1.97.1
           components: rustfmt, clippy
+      - name: Windows toolchain diagnostics
+        shell: pwsh
+        run: |
+          rustc -vV
+          cargo -vV
+          if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
+            throw 'OpenSSH Client is missing from the Windows runner'
+          }
+          ssh.exe -V
       - name: Rust formatting
         shell: pwsh
         run: cargo fmt --all -- --check
-      - name: Windows compile
+      - name: Windows desktop-core compile
+        shell: pwsh
+        run: cargo check --locked -p desktop-core
+      - name: Windows desktop compile
         shell: pwsh
         run: cargo check --locked -p muxflow-gpui
       - name: Windows package

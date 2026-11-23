@@ -12,10 +12,15 @@ $env:CARGO_TARGET_DIR = $target
 
 cargo build --locked --release -p muxflow-gpui
 
+$binary = Join-Path $target 'release\muxflow-gpui.exe'
+if (-not (Test-Path $binary)) {
+    throw "Windows desktop binary was not produced at $binary"
+}
+
 $package = Join-Path $output "muxflow-$version-windows-x86_64"
 if (Test-Path $package) { Remove-Item -Recurse -Force $package }
 New-Item -ItemType Directory -Force -Path (Join-Path $package 'bin') | Out-Null
-Copy-Item (Join-Path $target 'release\muxflow-gpui.exe') (Join-Path $package 'bin\muxflow.exe')
+Copy-Item $binary (Join-Path $package 'bin\muxflow.exe')
 Copy-Item 'LICENSE' (Join-Path $package 'LICENSE')
 Copy-Item 'README.md' (Join-Path $package 'README.md')
 
