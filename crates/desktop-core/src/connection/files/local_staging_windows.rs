@@ -7,7 +7,6 @@ use std::{
 use super::identity_component;
 
 pub(super) struct LocalOwnedDirectory {
-    file: File,
     path: PathBuf,
     identity: (u64, u64),
 }
@@ -36,17 +35,12 @@ impl LocalOwnedDirectory {
     }
 
     fn open_path(path: &Path, label: &str) -> Result<Self, String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|error| format!("could not open {label}: {error}"))?;
-        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        let metadata =
+            fs::metadata(path).map_err(|error| format!("could not open {label}: {error}"))?;
         if !metadata.is_dir() {
             return Err(format!("{label} is not a directory"));
         }
         Ok(Self {
-            file,
             path: path.to_owned(),
             identity: (
                 identity_component(metadata.len(), "directory size").unwrap_or_default(),

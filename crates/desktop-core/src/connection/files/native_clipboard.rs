@@ -128,9 +128,30 @@ pub async fn read_native_terminal_clipboard() -> Result<Option<Value>, String> {
 
 #[cfg(windows)]
 fn read_windows_clipboard() -> Result<Option<Value>, String> {
-    use clipboard_rs::{Clipboard, ContentFormat};
+    use clipboard_rs::{Clipboard, ContentFormat, common::RustImage};
+    use serde_json::json;
 
     with_clipboard(|clipboard| {
+        if clipboard.has(ContentFormat::Files) {
+            let uris = clipboard
+                .get_files()
+                .map_err(|error| format!("read native clipboard files: {error}"))?;
+            if !uris.is_empty() {
+                return Ok(Some(json!({ "kind": "files", "uris": uris })));
+            }
+        }
+
+        if clipboard.has(ContentFormat::Image) {
+            let image = clipboard
+                .get_image()
+                .map_err(|error| format!("read native clipboard image: {error}"))?;
+            let png = image
+                .to_png()
+                .map_err(|error| format!("encode native clipboard image as PNG: {error}"))?;
+            let staged = super::clipboard_staging::stage_clipboard_png(png.get_bytes())?;
+            return Ok(Some(json!({ "kind": "image", "staged": staged })));
+        }
+
         if !clipboard.has(ContentFormat::Text) {
             return Ok(None);
         }
