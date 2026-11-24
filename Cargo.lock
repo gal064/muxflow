@@ -1096,8 +1096,12 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
+<<<<<<< HEAD
  "windows 0.62.2",
  "wl-clipboard-rs",
+=======
+ "windows 0.59.0",
+>>>>>>> ffb18a35 (update lockfile for Windows target dependencies)
  "x11rb",
 ]
 
