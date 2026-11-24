@@ -16,7 +16,6 @@ use super::{
 pub(super) struct ReservedDestination {
     directory_path: PathBuf,
     final_display: PathBuf,
-    final_name: std::ffi::OsString,
     overwrite_identity: Option<FileIdentity>,
     collision: DownloadCollisionPolicy,
     _lease: DestinationLease,
@@ -78,7 +77,6 @@ impl ReservedDestination {
         Ok(Self {
             directory_path: directory_path.clone(),
             final_display: directory_path.join(&reserved.final_name),
-            final_name: reserved.final_name,
             overwrite_identity: reserved.overwrite_identity,
             collision,
             _lease: reserved.lease,
@@ -136,7 +134,8 @@ impl PreparedDestination {
     }
     pub(super) fn cleanup_partial(&self) -> Result<(), String> {
         match fs::remove_file(&self.partial_path) {
-            Ok(()) | Err(_) if !self.partial_path.exists() => Ok(()),
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(format!("local partial cleanup failed: {error}")),
         }
     }

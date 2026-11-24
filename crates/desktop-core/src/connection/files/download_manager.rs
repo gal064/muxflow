@@ -2,7 +2,6 @@ use crate::platform::{AppPaths, EventSink};
 use std::{
     collections::VecDeque,
     ffi::OsStr,
-    fs,
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -10,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 

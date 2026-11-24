@@ -46,7 +46,7 @@ pub trait ActivationSink: Send + Sync + 'static {
     fn emit_activation(&self, payload: serde_json::Value);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn deliver_activation(sink: &dyn ActivationSink, route: NotificationRoute) {
     sink.focus_main_window();
     sink.emit_activation(serde_json::json!({

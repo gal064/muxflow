@@ -35,6 +35,7 @@ mod local_destination;
 mod local_staging;
 #[cfg(windows)]
 #[path = "files/local_staging_windows.rs"]
+#[allow(dead_code)]
 mod local_staging;
 #[cfg(test)]
 mod manager_acceptance;

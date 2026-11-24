@@ -114,14 +114,14 @@ pub async fn read_native_terminal_clipboard() -> Result<Option<Value>, String> {
             .await
             .map_err(|error| format!("native clipboard worker failed: {error}"))?
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
-        #[cfg(windows)]
-        {
-            return crate::platform::spawn_blocking(read_windows_clipboard)
-                .await
-                .map_err(|error| format!("native clipboard worker failed: {error}"))?;
-        }
+        return crate::platform::spawn_blocking(read_windows_clipboard)
+            .await
+            .map_err(|error| format!("native clipboard worker failed: {error}"))?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
         Ok(None)
     }
 }
