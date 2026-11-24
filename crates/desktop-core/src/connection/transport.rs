@@ -242,7 +242,7 @@ pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
 fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command {
     let mut command = Command::new("ssh");
     if let Some(path) = config_path {
-        command.arg("-F").arg(path);
+        command.arg("-F").arg(ssh_config_path_arg(path));
     }
     command.args([
         "-o",
@@ -260,6 +260,23 @@ fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command 
         &format!("ConnectTimeout={seconds}"),
     ]);
     command
+}
+
+#[cfg(windows)]
+fn ssh_config_path_arg(path: &str) -> PathBuf {
+    let candidate = PathBuf::from(path);
+    if candidate.is_dir() {
+        let config = candidate.join("config");
+        if config.is_file() {
+            return config;
+        }
+    }
+    candidate
+}
+
+#[cfg(not(windows))]
+fn ssh_config_path_arg(path: &str) -> PathBuf {
+    PathBuf::from(path)
 }
 
 /// Options that suit the interactive control lane and only that lane.
