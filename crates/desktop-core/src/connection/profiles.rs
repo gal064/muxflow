@@ -221,6 +221,14 @@ impl ProfileStore {
 
 fn normalize_and_validate(value: &mut PersistedProfiles) -> Result<(), String> {
     if value.profiles.is_empty() {
+        #[cfg(windows)]
+        {
+            if value.last_profile_id.is_some() {
+                return Err("last host profile does not exist".into());
+            }
+            return Ok(());
+        }
+        #[cfg(not(windows))]
         return Err("profile list cannot be empty".into());
     }
     let mut ids = HashSet::new();
@@ -375,6 +383,16 @@ mod tests {
                 && profile.shown
         }));
         drop(value);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_can_start_with_no_saved_hosts() {
+        let root = std::env::temp_dir().join(format!("muxflow-empty-profiles-{}", Uuid::new_v4()));
+        let store = ProfileStore::load(root.join("profiles.json")).unwrap();
+        let value = list_host_profiles(&store).unwrap();
+        assert!(value["profiles"].as_array().is_some_and(Vec::is_empty));
         fs::remove_dir_all(root).unwrap();
     }
 
