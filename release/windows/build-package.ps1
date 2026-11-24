@@ -27,5 +27,11 @@ Copy-Item 'README.md' (Join-Path $package 'README.md')
 $archive = Join-Path $output "muxflow-$version-windows-x86_64.zip"
 if (Test-Path $archive) { Remove-Item -Force $archive }
 Compress-Archive -Path $package -DestinationPath $archive
-Get-FileHash $archive -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($archive))" } | Set-Content "$archive.sha256"
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $digest = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '').ToLowerInvariant()
+} finally {
+    $sha256.Dispose()
+}
+"$digest  $([IO.Path]::GetFileName($archive))" | Set-Content "$archive.sha256"
 Write-Output $archive
