@@ -56,6 +56,23 @@ tmux new-window -d -P -F '#{pane_id}' -n <name> -c <dir> "claude 'TASK'"   # als
 In chat mode, `@muxflow-chat-session` on the pane holds the session id once the
 first turn starts.
 
+## Resume a past session
+
+`sessions.json` in the state directory lists the sessions Muxflow has seen,
+closed ones included. Search it by title, workspace, or folder, newest first:
+
+```sh
+jq -r '.entries | sort_by(-.lastActiveAt)[] | select((.title + " " + .workspaceName + " " + .cwd) | test("QUERY"; "i")) | [(.lastActiveAt/1000 | strflocaltime("%F %R")), .adapterId, .nativeSessionId, .cwd, .title] | @tsv' ~/.local/state/muxflow/sessions.json | head
+```
+
+If the title does not settle it, grep the transcripts (see Read an agent) and
+read the latest turns to confirm. If its id is in `agents.json` it is still
+running: read or message that pane instead. Otherwise resume it in its folder:
+
+```sh
+tmux new-window -d -P -F '#{pane_id}' -n <name> -c <cwd> "claude --resume <id>"   # also: codex resume <id>, pi --session <id>, opencode --session <id>
+```
+
 ## Message an agent
 
 **Terminal pane** (pi, OpenCode, and any agent in Terminal mode): `tmux send-keys -t <pane> -l 'MESSAGE'`, then
