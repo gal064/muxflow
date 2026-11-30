@@ -62,11 +62,12 @@ first turn starts.
 closed ones included. Search it by title, workspace, or folder, newest first:
 
 ```sh
-jq -r '.entries | sort_by(-.lastActiveAt)[] | select((.title + " " + .workspaceName + " " + .cwd) | test("QUERY"; "i")) | [(.lastActiveAt/1000 | strflocaltime("%F %R")), .adapterId, .nativeSessionId, .cwd, .title] | @tsv' ~/.local/state/muxflow/sessions.json | head
+jq -r '.entries | sort_by(-.lastActiveAt)[] | select(.hidden | not) | select((.title + " " + .workspaceName + " " + .cwd) | test("QUERY"; "i")) | [(.lastActiveAt/1000 | strflocaltime("%F %R")), .adapterId, .nativeSessionId, .cwd, .title] | @tsv' ~/.local/state/muxflow/sessions.json | head
 ```
 
 If the title does not settle it, grep the transcripts (see Read an agent) and
-read the latest turns to confirm. Then resume in its folder:
+read the latest turns to confirm. If its id is in `agents.json` it is still
+running: read or message that pane instead. Otherwise resume it in its folder:
 
 ```sh
 tmux new-window -d -P -F '#{pane_id}' -n <name> -c <cwd> "claude --resume <id>"   # also: codex resume <id>, pi --session <id>, opencode --session <id>
