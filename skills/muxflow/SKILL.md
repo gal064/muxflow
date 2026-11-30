@@ -62,7 +62,7 @@ first turn starts.
 closed ones included. Search it by title, workspace, or folder, newest first:
 
 ```sh
-jq -r '.entries | sort_by(-.lastActiveAt)[] | select(.hidden | not) | select((.title + " " + .workspaceName + " " + .cwd) | test("QUERY"; "i")) | [(.lastActiveAt/1000 | strflocaltime("%F %R")), .adapterId, .nativeSessionId, .cwd, .title] | @tsv' ~/.local/state/muxflow/sessions.json | head
+jq -r '.entries | sort_by(-.lastActiveAt)[] | select((.title + " " + .workspaceName + " " + .cwd) | test("QUERY"; "i")) | [(.lastActiveAt/1000 | strflocaltime("%F %R")), .adapterId, .nativeSessionId, .cwd, .title] | @tsv' ~/.local/state/muxflow/sessions.json | head
 ```
 
 If the title does not settle it, grep the transcripts (see Read an agent) and
