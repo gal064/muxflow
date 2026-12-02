@@ -3308,3 +3308,33 @@ fn agents_json_is_byte_identical_with_and_without_a_reply_message() {
     assert!(!with.to_string().contains("must not be persisted"));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn late_codex_session_end_after_its_pane_closed_leaves_no_ghost_row() {
+    let runtime = runtime("late-session-end");
+    let live = topology("codex");
+    runtime
+        .ingest_hook_with_context(&event("start", 0, "SessionStart"), "server-a", Some(&live))
+        .unwrap();
+    assert_eq!(runtime.snapshot_for("server-a").agents.len(), 1);
+
+    // The pane closes and its agent is retired before Codex's exit hook lands.
+    let closed = tmux_control::TmuxSnapshot::default();
+    runtime.reconcile_topology(&closed, "server-a").unwrap();
+    assert!(runtime.snapshot_for("server-a").agents.is_empty());
+    let generation = runtime.snapshot_for("server-a").generation;
+
+    for topology in [Some(&closed), None] {
+        assert!(matches!(
+            runtime.ingest_hook_with_context(
+                &event(&format!("end-{}", topology.is_some()), 0, "SessionEnd"),
+                "server-a",
+                topology,
+            ),
+            Err(HookIngestFailure::Superseded)
+        ));
+    }
+    let snapshot = runtime.snapshot_for("server-a");
+    assert!(snapshot.agents.is_empty());
+    assert_eq!(snapshot.generation, generation);
+}
