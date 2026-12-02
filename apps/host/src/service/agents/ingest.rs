@@ -549,6 +549,29 @@ impl AgentRuntime {
                 }
             }
         }
+        // A session's end never creates its agent. Codex sends SessionEnd as
+        // it exits, often after its pane has closed and its record has been
+        // retired; a record made from it has no pane and lingers as a ghost
+        // row until the next topology change.
+        if parsed.event_name == "SessionEnd" && session_record_ids.is_empty() {
+            crate::diagnostics::record_lifecycle_decision(crate::diagnostics::LifecycleDecision {
+                input_origin: "unknown",
+                pane_id: &event.pane_id,
+                agent_id: &agent_id,
+                event: "SessionEnd",
+                child: codex_session_child_event,
+                has_session_id: !native_session_id.is_empty(),
+                has_turn_id: false,
+                session_relation: session_relation(session_authority),
+                turn_relation: "unknown",
+                authority: "superseded",
+                lifecycle_before: "absent",
+                lifecycle_after: "absent",
+                reason: "session_end_without_record",
+                active_children: 0,
+            });
+            return Err(HookIngestFailure::Superseded);
+        }
         let duplicate_id = session_record_ids
             .iter()
             .find(|candidate| {
