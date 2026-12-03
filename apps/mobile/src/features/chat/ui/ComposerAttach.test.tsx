@@ -98,15 +98,16 @@ describe("Send with files on the field", () => {
     expect(calls.sent).toBe(1);
   });
 
-  it("waits while one is still uploading, plain grey, typed text or not, and says why", () => {
+  it("is on while one is still uploading, typed text or not, and says it sends once the file is up", () => {
     for (const draft of ["", "And on the tablet?"]) {
-      const send = byLabel(composer("uploading", { draft }), "Send");
-      expect(send.props.disabled).toBe(true);
-      expect(send.props.accessibilityState).toEqual({ disabled: true });
-      expect(flat(send.props.style).backgroundColor).toBe(colors.chromeRaised);
-      expect(flat(send.props.style).opacity).toBeUndefined();
-      expect(arrowColor(send)).toBe(colors.chromeFaint);
-      expect(send.props.accessibilityHint).toBe("The attachments are still uploading.");
+      const calls = { sent: 0, opened: 0 };
+      const send = byLabel(composer("uploading", { draft }, calls), "Send");
+      expect(send.props.disabled).toBe(false);
+      expect(flat(send.props.style).backgroundColor).toBe(colors.accent);
+      expect(arrowColor(send)).toBe(colors.accentInk);
+      expect(send.props.accessibilityHint).toBe("Sends when the upload finishes.");
+      press(send);
+      expect(calls.sent).toBe(1);
     }
   });
 

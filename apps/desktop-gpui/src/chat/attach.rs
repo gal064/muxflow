@@ -398,6 +398,7 @@ impl ChatPane {
             host: None,
             upload: Upload::Queued,
         });
+        self.send_when_ready = None;
         Ok(())
     }
 
@@ -421,6 +422,11 @@ impl ChatPane {
             .iter()
             .position(|attachment| attachment.upload == Upload::Queued)
         else {
+            // The last is up, or failed: a send waiting for it goes, or
+            // says why it cannot.
+            if self.send_when_ready.take() == Some(self.draft_generation) {
+                self.submit(window, cx);
+            }
             return;
         };
         let scope = (self.upload_scope)(self, cx);
@@ -470,6 +476,7 @@ impl ChatPane {
         };
         let removed = self.attachments.remove(index);
         self.let_go(&removed, cx);
+        self.send_when_ready = None;
         cx.notify();
     }
 
@@ -557,6 +564,21 @@ impl ChatPane {
             .iter()
             .any(|attachment| attachment.upload != Upload::Ready);
         moving.then_some("The attachments are still uploading.")
+    }
+
+    /// Whether the files only wait to be up: none has failed, so Send can
+    /// be pressed now and go when they are.
+    pub(super) fn waits_for_uploads(&self) -> bool {
+        self.uploading_any()
+            && !self
+                .attachments
+                .iter()
+                .any(|attachment| matches!(attachment.upload, Upload::Failed(_)))
+    }
+
+    /// Send was pressed in this draft and its files are still on their way.
+    pub(super) fn sends_when_ready(&self) -> bool {
+        self.send_when_ready == Some(self.draft_generation) && self.waits_for_uploads()
     }
 
     /// Whether an upload still runs or waits: Send says "Uploading…".

@@ -17,7 +17,7 @@ import { ConnectionStrip } from "../hosts/ConnectionStrip";
 import { notificationAttention } from "../notifications/attention";
 import { waitForPane } from "../terminal/WorkspaceActionsSheet";
 import { attachDeps, chatImages } from "./attach/attachRuntime";
-import { filesRefusal, filesState } from "./attach/attachState";
+import { FILES_WAITING, filesRefusal, filesState, waitingSend, waitingSendNow, type WaitingSend } from "./attach/attachState";
 import { ChatImagesContext } from "./attach/chatImages";
 import { chatFileLinks } from "./chatFileLinks";
 import { ChatFilesContext } from "./markdown/ChatMarkdown";
@@ -99,6 +99,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     cancelEdit();
   }, [cancelEdit, clearFiles, editing]);
   const [busy, setBusy] = useState(false);
+  const [sendWhenReady, setSendWhenReady] = useState<WaitingSend | undefined>();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const commands = useMemo(() => slashMatches(pane?.catalog, draft), [draft, pane?.catalog]);
   const git = useGitDetails({ paneId, serverIdentity, folder, turn: turnOf(pane), open: detailsOpen, connected });
@@ -130,7 +131,13 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     // A side question goes alone: the files wait for the next message.
     const waiting = question === undefined ? filesState(files.entries) : "none";
     if (!text && waiting === "none") return Promise.resolve();
-    // Send is off while a file uploads or after one failed; said here too, should a send get past that.
+    // Sent while a file uploads, it goes once the last is up (the effect below).
+    if (waiting === "uploading") {
+      setSendWhenReady(waitingSend(text, files.entries));
+      toast(FILES_WAITING);
+      return Promise.resolve();
+    }
+    // Send is off after a file failed; said here too, should a send get past that.
     const held = filesRefusal(waiting);
     if (held !== undefined) {
       toast(held);
@@ -162,18 +169,29 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     });
   }, [editing, files, pane?.catalog, paneId, router, run, setDraft, sentEdit]);
   const send = useCallback(() => void sendText(draft.trim()), [draft, sendText]);
+  // A Send that waits for the files goes once they are up, and is dropped by any change to the draft or its files.
+  useEffect(() => {
+    if (!sendWhenReady) return;
+    const now = waitingSendNow(sendWhenReady, draft, files.entries);
+    if (now === "wait") return;
+    setSendWhenReady(undefined);
+    if (now === "send") void sendText(sendWhenReady.text);
+  }, [draft, files.entries, sendText, sendWhenReady]);
   // A dictation is what was typed with what was said after it, sent as Send
-  // sends it. While the files cannot go yet it waits in the field instead.
+  // sends it. While a file uploads it waits in the field until the file is up,
+  // and after one failed it stays there.
   const dictate = useCallback(async (spoken: string) => {
     const text = withDictation(draft, spoken);
     // As in sendText: a side question goes alone, so only other messages wait for the files.
     const question = editing ? undefined : sideQuestion(pane?.catalog, text);
-    const held = question === undefined ? filesRefusal(filesState(files.entries)) : undefined;
+    const waiting = question === undefined ? filesState(files.entries) : "none";
+    const held = filesRefusal(waiting);
     if (held !== undefined) {
       setDraft(text);
       toast(held);
       return;
     }
+    if (waiting === "uploading") setDraft(text);
     await sendText(text);
   }, [draft, editing, files.entries, pane?.catalog, sendText, setDraft]);
 

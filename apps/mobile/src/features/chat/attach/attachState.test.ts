@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AttachmentEntry } from "./attachmentQueue";
-import { chipLine, FILES_FAILED, FILES_UPLOADING, filesRefusal, filesState, isImage, sizeLabel, uploadShare } from "./attachState";
+import { chipLine, FILES_FAILED, FILES_WAITING, filesRefusal, filesState, isImage, sizeLabel, uploadShare, waitingSend, waitingSendNow } from "./attachState";
 import { clearLocalImages, forgetLocalImage, localImageFor, rememberLocalImage } from "./localImages";
 
 function entry(fields: Partial<AttachmentEntry> = {}): AttachmentEntry {
@@ -18,12 +18,31 @@ describe("what the files say about sending", () => {
     expect(filesState([entry({ status: "uploading" }), entry({ status: "failed" })])).toBe("failed");
   });
 
-  it("says why in the desktop's words", () => {
-    expect(filesRefusal("uploading")).toBe("The attachments are still uploading.");
-    expect(FILES_UPLOADING).toBe("The attachments are still uploading.");
+  it("says why in the desktop's words, and holds nothing while one only uploads", () => {
+    expect(filesRefusal("uploading")).toBeUndefined();
+    expect(FILES_WAITING).toBe("Sends when the upload finishes.");
     expect(filesRefusal("failed")).toBe(FILES_FAILED);
     expect(filesRefusal("ready")).toBeUndefined();
     expect(filesRefusal("none")).toBeUndefined();
+  });
+});
+
+describe("a Send pressed while a file uploads", () => {
+  const uploading = [entry({ id: "a", status: "ready" }), entry({ id: "b", status: "uploading" })];
+  const pressed = waitingSend(" The log from the crash. ", uploading);
+
+  it("waits while one uploads, and goes once none does", () => {
+    expect(waitingSendNow(pressed, "The log from the crash.", uploading)).toBe("wait");
+    expect(waitingSendNow(pressed, "The log from the crash.", [uploading[0]!, entry({ id: "b", status: "queued" })])).toBe("wait");
+    expect(waitingSendNow(pressed, "The log from the crash.", [uploading[0]!, entry({ id: "b" })])).toBe("send");
+    // A failed one goes to Send too, which says why it cannot.
+    expect(waitingSendNow(pressed, "The log from the crash.", [uploading[0]!, entry({ id: "b", status: "failed" })])).toBe("send");
+  });
+
+  it("is dropped once the draft or its files change", () => {
+    expect(waitingSendNow(pressed, "The log from the crash. And", uploading)).toBe("drop");
+    expect(waitingSendNow(pressed, "The log from the crash.", [uploading[1]!])).toBe("drop");
+    expect(waitingSendNow(pressed, "The log from the crash.", [...uploading, entry({ id: "c", status: "queued" })])).toBe("drop");
   });
 });
 

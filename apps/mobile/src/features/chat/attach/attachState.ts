@@ -17,14 +17,34 @@ export function filesState(entries: readonly AttachmentEntry[]): FilesState {
   return entries.every((entry) => entry.status === "ready") ? "ready" : "uploading";
 }
 
-/** Why Send is off while a file uploads: the desktop's sentence. */
-export const FILES_UPLOADING = "The attachments are still uploading.";
+/** What Send does while a file uploads: the desktop's sentence. */
+export const FILES_WAITING = "Sends when the upload finishes.";
 /** Why Send is off after a file failed. The desktop also offers Retry; the phone's chip is removed and attached again. */
 export const FILES_FAILED = "An attachment failed to upload. Remove it to send.";
 
-/** Why Send is off because of the files, or undefined when they do not hold it. */
+/** Why Send is off because of the files, or undefined when they do not hold it. One still uploading does not: Send waits for it. */
 export function filesRefusal(state: FilesState): string | undefined {
-  return state === "uploading" ? FILES_UPLOADING : state === "failed" ? FILES_FAILED : undefined;
+  return state === "failed" ? FILES_FAILED : undefined;
+}
+
+/** A Send pressed while a file uploaded: the text it was pressed on, and the files then on the reply field. */
+export interface WaitingSend {
+  text: string;
+  files: string;
+}
+
+export function waitingSend(text: string, entries: readonly AttachmentEntry[]): WaitingSend {
+  return { text: text.trim(), files: entries.map((entry) => entry.id).join("\n") };
+}
+
+/**
+ * What a waiting Send does now: `wait` while a file uploads, `send` once none
+ * does (a failed one is then refused as any Send is), or `drop` once the draft
+ * or its files changed, which says the message is not done.
+ */
+export function waitingSendNow(waiting: WaitingSend, draft: string, entries: readonly AttachmentEntry[]): "wait" | "send" | "drop" {
+  if (waiting.text !== draft.trim() || waiting.files !== waitingSend("", entries).files) return "drop";
+  return filesState(entries) === "uploading" ? "wait" : "send";
 }
 
 /** `1.4 MB`, `860 KB`: a size as a chip says it, in binary units (the desktop's `size_label`). */

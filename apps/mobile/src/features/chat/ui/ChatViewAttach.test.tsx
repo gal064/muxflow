@@ -235,7 +235,7 @@ describe("attaching and sending", () => {
     byLabel(view, "layout.log, Waiting to upload");
   });
 
-  it("Send waits for the uploads, then sends each file by its host path and name", async () => {
+  it("sends each file by its host path and name once the uploads are done", async () => {
     const { view, uploads, sends } = chat();
     await settle();
     imagePicker.library = [{ uri: "file:///cache/shot.png", fileName: "shot.png", fileSize: 2048 }];
@@ -244,14 +244,13 @@ describe("attaching and sending", () => {
     await attach(view, "File");
     type(byLabel(view, "Message"), "Why is the header cut off here?");
 
-    // One is still uploading, so Send waits for it.
-    expect(byLabel(view, "Send").props.disabled).toBe(true);
-    expect(byLabel(view, "Send").props.accessibilityHint).toBe("The attachments are still uploading.");
+    // One is still uploading: Send says it goes once the files are up.
+    expect(byLabel(view, "Send").props.accessibilityHint).toBe("Sends when the upload finishes.");
     act(() => uploads[0]!.progress(1024, 2048));
     byLabel(view, "shot.png, Uploading 50%");
     uploads[0]!.finish();
     await settle();
-    expect(byLabel(view, "Send").props.disabled).toBe(true);
+    expect(byLabel(view, "Send").props.accessibilityHint).toBe("Sends when the upload finishes.");
     uploads[1]!.finish();
     await settle();
     expect(byLabel(view, "Send").props.disabled).toBe(false);
