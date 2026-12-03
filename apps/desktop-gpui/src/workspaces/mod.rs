@@ -1718,18 +1718,35 @@ impl Workspaces {
     /// exactly `random`, made first if there is none, running that host's agent
     /// command. `false` when the host has no agent command, and nothing is sent.
     pub fn new_agent_in_random(&mut self, cx: &mut Context<Self>) -> bool {
-        let view = self.view(cx);
-        let host = view.host.clone();
-        let defaults = crate::settings::get(cx).defaults_for(&host);
-        let Some(command) = defaults.agent_command else {
+        let host = self.view(cx).host;
+        let Some(command) = crate::settings::get(cx).defaults_for(&host).agent_command else {
             self.report(
                 "Set an agent command for this host in Settings › Workspace",
                 cx,
             );
             return false;
         };
+        self.new_in_random(
+            Some((
+                command,
+                "Agent session created, but its command could not be sent",
+            )),
+            cx,
+        );
+        true
+    }
+
+    /// A tab in the active host's workspace named exactly `random`, made first
+    /// if there is none, with `command` typed into it: a plain shell without.
+    pub fn new_in_random(
+        &mut self,
+        command: Option<(String, &'static str)>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.view(cx);
+        let host = view.host.clone();
         if view.scope.is_none() || !self.random_in_flight.insert(host.clone()) {
-            return true;
+            return;
         }
         // Raw names: a session name is never glyph-stripped. One made since the
         // last snapshot is known by its placeholder, which the ack named.
@@ -1748,14 +1765,12 @@ impl Workspaces {
                     .and_then(|(_, pending)| pending.session_id.clone())
             });
         let made_workspace = existing.is_none();
+        let directory = crate::settings::get(cx).defaults_for(&host).directory;
         let task = self.create(
             existing,
             RANDOM_WORKSPACE.to_owned(),
-            defaults.directory.unwrap_or_default(),
-            Some((
-                command,
-                "Agent session created, but its command could not be sent",
-            )),
+            directory.unwrap_or_default(),
+            command,
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -1769,7 +1784,6 @@ impl Workspaces {
             .ok();
         })
         .detach();
-        true
     }
 
     /// The one create path: a workspace named `name` (`session_id` absent) or

@@ -71,14 +71,16 @@ fn the_positional_selectors_go_to_one_through_nine() {
             format!("Alt+{digit}"),
         );
     }
-    // Plus the two commands the Tauri app does not have: History and New
-    // agent session in random, and the three whole-group Git actions.
+    // Plus the three commands the Tauri app does not have: History and New
+    // agent session and New terminal in random, and the three whole-group Git
+    // actions.
     assert!(command_by_id("agents.history").is_some());
     assert!(command_by_id("agents.newInRandom").is_some());
+    assert!(command_by_id("window.newInRandom").is_some());
     for id in ["git.stageAll", "git.unstageAll", "git.discardAll"] {
         assert!(command_by_id(id).is_some());
     }
-    assert_eq!(COMMANDS.len(), 65 + 2 + 18 + 3);
+    assert_eq!(COMMANDS.len(), 65 + 3 + 18 + 3);
 }
 
 /// id, macOS key, Linux key, `-` for none.
@@ -99,6 +101,7 @@ session.new Meta+N Ctrl+N
 tab.previous Meta+Shift+[ Ctrl+Shift+[
 tab.next Meta+Shift+] Ctrl+Shift+]
 window.new Meta+T Ctrl+T
+window.newInRandom Meta+Shift+T Ctrl+Shift+T
 window.close Meta+W Ctrl+W
 window.closeNonAgent Meta+Shift+W Ctrl+Shift+W
 pane.splitRight Meta+D Ctrl+Shift+O
@@ -133,7 +136,7 @@ fn the_default_keymaps_are_pinned() {
         assert_eq!(shown(Platform::Mac), mac, "{} on macOS", command.id);
         assert_eq!(shown(Platform::Linux), linux, "{} on Linux", command.id);
     }
-    assert_eq!(pinned.len(), 32);
+    assert_eq!(pinned.len(), 33);
 }
 
 #[test]
@@ -255,7 +258,7 @@ fn the_palette_lists_every_command_with_role_and_name(cx: &mut TestAppContext) {
     press(handle, "secondary-shift-p", cx);
     assert!(dialog_open(handle, cx));
     with_window(handle, cx, |window, _| {
-        assert_eq!(window.find_all_by_role(Role::ListBoxOption).len(), 70);
+        assert_eq!(window.find_all_by_role(Role::ListBoxOption).len(), 71);
         for command in palette_commands() {
             // The title bar may name a control the same as a command.
             let rows = window.find_all_by_label(command.title);
