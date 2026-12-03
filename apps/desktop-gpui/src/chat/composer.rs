@@ -610,14 +610,17 @@ impl ChatPane {
     }
 
     /// `.send`, or `.send.stop` while the agent works: `.send.stop.off` once
-    /// pressed, until the turn ends. Send is off while a file uploads, saying
-    /// so, and while one has failed (S6).
+    /// pressed, until the turn ends. While a file uploads Send says so, and
+    /// pressed it sends once the file is up, off until then. Off while one
+    /// has failed (S6).
     fn send_button(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let stop = self.stoppable();
         let off = if stop {
             self.stopping.is_some()
         } else {
-            self.send_refusal().is_some() || self.attachments_refusal().is_some()
+            self.send_refusal().is_some()
+                || self.sends_when_ready()
+                || (self.attachments_refusal().is_some() && !self.waits_for_uploads())
         };
         let uploading = !stop && self.uploading_any();
         let ring = p.chrome_ink_strong;
@@ -990,6 +993,12 @@ impl ChatPane {
             .notice
             .clone()
             .map(|notice| (notice, p.danger_ink, Role::Alert))
+            .or_else(|| {
+                self.sends_when_ready().then(|| {
+                    let text = "Sends when the upload finishes.";
+                    (text.into(), p.chrome_dim, Role::Status)
+                })
+            })
             .or_else(|| {
                 self.end_hint()
                     .map(|hint| (hint.into(), p.chrome_dim, Role::Status))

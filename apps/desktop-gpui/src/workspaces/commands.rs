@@ -68,6 +68,7 @@ impl Target {
 const SHELL_COMMANDS: &[CommandId] = &[
     "session.new",
     "agents.newInRandom",
+    "window.newInRandom",
     "session.rename",
     "session.moveLeft",
     "session.moveRight",
@@ -682,6 +683,7 @@ pub fn run(
             }
             return;
         }
+        "window.newInRandom" => return this.update(cx, |this, cx| this.new_in_random(None, cx)),
         "window.closeNonAgent" => {
             return this.update(cx, |this, cx| {
                 let view = this.view(cx);

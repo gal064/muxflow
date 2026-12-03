@@ -419,6 +419,9 @@ pub struct ChatPane {
     pub(super) uploading: Option<u64>,
     /// An upload batch runs: the next waits for it.
     pub(super) batch_running: bool,
+    /// Send was pressed while a file uploaded, in this draft: it goes once
+    /// the last is up. Any change to the draft takes it back.
+    pub(super) send_when_ready: Option<u64>,
     /// The window uploads were started in, which starts the next one.
     pub(super) upload_window: Option<AnyWindowHandle>,
     /// Files just uploaded, showing their check until the task ends.
@@ -592,6 +595,7 @@ impl ChatPane {
             attachments: kept,
             uploading: None,
             batch_running: false,
+            send_when_ready: None,
             upload_window: None,
             uploaded: HashMap::new(),
             previews: HashMap::new(),
@@ -1458,6 +1462,7 @@ impl ChatPane {
                 // the text set here.
                 self.seen(cx);
                 self.slash_active = 0;
+                self.send_when_ready = None;
                 let text = self.composer.read(cx).value();
                 if self.slash_dismissed.as_deref() != Some(text.as_ref()) {
                     self.slash_dismissed = None;
@@ -1584,6 +1589,12 @@ impl ChatPane {
         // A side question goes to a fork, so the turn here need not be idle.
         // It takes the text alone: the files wait for the next message.
         let side = slash::side_question(&self.chat.catalog, &text).map(str::to_owned);
+        // Sent while a file uploads, it goes once the last is up; whatever
+        // stops it then is said then.
+        if side.is_none() && self.send_refusal().is_none() && self.waits_for_uploads() {
+            self.send_when_ready = Some(self.draft_generation);
+            return cx.notify();
+        }
         let refusal = match side {
             Some(_) => self.agent_refusal(),
             None => self.send_refusal().or_else(|| self.attachments_refusal()),
@@ -1684,6 +1695,9 @@ impl ChatPane {
             return cx.notify();
         }
         self.restore = Some(text.to_owned());
+        // Its text and files join the draft: a send waiting there is not
+        // for what it becomes.
+        self.send_when_ready = None;
         self.resend = Some(Resend {
             id: id.to_owned(),
             text: text.to_owned(),
@@ -1725,6 +1739,7 @@ impl ChatPane {
             }
             Err(error) => {
                 this.restore = Some(typed);
+                this.send_when_ready = None;
                 this.refused(&error, cx);
             }
         });

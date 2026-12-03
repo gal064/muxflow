@@ -34,7 +34,8 @@ default key are listed there too and can be given one.
 `random` on the host on screen, creating the workspace if there is none, and
 runs that host's **Agent command** in it (Settings › Workspace). The tab starts
 in the host's **Start in directory**. With no agent command set, it opens
-Settings to set one.
+Settings to set one. **New terminal in random** does the same with a plain
+shell, and needs no agent command.
 
 ## Workspaces and tabs
 
@@ -53,6 +54,7 @@ query. Workspaces and tabs remain available if file search fails.
 | New workspace | ⌘N | Ctrl+N |
 | Go to workspace or agent 1–9 | ⌘1–9 | Ctrl+1–9 |
 | New terminal tab | ⌘T | Ctrl+T |
+| New terminal in random | ⌘⇧T | Ctrl+Shift+T |
 | Close current tab | ⌘W | Ctrl+W |
 | Previous tab | ⌘⇧[ | Ctrl+Shift+[ |
 | Next tab | ⌘⇧] | Ctrl+Shift+] |

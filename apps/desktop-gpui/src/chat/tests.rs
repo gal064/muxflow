@@ -4162,7 +4162,7 @@ mod attachments {
     }
 
     #[gpui_kit::test]
-    fn send_waits_while_a_file_uploads_to_a_remote_host(cx: &mut TestAppContext) {
+    fn send_pressed_while_a_file_uploads_goes_once_it_is_up(cx: &mut TestAppContext) {
         let mut shell = open(cx);
         shell.remote();
         shell.host.state().upload_outcome = UploadOutcome::Hold;
@@ -4178,25 +4178,72 @@ mod attachments {
         assert_eq!(shell.host.count(ChatAction::Send), 0);
         assert_eq!(
             shell.label("chat-notice"),
-            "The attachments are still uploading."
+            "Sends when the upload finishes."
         );
         assert_eq!(shell.composer_text(), "Screenshots and the log attached.");
 
         shell.finish_upload();
-        // Its check, for a moment, where the bar was.
-        assert_eq!(
-            shell.label("chat-attachment-1"),
-            "muxflow-gpui.log, uploaded"
-        );
-        assert!(!shell.shows("chat-attachment-progress-1"));
-        shell.wait(Duration::from_secs(2));
-        assert_eq!(shell.label("chat-attachment-1"), "muxflow-gpui.log, 12 B");
-        shell.press("enter");
         let sent = shell.host.last(ChatAction::Send);
+        assert_eq!(sent.text, "Screenshots and the log attached.");
         assert_eq!(
             sent.attachments[0].path,
             format!("{STAGED}/muxflow-gpui.log")
         );
+        assert_eq!(shell.composer_text(), "");
+        assert!(!shell.shows("chat-attachment-1"));
+    }
+
+    #[gpui_kit::test]
+    fn a_waiting_send_is_taken_back_by_a_change_and_said_when_the_upload_fails(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shell = open(cx);
+        shell.remote();
+        shell.host.state().upload_outcome = UploadOutcome::Hold;
+        let dir = tempfile::tempdir().unwrap();
+        shell.drop_files(&files(&dir, &["muxflow-gpui.log"]));
+        shell.input("The log");
+        shell.press("enter");
+        // Typing more means it is not done: nothing goes when the file is up.
+        shell.input(" from the crash.");
+        assert!(!shell.shows("chat-notice"));
+        shell.finish_upload();
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+        assert_eq!(shell.composer_text(), "The log from the crash.");
+
+        // A file taken out takes the send back with it.
+        shell.drop_files(&files(&dir, &["shot.png"]));
+        shell.press("enter");
+        assert_eq!(
+            shell.label("chat-notice"),
+            "Sends when the upload finishes."
+        );
+        shell.hover("chat-attachment-2");
+        shell.click("chat-attachment-x-2");
+        shell.uploads_settle();
+        assert!(!shell.shows("chat-notice"));
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+
+        // A file that fails says why nothing went, and the draft stays.
+        shell.drop_files(&files(&dir, &["card.png"]));
+        shell.press("enter");
+        assert_eq!(
+            shell.label("chat-notice"),
+            "Sends when the upload finishes."
+        );
+        {
+            let state = shell.host.state();
+            let held = state.uploads.last().expect("an upload");
+            let failed = transfer(held, "failed", json!({"error": "disk full"}));
+            held.sink.send(failed).unwrap();
+        }
+        shell.uploads_settle();
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+        assert_eq!(
+            shell.label("chat-notice"),
+            "An attachment failed to upload. Retry or remove it."
+        );
+        assert_eq!(shell.composer_text(), "The log from the crash.");
     }
 
     #[gpui_kit::test]

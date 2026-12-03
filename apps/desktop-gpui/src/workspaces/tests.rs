@@ -930,6 +930,33 @@ fn a_second_press_while_one_is_in_flight_sends_nothing(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_new_terminal_in_random_creates_random_with_a_plain_shell(cx: &mut TestAppContext) {
+    let mut shell = shell(cx, json!([]), json!({}));
+    // No agent command needed, and neither it nor the startup command is typed.
+    set_agent_defaults(&mut shell, "local", None);
+    shell.run("window.newInRandom");
+    let create = shell.host.last("createSession");
+    assert_eq!(create["name"], "random");
+    assert_eq!(create["directory"], "/repo");
+    assert!(shell.host.state().inputs.is_empty());
+    assert_eq!(shell.status(), "Created the random workspace");
+    assert!(!shell.dialog_open());
+}
+
+#[gpui_kit::test]
+fn a_new_terminal_in_random_opens_a_tab_in_an_existing_random(cx: &mut TestAppContext) {
+    let mut shell = shell(cx, json!([]), json!({}));
+    shell.publish(vec![snapshot_frame(2, &world_with_random())]);
+    set_agent_defaults(&mut shell, "local", Some("codex"));
+    shell.run("window.newInRandom");
+    assert!(!shell.host.kinds().contains(&"createSession".to_owned()));
+    let create = shell.host.last("createWindow");
+    assert_eq!(create["session_id"], "$5");
+    assert_eq!(create["directory"], "/repo");
+    assert!(shell.host.state().inputs.is_empty());
+}
+
+#[gpui_kit::test]
 fn closing_a_workspace_asks_first(cx: &mut TestAppContext) {
     let mut shell = shell(cx, json!([]), json!({}));
     shell.run("session.close");

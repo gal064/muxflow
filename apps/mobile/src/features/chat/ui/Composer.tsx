@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInpu
 import type { ChatCommand } from "../../../protocol/gen/chat_pb";
 import { ArrowUpIcon } from "../../../ui/components/MediaIcons";
 import { colors, fixedChromeText, fonts, typeScale } from "../../../ui/tokens";
-import { filesRefusal, type FilesState } from "../attach/attachState";
+import { FILES_WAITING, filesRefusal, type FilesState } from "../attach/attachState";
 import type { CommandGroup } from "../chatModel";
 import { PlusIcon } from "./AttachIcons";
 import { ComposerMic, type ComposerDictation } from "./ComposerMic";
@@ -57,7 +57,7 @@ export interface ComposerAttach {
   onOpen: () => void;
   /** The chips of the files waiting to go, drawn in the box above the field. */
   strip: ReactNode;
-  /** Whether those files can go. Send waits while one uploads, and after one failed. */
+  /** Whether those files can go. Send pressed while one uploads goes once it is up; after one failed it is off. */
   files: FilesState;
 }
 
@@ -70,13 +70,13 @@ export function Composer(props: ComposerProps) {
   const files = attach && !sideQuestion ? attach.files : "none";
   // Files are a message too, with or without text.
   const hasMessage = hasText || files !== "none";
-  // Still on their way, or one that failed: the message they go with waits.
+  // One that failed: the message it goes with waits.
   const filesHeld = filesRefusal(files);
   const showSend = !working || ((canSendMidTurn || sideQuestion) && hasMessage) || editing;
   const blocked = waiting && !canSendMidTurn;
   const sendDisabled = disabled || sending || (blocked && !sideQuestion) || !hasMessage || filesHeld !== undefined;
-  // Nothing to send yet, or not all of it on the host yet.
-  const sendPlain = !hasMessage || files === "uploading";
+  // Nothing to send yet.
+  const sendPlain = !hasMessage;
   // Until a first dictation, the empty field says the mic can be held.
   const replyPlaceholder = mic?.dictation && !mic.dictation.taught ? "Reply · hold the mic to dictate" : "Reply";
   const placeholder = props.placeholder ?? (blocked ? "Answer the card above" : working && canSendMidTurn ? "Send a follow-up while it works" : replyPlaceholder);
@@ -134,14 +134,14 @@ export function Composer(props: ComposerProps) {
           ) : null}
           {showSend ? (
             <Pressable
-              accessibilityHint={filesHeld}
+              accessibilityHint={filesHeld ?? (files === "uploading" ? FILES_WAITING : undefined)}
               accessibilityLabel="Send"
               accessibilityRole="button"
               accessibilityState={{ disabled: sendDisabled }}
               disabled={sendDisabled}
               hitSlop={6}
               onPress={onSend}
-              // Nothing typed is a plain grey button, and so is one that waits for a file to upload; any other reason it is off dims it.
+              // Nothing typed is a plain grey button; any other reason it is off dims it.
               style={({ pressed }) => [styles.send, sendPlain ? styles.sendEmpty : sendDisabled && styles.disabled, pressed && styles.pressed]}
             >
               <ArrowUpIcon color={sendPlain ? colors.chromeFaint : colors.accentInk} size={18} />

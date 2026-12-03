@@ -127,7 +127,7 @@ const SOURCE_CONTROL: &str = "Source control";
 /// take Ctrl+D (EOF) or Ctrl+E (end-of-line), or collide with another binding,
 /// the Linux default is Ghostty's instead.
 #[rustfmt::skip]
-pub static COMMANDS: [CommandDefinition; 88] = [
+pub static COMMANDS: [CommandDefinition; 89] = [
     command("commands.show", "Show command palette", APPLICATION).keys("Meta+Shift+P", "Ctrl+Shift+P"),
     command("workspaces.switch", "Quick Open…", APPLICATION).keys("Meta+P", "Ctrl+P"),
     command("shortcuts.configure", "Configure keyboard shortcuts", APPLICATION),
@@ -161,6 +161,7 @@ pub static COMMANDS: [CommandDefinition; 88] = [
     command("tab.previous", "Previous tab", TERMINAL_TAB).keys("Meta+Shift+[", "Ctrl+Shift+[").requires(Requires::Tab),
     command("tab.next", "Next tab", TERMINAL_TAB).keys("Meta+Shift+]", "Ctrl+Shift+]").requires(Requires::Tab),
     command("window.new", "New terminal tab", TERMINAL_TAB).keys("Meta+T", "Ctrl+T").mutates().requires(Requires::Session),
+    command("window.newInRandom", "New terminal in random", TERMINAL_TAB).keys("Meta+Shift+T", "Ctrl+Shift+T").mutates(),
     command("window.rename", "Rename terminal tab", TERMINAL_TAB).mutates().requires(Requires::Window),
     command("window.moveLeft", "Move current tab left", TERMINAL_TAB).requires(Requires::Tab),
     command("window.moveRight", "Move current tab right", TERMINAL_TAB).requires(Requires::Tab),
@@ -332,9 +333,9 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_lists_70_and_hides_only_the_positional_selectors() {
-        assert_eq!(COMMANDS.len(), 88);
-        assert_eq!(palette_commands().count(), 70);
+    fn the_palette_lists_71_and_hides_only_the_positional_selectors() {
+        assert_eq!(COMMANDS.len(), 89);
+        assert_eq!(palette_commands().count(), 71);
         for command in COMMANDS.iter().filter(|command| command.palette_hidden) {
             assert!(
                 command.id.starts_with("workspace.select") || command.id.starts_with("tab.select"),
