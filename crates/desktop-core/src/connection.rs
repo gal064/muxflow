@@ -237,8 +237,11 @@ pub(crate) struct TerminalClient {
 /// one atomic instead of a lock around an `Instant`.
 static MONOTONIC_ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
+/// Never 0, which `last_answer_at` reserves for "never answered". The origin
+/// is set by the first call, so without the offset the first client a process
+/// makes would read as never answered and lose the silence window.
 fn monotonic_millis() -> u64 {
-    MONOTONIC_ORIGIN.elapsed().as_millis() as u64
+    MONOTONIC_ORIGIN.elapsed().as_millis() as u64 + 1
 }
 
 struct InitialHostState {
