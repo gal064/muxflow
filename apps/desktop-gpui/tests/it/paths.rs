@@ -14,7 +14,7 @@ fn run_child(xdg: &[(&str, &str)]) {
             "--ignored",
             "--exact",
             "--test-threads=1",
-            "native_dirs_match",
+            "paths::native_dirs_match",
         ])
         .env("HOME", "/fixture-home")
         .env_remove("XDG_CONFIG_HOME")

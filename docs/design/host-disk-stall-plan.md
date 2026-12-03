@@ -211,9 +211,10 @@ None. Desktop, host and phone protocols are untouched.
   `cargo test -p muxflow-gpui --no-run` went from 38 min, 32 GB of `target/`
   and 1.5 GB test binaries to 6-8 min, 6.3 GB and 150-190 MB, and the disk
   stopped stalling. Line tables for dependencies alone tripled the binaries.
-- The eleven files in `apps/desktop-gpui/tests/` become one integration
-  target (`tests/it/main.rs` with a module per file): one link instead of
-  eleven. Separate change; `target/` is 87 GB today.
+- Done (T070): the ten libtest files in `apps/desktop-gpui/tests/` are one
+  target, `tests/it/main.rs` with a module per file; `frames` stays separate.
+  With four cold builds linking at once, the peak went from 12 linkers and a
+  12 s fsync to 4 linkers and 1.6 s.
 
 ## 6. Verify
 
@@ -278,6 +279,4 @@ cancelled, so a retry can run it twice; ingests are idempotent by event id.
    measured under a stalled disk since the incident.
 2. **R3**: measure a handshake in the same run; move `server_identity()`
    off the worker only if it shows.
-3. **§5**: one integration test target for `apps/desktop-gpui/tests/`. With
-   the debug-info change, a warm rebuild of all fourteen test binaries takes
-   10 s and about 1 GB per link, so this is no longer worth the move.
+3. **§5**: done, both halves.

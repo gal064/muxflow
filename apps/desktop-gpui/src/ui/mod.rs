@@ -46,7 +46,7 @@
 //! window position, which reaches the element through the tree.
 //!
 //! Test with `gpui_kit::test::TestQueryExt` (`find_by_label`,
-//! `find_all_by_role`), as `tests/shell.rs` does.
+//! `find_all_by_role`), as `tests/it/shell.rs` does.
 
 pub mod chrome;
 pub mod dialog;

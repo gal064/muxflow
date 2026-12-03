@@ -257,7 +257,7 @@ shortcuts", and the number-key setting.
 - Pure: registry counts and pinned keymap, `numbered_rows` per sort mode and
   pinned filter, prefs round trip of `number_keys` and `agent_command`, the
   core contract.
-- GPUI (`tests/settings.rs`, `tests/commands.rs`): the Keyboard tab records,
+- GPUI (`tests/it/settings.rs`, `tests/it/commands.rs`): the Keyboard tab records,
   refuses an unsafe chord, swaps and replaces on conflict, removes, resets a
   row, restores all, filters by search; `shortcuts.configure` opens the tab;
   Escape while recording cancels the recording and leaves Settings open;
