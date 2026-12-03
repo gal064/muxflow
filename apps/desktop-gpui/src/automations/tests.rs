@@ -342,6 +342,28 @@ fn the_editor_asks_for_what_is_missing_instead_of_saving(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_check_stands_in_for_the_prompt_and_reaches_the_helper(cx: &mut TestAppContext) {
+    let harness = Harness::listed(cx);
+    harness.update(cx, |panel, cx| {
+        panel.open_editor(None, cx);
+        panel.update_draft(
+            |draft| {
+                draft.name = "Clean builds".into();
+                draft.script = "muxflow-rust-clean".into();
+            },
+            cx,
+        );
+        panel.save(false, cx);
+    });
+    assert_eq!(harness.editor_error(cx), None, "no prompt is needed");
+    let saved = harness.helper.last().definition.unwrap();
+    assert_eq!(
+        (saved.script.as_str(), saved.prompt.as_str()),
+        ("muxflow-rust-clean", "")
+    );
+}
+
+#[gpui_kit::test]
 fn saves_a_new_automation_under_a_unique_id_then_runs_it(cx: &mut TestAppContext) {
     let harness = Harness::listed(cx);
     harness.update(cx, |panel, cx| {

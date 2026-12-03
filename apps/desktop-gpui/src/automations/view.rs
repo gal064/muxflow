@@ -45,8 +45,8 @@ use super::{
 fn chip(status: &str, text: String, palette: &Palette) -> impl IntoElement {
     let wash = |color: Rgba| Rgba { a: 0.14, ..color };
     let (ink, background) = match status {
-        "working" | "launched" => (palette.state_working, wash(palette.state_working)),
-        "done" => (palette.state_done, wash(palette.state_done)),
+        "working" | "launched" | "checking" => (palette.state_working, wash(palette.state_working)),
+        "done" | "passed" => (palette.state_done, wash(palette.state_done)),
         "needs_attention" | "failed" | "invalid" => (palette.danger_ink, palette.danger_wash),
         _ => (palette.chrome_dim, palette.chrome_raised),
     };
@@ -614,6 +614,11 @@ impl AutomationsPanel {
         } else {
             String::new()
         };
+        let check = if run.check.is_empty() {
+            String::new()
+        } else {
+            format!(" · check {}", run.check)
+        };
         let message = if run.last_message.is_empty() {
             &run.error
         } else {
@@ -633,7 +638,7 @@ impl AutomationsPanel {
                     .font_family(fonts::MONO)
                     .child(format!("#{}", run.number)),
             )
-            .child(format!("{when}{length}"))
+            .child(format!("{when}{length}{check}"))
             .child(chip(
                 &run.status,
                 status_text(&run.status).to_owned(),
@@ -673,6 +678,7 @@ pub struct EditorView {
     command: Entity<InputState>,
     preset: Entity<InputState>,
     prompt: Entity<TextareaState>,
+    script: Entity<InputState>,
     cwd: Entity<InputState>,
     schedule: Entity<InputState>,
     keep_tabs: Entity<InputState>,
@@ -714,6 +720,9 @@ impl EditorView {
         });
         let command = field(draft.command.clone(), window, cx, |draft, value| {
             draft.command = value
+        });
+        let script = field(draft.script.clone(), window, cx, |draft, value| {
+            draft.script = value
         });
         let cwd = field(draft.cwd.clone(), window, cx, |draft, value| {
             draft.cwd = value
@@ -759,6 +768,7 @@ impl EditorView {
             command,
             preset,
             prompt,
+            script,
             cwd,
             schedule,
             keep_tabs,
@@ -771,6 +781,7 @@ impl EditorView {
         [
             &self.name,
             &self.command,
+            &self.script,
             &self.cwd,
             &self.schedule,
             &self.keep_tabs,
@@ -937,6 +948,12 @@ impl Render for EditorView {
             .child(hint(agent_hint, &palette))
             .child(label("Prompt", invalid(Missing::Prompt), &palette))
             .child(Textarea::new(&self.prompt).aria_label("Prompt"))
+            .child(label("Check (optional)", false, &palette))
+            .child(Input::new(&self.script).aria_label("Check"))
+            .child(hint(
+                "A one-line shell command run in the tab first. If it exits 0 the run ends there. If it fails or runs past its time limit (10 minutes unless the file sets scriptTimeoutMinutes), the agent starts with the prompt and the end of the check's output. With a check and no prompt, a failed check marks the run failed.",
+                &palette,
+            ))
             .child(label("Working directory", invalid(Missing::Cwd), &palette))
             .child(Input::new(&self.cwd).aria_label("Working directory"))
             .child(hint(cwd_hint, &palette))

@@ -20,6 +20,7 @@ pub struct AutomationDefinition {
     pub prompt: String,
     pub keep_tabs: u32,
     pub max_runtime_minutes: u32,
+    pub script: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -78,6 +79,7 @@ fn request_from(command: AutomationCommand) -> Result<v1::Request, String> {
                     prompt: definition.prompt,
                     keep_tabs: definition.keep_tabs,
                     max_runtime_minutes: definition.max_runtime_minutes,
+                    script: definition.script,
                 }),
             id: command.id,
             base_generation: command.base_generation,
@@ -99,6 +101,7 @@ fn definition_json(definition: &v1::AutomationDefinition) -> Value {
         prompt: definition.prompt.clone(),
         keep_tabs: definition.keep_tabs,
         max_runtime_minutes: definition.max_runtime_minutes,
+        script: definition.script.clone(),
     })
 }
 
@@ -115,6 +118,7 @@ fn run_json(run: &v1::AutomationRun) -> Value {
         "serverIdentity": run.server_identity,
         "lastMessage": run.last_message,
         "error": run.error,
+        "check": run.check,
     })
 }
 

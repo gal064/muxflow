@@ -64,8 +64,9 @@ Things to know:
   Codex with its automatic approval reviewer inside its workspace sandbox. For
   full permissions, use a custom command such as
   `claude --dangerously-skip-permissions`.
-- **Write the prompt for an empty run.** There is no precheck; tell the agent
-  to stop when there is nothing to do.
+- **Skip empty runs with a check.** A `script` runs in the tab first, and the
+  agent starts only if it fails. Without one, tell the agent to stop when
+  there is nothing to do. See [Checks](#checks).
 - **Pausing.** Set `"enabled": false`.
 - **The helper must be running.** Closing the desktop does not stop
   automations. After the host reboots they don't run until a desktop connects
@@ -112,7 +113,13 @@ Settled with the user:
 - A custom command is used as typed, with the prompt appended as its last
   argument, for example `cx --print '<prompt>'`. Making a custom command work
   is the user's responsibility.
-- No prompt appendix or system text is added. The prompt is passed verbatim.
+- No prompt appendix or system text is added. The prompt is passed verbatim,
+  except after a failed check, when a note naming the check, how it ended and
+  its log follows the prompt.
+- A check is a one-line shell command run in the run's tab, so its output is
+  visible there. Exit 0 ends the run; anything else, or its timeout, starts
+  the agent in the same tab. A check that fails to parse or is stopped counts
+  as failed, so it wakes the agent rather than staying silent.
 - Agents may create and edit automations by writing the JSON file directly.
   There is no CLI.
 - Mobile gets no automations UI. The automation workspace already shows up
@@ -123,7 +130,6 @@ Settled with the user:
 
 ## Out of scope
 
-- Precheck commands (an agent can be told to stop when there's nothing to do).
 - Missed-run catch-up and grace windows.
 - Starting the helper at boot.
 - A new git worktree per run.
@@ -143,6 +149,7 @@ Everything lives in the helper's existing state directory, `paths::state_dir()`
 | `automations.json` | People and agents; in phase 2 also the desktop, through the helper. The scheduler only reads it. | Definitions |
 | `automations/runs.json` | Helper only | Run history, and the errors found in the definitions |
 | `automations/prompts/<id>-<run>.txt` | Helper only | The prompt for each run, deleted once the run finishes |
+| `automations/checks/<id>-<run>.{cmd,sh,log,exit}` | Helper only | A checked run's script, wrapper, output and status, deleted once the run finishes |
 
 Keeping definitions and run state in separate files means the scheduler never
 writes the file that people and agents edit, so the two can't collide.
@@ -162,7 +169,9 @@ fsync the parent directory. Prompt files are plain 0600 writes.
 | `cwd` | yes | Absolute or `~/…`. `~` is expanded from the helper's `$HOME`, as for new workspaces. Must exist, be a directory and be enterable when the run starts. |
 | `agent` | yes | `claude`, `codex` or `custom`. |
 | `command` | only when `agent` is `custom` | Non-empty, one line. Typed as is. Ignored for `claude` and `codex`. |
-| `prompt` | yes | Non-empty, up to 64 KiB. |
+| `prompt` | yes, unless `script` is set | Up to 64 KiB. Without one, a failed check marks the run `failed`. |
+| `script` | no | One line, up to 4 KiB. See [Checks](#checks). |
+| `scriptTimeoutMinutes` | no, default 10 | 1–1440, and less than `maxRuntimeMinutes` (the editor's overlap limit) when there is a script. A check still running after this long is interrupted and counts as failed. |
 | `keepTabs` | no, default 5 | 1–50. |
 | `maxRuntimeMinutes` | no, default 120 | 5–1440. After this long a run no longer blocks the next one, and once it is older than the newest `keepTabs` its tab may be closed even if it is still running, unless an agent in it is reported busy by hooks. |
 
@@ -209,9 +218,17 @@ Loading:
 }
 ```
 
-- `status` is one of `launched`, `working`, `needs_attention`, `done`, `closed`
-  (the tab went away before the run finished), `failed` (it could not start;
-  see `error`) and `skipped` (the previous run was still working).
+- `status` is one of `checking` (its script is running), `passed` (its script
+  exited 0, so no agent started), `launched`, `working`, `needs_attention`,
+  `done`, `closed` (the tab went away before the run finished), `failed` (it
+  could not start, or its check failed without a prompt; see `error`) and
+  `skipped` (the previous run was still working).
+- `check` says how a check that did not pass ended: `exited 3`,
+  `timed out after 10 min`, or `stopped before it reported a status`. A
+  passed run keeps the end of the check's output as its `lastMessage`.
+- A row of `passed` runs keeps only its newest record, as a row of skips
+  does, so frequent checks don't push the runs that did something out of the
+  history.
 - Each automation keeps its newest 100 finished runs. Unfinished runs are never
   pruned.
 - `lastMessage` is the agent's final message, limited to 4 KiB.
@@ -310,6 +327,49 @@ If naming or typing fails, the tab is closed again and the run is `failed`.
 The command goes through the user's interactive shell, so aliases and shell
 functions such as `cx` work. This matches the mobile agent command.
 
+### Checks
+
+An automation with a `script` types a check into the new tab instead of the
+agent command:
+
+1. The helper writes the script to `automations/checks/<id>-<n>.cmd` and a
+   wrapper to `<id>-<n>.sh`, and types `/bin/sh '<wrapper>'`, the same in
+   bash, zsh and fish. The wrapper runs `/bin/sh '<id>-<n>.cmd'`, so the
+   wrapper itself always parses, a script that does not parse fails with
+   status 2 like any other, and `exit` ends only the script. Use
+   `bash -c '…'` or a script file for bash syntax. A check must not leave a
+   background job holding its output open: the check only ends when its
+   output does, so such a check runs into its timeout. Output goes to the tab and
+   to `<id>-<n>.log` through `tee`, which creates the log as the wrapper
+   starts, and the status reaches `<id>-<n>.exit` only after the log is
+   complete.
+2. The run is `checking`. It blocks the next run, as `working` does.
+3. Each tick, once the status file exists and the shell is the foreground job
+   again:
+   - Exit 0: the run is `passed`, with the end of the output (at most 4 KiB)
+     as its `lastMessage`. No agent starts.
+   - No status, but the log exists: the wrapper was stopped, by a Ctrl-C in
+     the tab for example. `check` reads `stopped before it reported a
+     status`, and it is handled as a failure at once.
+   - Anything else: `check` records how it ended, and the agent command is
+     typed into the same tab. Its prompt file holds the prompt, then a note
+     naming the check, how it ended, the log's path and the end of the output
+     (the last 40 lines, at most 8 KiB).
+     The run continues as `launched`, timed from then.
+   - Anything else with no `prompt`: the run is `failed`, with the output as
+     its `lastMessage`.
+4. A check still running after `scriptTimeoutMinutes` gets a Ctrl-C and
+   `check` reads `timed out after <n> min`. Once the shell is back, with or
+   without a status, it is handled as a failure. A check still running a
+   minute after the Ctrl-C (`interruptedAt` in `runs.json`) ends the run as
+   `failed` ("the check kept running after Ctrl-C"), and no agent starts in a
+   tab that is still busy. A Ctrl-C that could not be sent is tried again on
+   the next tick. Files such a check writes after its run ended are removed
+   by the sweep each tick runs over files of finished runs older than ten
+   minutes.
+
+A closed tab ends a checking run as `closed`, as for any other run.
+
 ### Command line
 
 ```
@@ -374,7 +434,7 @@ The next tick files each reply on the run with the same pane and server.
 When a scheduled run comes due, an earlier run of the same automation still
 blocks it if:
 
-- its status is `launched`, `working` or `needs_attention`, and
+- its status is `checking`, `launched`, `working` or `needs_attention`, and
 - it started less than `maxRuntimeMinutes` ago.
 
 Then the new run is recorded as `skipped` with "#<n> was still working" and no

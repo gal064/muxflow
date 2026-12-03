@@ -19,6 +19,7 @@ const RUNS_VERSION: u32 = 1;
 const RUNS_KEPT: usize = 100;
 pub(super) const LAST_MESSAGE_MAX_BYTES: usize = 4096;
 const PROMPT_MAX_BYTES: usize = 64 * 1024;
+const SCRIPT_MAX_BYTES: usize = 4096;
 const NAME_MAX_BYTES: usize = 100;
 const ID_MAX_BYTES: usize = 64;
 
@@ -27,6 +28,7 @@ pub(super) struct Paths {
     pub definitions: PathBuf,
     pub runs: PathBuf,
     pub prompts: PathBuf,
+    pub checks: PathBuf,
 }
 
 impl Paths {
@@ -36,11 +38,30 @@ impl Paths {
             definitions: state_dir.join("automations.json"),
             runs: own.join("runs.json"),
             prompts: own.join("prompts"),
+            checks: own.join("checks"),
         }
     }
 
     pub(super) fn prompt(&self, id: &str, number: u32) -> PathBuf {
         self.prompts.join(format!("{id}-{number}.txt"))
+    }
+
+    /// One of a run's check files: `cmd` the script, `sh` the wrapper typed
+    /// into the tab, `log` its output, `exit` its status once it has finished.
+    pub(super) fn check(&self, id: &str, number: u32, kind: &str) -> PathBuf {
+        self.checks.join(format!("{id}-{number}.{kind}"))
+    }
+
+    /// Every file a run may have left, for removal once it is final.
+    pub(super) fn run_files(&self, id: &str, number: u32) -> [PathBuf; 6] {
+        [
+            self.prompt(id, number),
+            self.check(id, number, "cmd"),
+            self.check(id, number, "sh"),
+            self.check(id, number, "log"),
+            self.check(id, number, "exit"),
+            self.check(id, number, "exit.tmp"),
+        ]
     }
 }
 
@@ -60,7 +81,11 @@ pub(super) struct Definition {
     pub cwd: String,
     pub agent: Agent,
     pub command: String,
+    /// Empty only when there is a script: a failed check then ends the run.
     pub prompt: String,
+    /// A check run in the tab first; the agent starts only if it fails.
+    pub script: String,
+    pub script_timeout_minutes: u32,
     pub keep_tabs: u32,
     pub max_runtime_minutes: u32,
 }
@@ -77,7 +102,12 @@ struct RawDefinition {
     agent: String,
     #[serde(default)]
     command: String,
+    #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    script: String,
+    #[serde(default)]
+    script_timeout_minutes: Option<u32>,
     #[serde(default)]
     keep_tabs: Option<u32>,
     #[serde(default)]
@@ -276,8 +306,20 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
     {
         return Err("a custom agent needs a one-line command".into());
     }
-    if raw.prompt.trim().is_empty() || raw.prompt.len() > PROMPT_MAX_BYTES {
-        return Err(format!("prompt must be 1 to {PROMPT_MAX_BYTES} bytes"));
+    let script = raw.script.trim();
+    if script.len() > SCRIPT_MAX_BYTES || script.chars().any(char::is_control) {
+        return Err(format!(
+            "script must be one line of at most {SCRIPT_MAX_BYTES} bytes"
+        ));
+    }
+    if (raw.prompt.trim().is_empty() && script.is_empty()) || raw.prompt.len() > PROMPT_MAX_BYTES {
+        return Err(format!(
+            "prompt must be 1 to {PROMPT_MAX_BYTES} bytes, or empty with a script"
+        ));
+    }
+    let script_timeout_minutes = raw.script_timeout_minutes.unwrap_or(10);
+    if !(1..=1440).contains(&script_timeout_minutes) {
+        return Err("scriptTimeoutMinutes must be 1 to 1440".into());
     }
     let keep_tabs = raw.keep_tabs.unwrap_or(5);
     if !(1..=50).contains(&keep_tabs) {
@@ -286,6 +328,12 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
     let max_runtime_minutes = raw.max_runtime_minutes.unwrap_or(120);
     if !(5..=1440).contains(&max_runtime_minutes) {
         return Err("maxRuntimeMinutes must be 5 to 1440".into());
+    }
+    // A check past the overlap limit would no longer hold off the next run.
+    if !script.is_empty() && script_timeout_minutes >= max_runtime_minutes {
+        return Err(format!(
+            "with a check, the overlap limit (maxRuntimeMinutes) must be more than the check's {script_timeout_minutes}-minute time limit (scriptTimeoutMinutes)"
+        ));
     }
     Ok(Definition {
         id: raw.id,
@@ -299,7 +347,13 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
         } else {
             String::new()
         },
-        prompt: raw.prompt,
+        prompt: if raw.prompt.trim().is_empty() {
+            String::new()
+        } else {
+            raw.prompt
+        },
+        script: script.to_owned(),
+        script_timeout_minutes,
         keep_tabs,
         max_runtime_minutes,
     })
@@ -308,6 +362,10 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Status {
+    /// The script is running; the agent has not started.
+    Checking,
+    /// The script exited 0, so the agent never started.
+    Passed,
     Launched,
     Working,
     NeedsAttention,
@@ -321,7 +379,7 @@ impl Status {
     pub(super) fn is_final(self) -> bool {
         matches!(
             self,
-            Self::Done | Self::Closed | Self::Failed | Self::Skipped
+            Self::Passed | Self::Done | Self::Closed | Self::Failed | Self::Skipped
         )
     }
 }
@@ -348,6 +406,17 @@ pub(super) struct Run {
     pub last_message: String,
     #[serde(default)]
     pub error: String,
+    /// How the script ended when it did not pass: `exited 3`, or `timed out
+    /// after 10 min` from the moment the helper interrupted it.
+    #[serde(default)]
+    pub check: String,
+    /// When the helper sent a timed-out check its Ctrl-C; 0 if it has not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub interrupted_at: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,16 +490,27 @@ impl RunsFile {
     }
 
     /// Keeps the newest runs of each automation. Unfinished runs are never
-    /// dropped: their outcome may land long after newer runs.
+    /// dropped: their outcome may land long after newer runs. A row of passed
+    /// checks keeps only its newest record, as a row of skips does, so
+    /// frequent checks do not push out the runs that did something.
     pub(super) fn prune(&mut self) {
         for history in self.automations.values_mut() {
+            history.runs.sort_by_key(|run| run.number);
+            let passed = |run: Option<&Run>| run.is_some_and(|run| run.status == Status::Passed);
+            let superseded: Vec<bool> = (0..history.runs.len())
+                .map(|index| passed(history.runs.get(index)) && passed(history.runs.get(index + 1)))
+                .collect();
+            let mut index = 0;
+            history.runs.retain(|_| {
+                index += 1;
+                !superseded[index - 1]
+            });
             let finished = history
                 .runs
                 .iter()
                 .filter(|run| run.status.is_final())
                 .count();
             let mut excess = finished.saturating_sub(RUNS_KEPT);
-            history.runs.sort_by_key(|run| run.number);
             history.runs.retain(|run| {
                 if excess > 0 && run.status.is_final() {
                     excess -= 1;
@@ -485,6 +565,8 @@ mod tests {
             server_identity: String::new(),
             last_message: String::new(),
             error: String::new(),
+            check: String::new(),
+            interrupted_at: 0,
         }
     }
 
@@ -617,6 +699,49 @@ mod tests {
     }
 
     #[test]
+    fn a_script_makes_the_prompt_optional_and_must_be_one_line() {
+        let mut checked = entry("checked");
+        checked["prompt"] = "".into();
+        checked["script"] = "  test -z \"$(ls)\"  ".into();
+        let checked = definition(&checked, YEAR).unwrap();
+        assert_eq!(
+            (
+                checked.script.as_str(),
+                checked.prompt.as_str(),
+                checked.script_timeout_minutes
+            ),
+            ("test -z \"$(ls)\"", "", 10)
+        );
+
+        let mut two_lines = entry("two-lines");
+        two_lines["script"] = "true\nfalse".into();
+        assert!(definition(&two_lines, YEAR).unwrap_err().contains("script"));
+        let mut nothing_to_do = entry("nothing");
+        nothing_to_do["prompt"] = " ".into();
+        assert!(
+            definition(&nothing_to_do, YEAR)
+                .unwrap_err()
+                .contains("prompt")
+        );
+        let mut no_time = entry("no-time");
+        no_time["script"] = "true".into();
+        no_time["scriptTimeoutMinutes"] = 0.into();
+        assert!(
+            definition(&no_time, YEAR)
+                .unwrap_err()
+                .contains("scriptTimeoutMinutes")
+        );
+        let mut outlasts = entry("outlasts");
+        outlasts["script"] = "true".into();
+        outlasts["maxRuntimeMinutes"] = 10.into();
+        assert!(
+            definition(&outlasts, YEAR)
+                .unwrap_err()
+                .contains("must be more than the check's 10-minute time limit")
+        );
+    }
+
+    #[test]
     fn history_follows_the_file_but_survives_an_unreadable_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("automations.json");
@@ -676,6 +801,30 @@ mod tests {
         assert_eq!(kept.len(), RUNS_KEPT + 1);
         assert_eq!(kept[0].number, 1, "the unfinished run stays");
         assert_eq!(kept[1].number, 12);
+    }
+
+    #[test]
+    fn a_row_of_passed_checks_keeps_its_newest_record() {
+        let mut runs = RunsFile::default();
+        let history = &mut runs.automations.entry("ci".into()).or_default().runs;
+        for (number, status) in [
+            (1, Status::Passed),
+            (2, Status::Passed),
+            (3, Status::Done),
+            (4, Status::Passed),
+            (5, Status::Passed),
+            (6, Status::Passed),
+            (7, Status::Checking),
+        ] {
+            history.push(run(number, status));
+        }
+        runs.prune();
+        let kept: Vec<u32> = runs.automations["ci"]
+            .runs
+            .iter()
+            .map(|run| run.number)
+            .collect();
+        assert_eq!(kept, [2, 3, 6, 7]);
     }
 
     #[test]

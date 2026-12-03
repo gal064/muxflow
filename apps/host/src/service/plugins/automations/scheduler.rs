@@ -11,8 +11,10 @@ use tmux_agent_protocol::v1;
 use super::{
     cron::LocalMinute,
     launch::{self, Tmux},
-    store::{Definition, Definitions, Paths, Reload, Run, RunsFile, Status},
-    track::{self, Reply, Tab},
+    store::{
+        Definition, Definitions, LAST_MESSAGE_MAX_BYTES, Paths, Reload, Run, RunsFile, Status,
+    },
+    track::{self, CheckStep, Pane, Reply, Tab},
 };
 
 /// A gap this long between ticks means the host slept or the helper stalled.
@@ -22,6 +24,11 @@ const MAX_TICK_GAP_SECS: i64 = 120;
 /// the shell still in the foreground would read as the command having exited.
 const SETTLE_MS: i64 = 5_000;
 const ORPHAN_PROMPT_SECS: u64 = 600;
+/// How much of a check's output a run keeps, and hands a woken agent.
+const CHECK_TAIL_LINES: usize = 40;
+const CHECK_TAIL_BYTES: usize = 8 * 1024;
+/// How much of a check's log is read to find its tail.
+const CHECK_READ_BYTES: u64 = 16 * 1024;
 
 /// Which minutes have started since the last tick.
 pub(super) struct Cursor {
@@ -175,6 +182,9 @@ impl State {
             self.runs.prune();
             let _ = self.runs.save(&self.paths.runs);
         }
+        // Every tick, not only at start: a check that outlived its run (one
+        // that ignored Ctrl-C) writes its status after its files were removed.
+        remove_orphan_prompts(&self.paths, &self.runs);
         self.cursor.finish((env.now_ms)().div_euclid(1000));
         changed || dirty
     }
@@ -231,6 +241,7 @@ impl State {
             observed.filter(|(panes, identity)| panes.is_empty() || identity != "tmux:none")
         {
             let agents = (env.agents)(&identity);
+            let (paths, definitions) = (&self.paths, &self.definitions.good);
             for (id, history) in &mut self.runs.automations {
                 for run in &mut history.runs {
                     if run.status.is_final() || now_ms - run.started_at < SETTLE_MS {
@@ -241,6 +252,12 @@ impl State {
                         run.server_identity.clone_from(&identity);
                     }
                     let pane = panes.iter().find(|pane| pane.pane_id == run.pane_id);
+                    if run.status == Status::Checking {
+                        let definition = definitions.iter().find(|definition| &definition.id == id);
+                        let pane = pane.filter(|_| run.server_identity == identity);
+                        changed |= follow_check(env, paths, id, definition, run, pane, now_ms);
+                        continue;
+                    }
                     let agent = agents
                         .iter()
                         .filter(|agent| {
@@ -261,8 +278,8 @@ impl State {
                         run.status = next;
                         if next.is_final() {
                             run.finished_at = now_ms;
-                            // The command read it long ago.
-                            let _ = std::fs::remove_file(self.paths.prompt(id, run.number));
+                            // The command read them long ago.
+                            remove_run_files(paths, id, run.number);
                         }
                         changed = true;
                     }
@@ -311,6 +328,8 @@ impl State {
             server_identity: String::new(),
             last_message: String::new(),
             error: String::new(),
+            check: String::new(),
+            interrupted_at: 0,
         };
         if let Some(active) = history
             .runs
@@ -333,12 +352,33 @@ impl State {
             }
             return;
         }
-        let prompt_file = self.paths.prompt(&definition.id, number);
         let embedded_codex = (env.embedded_codex)();
-        let launched = write_prompt(&self.paths.prompts, &prompt_file, &definition.prompt)
-            .and_then(|()| {
-                launch::launch(env.tmux, definition, number, &prompt_file, embedded_codex)
-            });
+        let paths = &self.paths;
+        let (id, script) = (definition.id.as_str(), definition.script.as_str());
+        let line = if script.is_empty() {
+            let prompt_file = paths.prompt(id, number);
+            write_private(&paths.prompts, &prompt_file, &definition.prompt)
+                .and_then(|()| launch::command_line(definition, &prompt_file))
+        } else {
+            // The agent starts only if the check fails; see `follow_check`.
+            run.status = Status::Checking;
+            let (cmd, wrapper) = (
+                paths.check(id, number, "cmd"),
+                paths.check(id, number, "sh"),
+            );
+            write_private(&paths.checks, &cmd, &format!("{script}\n"))
+                .and_then(|()| {
+                    launch::check_wrapper(
+                        &cmd,
+                        &paths.check(id, number, "log"),
+                        &paths.check(id, number, "exit"),
+                    )
+                })
+                .and_then(|text| write_private(&paths.checks, &wrapper, &text))
+                .and_then(|()| launch::check_line(&wrapper))
+        };
+        let launched = line
+            .and_then(|line| launch::launch(env.tmux, definition, number, &line, embedded_codex));
         match launched {
             Ok(launched) => {
                 // From when the command was typed, so a slow tick never cuts
@@ -353,7 +393,7 @@ impl State {
                 run.status = Status::Failed;
                 run.finished_at = now_ms;
                 run.error = format!("{error:#}");
-                let _ = std::fs::remove_file(&prompt_file);
+                remove_run_files(paths, id, number);
             }
         }
         history.runs.push(run);
@@ -420,7 +460,146 @@ impl State {
     }
 }
 
-fn write_prompt(directory: &Path, file: &Path, prompt: &str) -> anyhow::Result<()> {
+/// Follows a run whose script is running. A check that passes ends the run;
+/// one that fails, or runs past its timeout, starts the agent in the same tab
+/// with a note about the check after the prompt. Without a prompt, a failed
+/// check ends the run as failed. Returns whether the run changed.
+fn follow_check(
+    env: &Env,
+    paths: &Paths,
+    id: &str,
+    definition: Option<&Definition>,
+    run: &mut Run,
+    pane: Option<&Pane>,
+    now_ms: i64,
+) -> bool {
+    let finish = |run: &mut Run, status| {
+        run.status = status;
+        run.finished_at = now_ms;
+        remove_run_files(paths, id, run.number);
+    };
+    let Some(pane) = pane else {
+        finish(run, Status::Closed);
+        return true;
+    };
+    // The shell first: once it is back the wrapper has exited, so the status
+    // and the log read after it are final.
+    let shell_back = track::shell_in_foreground(pane.pane_pid);
+    let exit = std::fs::read_to_string(paths.check(id, run.number, "exit"))
+        .ok()
+        .and_then(|text| text.trim().parse().ok());
+    let timeout = definition.map_or(10, |definition| definition.script_timeout_minutes);
+    let log_path = paths.check(id, run.number, "log");
+    let step = track::check_step(run, exit, log_path.exists(), shell_back, now_ms, timeout);
+    let status = match step {
+        CheckStep::Wait => return false,
+        // A check that finished since the status was read is left to end
+        // on the next tick rather than be reported as timed out.
+        CheckStep::Interrupt if paths.check(id, run.number, "exit").exists() => return false,
+        CheckStep::Interrupt => {
+            // Not delivered: try again next tick.
+            if launch::interrupt(env.tmux, &pane.pane_id).is_err() {
+                return false;
+            }
+            run.check = format!("timed out after {timeout} min");
+            run.interrupted_at = now_ms;
+            return true;
+        }
+        CheckStep::Stuck => {
+            run.error = "the check kept running after Ctrl-C".into();
+            finish(run, Status::Failed);
+            return true;
+        }
+        CheckStep::Vanished => {
+            run.check = "stopped before it reported a status".into();
+            -1
+        }
+        CheckStep::Ended(status) => status,
+    };
+    let tail = tail(&String::from_utf8_lossy(&read_end(
+        &log_path,
+        CHECK_READ_BYTES,
+    )));
+    if status == 0 && run.check.is_empty() {
+        run.last_message = ending(&tail, LAST_MESSAGE_MAX_BYTES).to_owned();
+        finish(run, Status::Passed);
+        return true;
+    }
+    if run.check.is_empty() {
+        run.check = format!("exited {status}");
+    }
+    let Some(definition) = definition.filter(|definition| !definition.prompt.is_empty()) else {
+        run.error = format!("the check {}", run.check);
+        run.last_message = ending(&tail, LAST_MESSAGE_MAX_BYTES).to_owned();
+        finish(run, Status::Failed);
+        return true;
+    };
+    let prompt_file = paths.prompt(id, run.number);
+    let prompt = format!(
+        "{}\n\n---\nThis run's check, `{}`, {}. Its whole output is in {}. It ended:\n\n```\n{tail}\n```\n",
+        definition.prompt,
+        definition.script,
+        run.check,
+        log_path.display(),
+    );
+    let woken = write_private(&paths.prompts, &prompt_file, &prompt)
+        .and_then(|()| launch::command_line(definition, &prompt_file))
+        .and_then(|line| launch::type_line(env.tmux, &pane.pane_id, &line));
+    match woken {
+        Ok(()) => {
+            run.status = Status::Launched;
+            // The agent's own start, for the settle time and its hooks.
+            run.started_at = (env.now_ms)();
+        }
+        Err(error) => {
+            run.error = format!("{error:#}");
+            finish(run, Status::Failed);
+        }
+    }
+    true
+}
+
+/// The end of a check's output: its last lines, at most `CHECK_TAIL_BYTES`,
+/// without trailing blank lines. Bounded in bytes too, so a prompt with the
+/// tail added stays well inside one command-line argument.
+fn tail(text: &str) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let joined = lines[lines.len().saturating_sub(CHECK_TAIL_LINES)..].join("\n");
+    ending(&joined, CHECK_TAIL_BYTES).to_owned()
+}
+
+/// The last `max` bytes of a file, or nothing when it cannot be read.
+fn read_end(path: &Path, max: u64) -> Vec<u8> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let length = file.metadata().map_or(0, |metadata| metadata.len());
+        if file
+            .seek(SeekFrom::Start(length.saturating_sub(max)))
+            .is_ok()
+        {
+            let _ = file.read_to_end(&mut bytes);
+        }
+    }
+    bytes
+}
+
+/// The longest suffix of `text` within `max` bytes, cut on a char boundary.
+fn ending(text: &str, max: usize) -> &str {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+fn remove_run_files(paths: &Paths, id: &str, number: u32) {
+    for file in paths.run_files(id, number) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+fn write_private(directory: &Path, file: &Path, contents: &str) -> anyhow::Result<()> {
     use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
     crate::paths::prepare_runtime_dir(directory)?;
     let mut output = std::fs::OpenOptions::new()
@@ -429,17 +608,15 @@ fn write_prompt(directory: &Path, file: &Path, prompt: &str) -> anyhow::Result<(
         .truncate(true)
         .mode(0o600)
         .open(file)?;
-    output.write_all(prompt.as_bytes())?;
+    output.write_all(contents.as_bytes())?;
     Ok(())
 }
 
-/// Prompt files are kept only while their run is unfinished; the rest are
-/// leftovers. A recent one may belong to a run a helper being replaced is
-/// still starting, so only files older than ten minutes go.
+/// Prompt and check files are kept only while their run is unfinished; the
+/// rest are leftovers. A recent one may belong to a run a helper being
+/// replaced is still starting, so only files older than ten minutes go.
+/// Runs at start and on every tick.
 fn remove_orphan_prompts(paths: &Paths, runs: &RunsFile) {
-    let Ok(entries) = std::fs::read_dir(&paths.prompts) else {
-        return;
-    };
     let wanted: BTreeSet<_> = runs
         .automations
         .iter()
@@ -448,7 +625,7 @@ fn remove_orphan_prompts(paths: &Paths, runs: &RunsFile) {
                 .runs
                 .iter()
                 .filter(|run| !run.status.is_final())
-                .map(move |run| paths.prompt(id, run.number))
+                .flat_map(move |run| paths.run_files(id, run.number))
         })
         .collect();
     let old = |entry: &std::fs::DirEntry| {
@@ -461,7 +638,12 @@ fn remove_orphan_prompts(paths: &Paths, runs: &RunsFile) {
                     .is_ok_and(|age| age.as_secs() > ORPHAN_PROMPT_SECS)
             })
     };
-    for entry in entries.flatten() {
+    let entries = [&paths.prompts, &paths.checks]
+        .into_iter()
+        .filter_map(|directory| std::fs::read_dir(directory).ok())
+        .flatten()
+        .flatten();
+    for entry in entries {
         if !wanted.contains(&entry.path()) && old(&entry) {
             let _ = std::fs::remove_file(entry.path());
         }

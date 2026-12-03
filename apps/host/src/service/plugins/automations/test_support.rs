@@ -104,6 +104,8 @@ pub(super) fn definition(agent: Agent, command: &str) -> Definition {
         agent,
         command: command.into(),
         prompt: "unused".into(),
+        script: String::new(),
+        script_timeout_minutes: 10,
         keep_tabs: 5,
         max_runtime_minutes: 120,
     }
