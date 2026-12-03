@@ -68,8 +68,16 @@ jobs:
       # A process per test, all test binaries at once; see .config/nextest.toml.
       - name: Rust tests
         run: cargo nextest run --locked --workspace --all-targets --profile ci
+      # nextest leaves out this custom harness. `cargo test --test frames` would
+      # select different targets and recompile most dependencies, so ask cargo
+      # for the binary nextest's build already made and run it as cargo would.
       - name: Offscreen frame test
-        run: cargo test --locked --workspace --test frames
+        run: |
+          set -o pipefail
+          frames=$(cargo test --locked --workspace --all-targets --no-run --message-format json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "frames" and .executable != null) | .executable')
+          [ -n "$frames" ] || { echo '::error::cargo built no frames test binary'; exit 1; }
+          cd apps/desktop-gpui && "$frames"
 
       - name: Keep the vendor crates' build output
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
