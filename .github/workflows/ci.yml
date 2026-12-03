@@ -69,7 +69,7 @@ jobs:
       - name: Rust tests
         run: cargo nextest run --locked --workspace --all-targets --profile ci
       - name: Offscreen frame test
-        run: cargo test --locked -p muxflow-gpui --test frames
+        run: cargo test --locked --workspace --test frames
 
       - name: Keep the vendor crates' build output
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}

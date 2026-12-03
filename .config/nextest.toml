@@ -4,7 +4,7 @@
 #
 # `frames` is excluded: it is a custom harness (harness = false) that renders on
 # the main thread and does not answer nextest's `--list`. Run it with
-# `cargo test -p muxflow-gpui --test frames`.
+# `cargo test --workspace --test frames`.
 
 [profile.default]
 default-filter = "not (package(muxflow-gpui) & binary(frames))"

@@ -31,7 +31,7 @@ pnpm mobile:test
 
 CI runs the Rust tests with [cargo-nextest](https://nexte.st), one process per
 test (`.config/nextest.toml`): `cargo nextest run --workspace --all-targets`,
-then `cargo test -p muxflow-gpui --test frames` for the custom-harness frame
+then `cargo test --workspace --test frames` for the custom-harness frame
 test that nextest leaves out.
 
 Run a development build with `cargo build -p muxflow-host` and then
