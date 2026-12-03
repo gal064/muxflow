@@ -13,7 +13,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Nothing saves a Rust cache these jobs could read (only main runs do), so
   # each build starts cold; incremental files would only cost time.
   CARGO_INCREMENTAL: '0'

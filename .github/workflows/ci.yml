@@ -25,9 +25,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # `cargo test` spends minutes compiling and seconds running. Keep backtraces,
-  # drop the rest of the debug info. Opt level stays: at 0 test threads overflow.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # The vendor/ crates' build output; see .github/scripts/vendor-build-cache.sh.
   VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
 
