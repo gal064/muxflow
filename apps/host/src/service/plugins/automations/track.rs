@@ -178,26 +178,31 @@ pub(super) enum CheckStep {
     Stuck,
     /// It ended with this status and the shell has the tab again.
     Ended(i32),
+    /// It started and the shell has the tab again, but no status was
+    /// recorded: something stopped the wrapper, such as a Ctrl-C in the tab.
+    Vanished,
 }
 
-/// `exit` is the status the wrapper recorded, if it got that far. A script the
-/// helper interrupted may take its wrapper with it, so once the shell is back
-/// an interrupted run has ended even without one.
+/// `exit` is the status the wrapper recorded, if it got that far; `started`
+/// says the wrapper began (its log exists). A Ctrl-C, the helper's or the
+/// user's, may take the wrapper with it, so once the shell is back a started
+/// check has ended even without a status.
 pub(super) fn check_step(
     run: &Run,
     exit: Option<i32>,
+    started: bool,
     shell_back: Option<bool>,
     now_ms: i64,
     timeout_minutes: u32,
 ) -> CheckStep {
-    let interrupted = !run.check.is_empty();
-    let elapsed = now_ms - run.started_at;
+    let interrupted = run.interrupted_at != 0;
     let timeout = i64::from(timeout_minutes) * 60_000;
     match (exit, shell_back) {
         (Some(status), Some(true)) => CheckStep::Ended(status),
         (None, Some(true)) if interrupted => CheckStep::Ended(130),
-        _ if !interrupted && elapsed >= timeout => CheckStep::Interrupt,
-        _ if interrupted && elapsed >= timeout + 60_000 => CheckStep::Stuck,
+        (None, Some(true)) if started => CheckStep::Vanished,
+        _ if !interrupted && now_ms - run.started_at >= timeout => CheckStep::Interrupt,
+        _ if interrupted && now_ms - run.interrupted_at >= 60_000 => CheckStep::Stuck,
         _ => CheckStep::Wait,
     }
 }
@@ -308,6 +313,7 @@ mod tests {
             last_message: String::new(),
             error: String::new(),
             check: String::new(),
+            interrupted_at: 0,
         }
     }
 
@@ -339,37 +345,50 @@ mod tests {
     fn a_check_ends_when_its_shell_is_back_and_is_interrupted_once_past_its_time() {
         let mut checking = run(1, Status::Checking);
         let minute = 60_000;
-        let step = |run: &Run, exit, back, now| check_step(run, exit, back, 1_000 + now, 10);
-        assert_eq!(step(&checking, None, Some(false), minute), CheckStep::Wait);
+        let step = |run: &Run, exit, started, back, now| {
+            check_step(run, exit, started, back, 1_000 + now, 10)
+        };
         assert_eq!(
-            step(&checking, Some(3), Some(false), minute),
+            step(&checking, None, true, Some(false), minute),
+            CheckStep::Wait
+        );
+        assert_eq!(
+            step(&checking, Some(3), true, Some(false), minute),
             CheckStep::Wait,
             "the wrapper is still finishing"
         );
         assert_eq!(
-            step(&checking, Some(3), Some(true), minute),
+            step(&checking, Some(3), true, Some(true), minute),
             CheckStep::Ended(3)
         );
         assert_eq!(
-            step(&checking, None, Some(true), minute),
+            step(&checking, None, false, Some(true), minute),
             CheckStep::Wait,
-            "a shell back without a status is one that has not started the wrapper yet"
+            "the shell has not started the wrapper yet"
         );
         assert_eq!(
-            step(&checking, None, None, 10 * minute),
+            step(&checking, None, true, Some(true), minute),
+            CheckStep::Vanished,
+            "the wrapper started and stopped without a status"
+        );
+        assert_eq!(
+            step(&checking, None, true, None, 10 * minute),
             CheckStep::Interrupt
         );
-        checking.check = "timed out after 10 min".into();
+
+        // The grace after a Ctrl-C counts from the Ctrl-C, however late it
+        // came (the host may have slept past the timeout).
+        checking.interrupted_at = 1_000 + 30 * minute;
         assert_eq!(
-            step(&checking, None, Some(false), 10 * minute),
+            step(&checking, None, true, Some(false), 30 * minute + 59_000),
             CheckStep::Wait
         );
         assert_eq!(
-            step(&checking, None, Some(true), 10 * minute),
+            step(&checking, None, true, Some(true), 30 * minute + 30_000),
             CheckStep::Ended(130)
         );
         assert_eq!(
-            step(&checking, None, Some(false), 11 * minute),
+            step(&checking, None, true, Some(false), 31 * minute),
             CheckStep::Stuck,
             "a check that ignores Ctrl-C does not hold the run forever"
         );

@@ -119,10 +119,16 @@ changes within 15 seconds. Keep any entries already in the file.
   argument). For pi, use `"agent": "custom", "command": "pi"`; for OpenCode,
   `"agent": "custom", "command": "opencode --auto --prompt"`.
 - Optional fields: `enabled` (default true), `keepTabs` (1–50, default 5),
-  `maxRuntimeMinutes` (5–1440, default 120).
+  `maxRuntimeMinutes` (5–1440, default 120), `script` and
+  `scriptTimeoutMinutes` (default 10, below `maxRuntimeMinutes`).
+- `script` is a one-line shell command run in the tab before the agent. Exit 0
+  ends the run as `passed` and no agent starts; any other status, or the
+  timeout, starts the agent with the end of the output after the prompt. With
+  a script, `prompt` may be empty: a failed check then marks the run `failed`.
+  Use one to skip runs with nothing to do, or for a job that needs no agent.
 - Cron has five fields in the host's local time. There are no `@hourly` macros.
-- Runs are unattended: Claude in auto mode, Codex with `--approve-for-me`. Write
-  the prompt so that a run with nothing to do stops.
+- Runs are unattended: Claude in auto mode, Codex with `--approve-for-me`.
+  Without a script, write the prompt so that a run with nothing to do stops.
 - Run history and errors in the file are in `automations/runs.json`. Check it
   after you edit.
 - The agent must already trust `cwd`; otherwise the run waits on the trust

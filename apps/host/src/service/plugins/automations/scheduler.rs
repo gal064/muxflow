@@ -27,6 +27,8 @@ const ORPHAN_PROMPT_SECS: u64 = 600;
 /// How much of a check's output a run keeps, and hands a woken agent.
 const CHECK_TAIL_LINES: usize = 40;
 const CHECK_TAIL_BYTES: usize = 8 * 1024;
+/// How much of a check's log is read to find its tail.
+const CHECK_READ_BYTES: u64 = 16 * 1024;
 
 /// Which minutes have started since the last tick.
 pub(super) struct Cursor {
@@ -324,6 +326,7 @@ impl State {
             last_message: String::new(),
             error: String::new(),
             check: String::new(),
+            interrupted_at: 0,
         };
         if let Some(active) = history
             .runs
@@ -356,14 +359,20 @@ impl State {
         } else {
             // The agent starts only if the check fails; see `follow_check`.
             run.status = Status::Checking;
-            let wrapper = paths.check(id, number, "sh");
-            launch::check_wrapper(
-                script,
-                &paths.check(id, number, "log"),
-                &paths.check(id, number, "exit"),
-            )
-            .and_then(|text| write_private(&paths.checks, &wrapper, &text))
-            .and_then(|()| launch::check_line(&wrapper))
+            let (cmd, wrapper) = (
+                paths.check(id, number, "cmd"),
+                paths.check(id, number, "sh"),
+            );
+            write_private(&paths.checks, &cmd, &format!("{script}\n"))
+                .and_then(|()| {
+                    launch::check_wrapper(
+                        &cmd,
+                        &paths.check(id, number, "log"),
+                        &paths.check(id, number, "exit"),
+                    )
+                })
+                .and_then(|text| write_private(&paths.checks, &wrapper, &text))
+                .and_then(|()| launch::check_line(&wrapper))
         };
         let launched = line
             .and_then(|line| launch::launch(env.tmux, definition, number, &line, embedded_codex));
@@ -474,15 +483,21 @@ fn follow_check(
         .ok()
         .and_then(|text| text.trim().parse().ok());
     let timeout = definition.map_or(10, |definition| definition.script_timeout_minutes);
+    let log_path = paths.check(id, run.number, "log");
     let shell_back = track::shell_in_foreground(pane.pane_pid);
-    let status = match track::check_step(run, exit, shell_back, now_ms, timeout) {
+    let step = track::check_step(run, exit, log_path.exists(), shell_back, now_ms, timeout);
+    let status = match step {
         CheckStep::Wait => return false,
         // A check that finished since the status was read is left to end
         // on the next tick rather than be reported as timed out.
         CheckStep::Interrupt if paths.check(id, run.number, "exit").exists() => return false,
         CheckStep::Interrupt => {
-            let _ = launch::interrupt(env.tmux, &pane.pane_id);
+            // Not delivered: try again next tick.
+            if launch::interrupt(env.tmux, &pane.pane_id).is_err() {
+                return false;
+            }
             run.check = format!("timed out after {timeout} min");
+            run.interrupted_at = now_ms;
             return true;
         }
         CheckStep::Stuck => {
@@ -490,11 +505,16 @@ fn follow_check(
             finish(run, Status::Failed);
             return true;
         }
+        CheckStep::Vanished => {
+            run.check = "stopped before it reported a status".into();
+            -1
+        }
         CheckStep::Ended(status) => status,
     };
-    let log_path = paths.check(id, run.number, "log");
-    let log = std::fs::read(&log_path).unwrap_or_default();
-    let tail = tail(&String::from_utf8_lossy(&log));
+    let tail = tail(&String::from_utf8_lossy(&read_end(
+        &log_path,
+        CHECK_READ_BYTES,
+    )));
     if status == 0 && run.check.is_empty() {
         run.last_message = ending(&tail, LAST_MESSAGE_MAX_BYTES).to_owned();
         finish(run, Status::Passed);
@@ -541,6 +561,22 @@ fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let joined = lines[lines.len().saturating_sub(CHECK_TAIL_LINES)..].join("\n");
     ending(&joined, CHECK_TAIL_BYTES).to_owned()
+}
+
+/// The last `max` bytes of a file, or nothing when it cannot be read.
+fn read_end(path: &Path, max: u64) -> Vec<u8> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let length = file.metadata().map_or(0, |metadata| metadata.len());
+        if file
+            .seek(SeekFrom::Start(length.saturating_sub(max)))
+            .is_ok()
+        {
+            let _ = file.read_to_end(&mut bytes);
+        }
+    }
+    bytes
 }
 
 /// The longest suffix of `text` within `max` bytes, cut on a char boundary.

@@ -66,23 +66,23 @@ pub(super) fn check_line(wrapper: &Path) -> anyhow::Result<String> {
     Ok(format!("/bin/sh {}", quoted(wrapper)?))
 }
 
-/// The wrapper a check runs in. The script reaches `sh -c` through a quoted
-/// heredoc, so it is never part of the wrapper's own grammar: a script that
-/// does not parse exits 2 like any failing one, and its `exit` ends only
-/// itself. Its output goes to the tab and to `log`. The status lands in `exit`
-/// only after `tee` has written everything, so whoever sees `exit` sees the
-/// whole log.
-pub(super) fn check_wrapper(script: &str, log: &Path, exit: &Path) -> anyhow::Result<String> {
-    const END: &str = "MUXFLOW_CHECK_SCRIPT_END";
-    if script.trim() == END {
-        bail!("the check script cannot be {END}");
-    }
+/// The wrapper a check runs in. The script is a file of its own, run by its
+/// own `/bin/sh`, so the wrapper is fixed text that always parses: a script
+/// that does not parse exits 2 like any failing one, and its `exit` ends only
+/// itself. Its output goes to the tab and to `log`, which `tee` creates as the
+/// wrapper starts. The status lands in `exit` only after `tee` has written
+/// everything, so whoever sees `exit` sees the whole log.
+pub(super) fn check_wrapper(script_file: &Path, log: &Path, exit: &Path) -> anyhow::Result<String> {
     let partial = exit.with_extension("exit.tmp");
-    let (log, exit, partial) = (quoted(log)?, quoted(exit)?, quoted(&partial)?);
+    let (script, log, exit, partial) = (
+        quoted(script_file)?,
+        quoted(log)?,
+        quoted(exit)?,
+        quoted(&partial)?,
+    );
     Ok(format!(
         "# Written by the Muxflow helper for one automation run.\n\
-         script=$(cat <<'{END}'\n{script}\n{END}\n)\n\
-         {{ /bin/sh -c \"$script\" 2>&1; echo $? > {partial}; }} | tee {log}\n\
+         {{ /bin/sh {script} 2>&1; echo $? > {partial}; }} | tee {log}\n\
          mv {partial} {exit}\n"
     ))
 }
@@ -331,13 +331,15 @@ mod tests {
                 "0",
             ),
         ] {
-            let (wrapper, log, exit) = (
+            let (wrapper, cmd, log, exit) = (
                 dir.path().join("w.sh"),
+                dir.path().join("w.cmd"),
                 dir.path().join("w.log"),
                 dir.path().join("w.exit"),
             );
             let _ = std::fs::remove_file(&exit);
-            std::fs::write(&wrapper, check_wrapper(script, &log, &exit).unwrap()).unwrap();
+            std::fs::write(&cmd, format!("{script}\n")).unwrap();
+            std::fs::write(&wrapper, check_wrapper(&cmd, &log, &exit).unwrap()).unwrap();
             let line = check_line(&wrapper).unwrap();
             assert!(line.starts_with("/bin/sh '"), "{line}");
             let ran = Command::new("/bin/sh").arg(&wrapper).output().unwrap();
@@ -354,7 +356,14 @@ mod tests {
                 assert_eq!(logged, "out\nerr\n");
             }
         }
-        assert!(check_wrapper("true", Path::new("/tmp/it's.log"), Path::new("/tmp/x")).is_err());
+        assert!(
+            check_wrapper(
+                Path::new("/tmp/c"),
+                Path::new("/tmp/it's.log"),
+                Path::new("/tmp/x")
+            )
+            .is_err()
+        );
     }
 
     fn custom_in(dir: &Path, command: &str) -> Definition {

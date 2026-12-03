@@ -46,16 +46,17 @@ impl Paths {
         self.prompts.join(format!("{id}-{number}.txt"))
     }
 
-    /// One of a run's check files: `sh` the wrapper typed into the tab, `log`
-    /// its output, `exit` its status once it has finished.
+    /// One of a run's check files: `cmd` the script, `sh` the wrapper typed
+    /// into the tab, `log` its output, `exit` its status once it has finished.
     pub(super) fn check(&self, id: &str, number: u32, kind: &str) -> PathBuf {
         self.checks.join(format!("{id}-{number}.{kind}"))
     }
 
     /// Every file a run may have left, for removal once it is final.
-    pub(super) fn run_files(&self, id: &str, number: u32) -> [PathBuf; 5] {
+    pub(super) fn run_files(&self, id: &str, number: u32) -> [PathBuf; 6] {
         [
             self.prompt(id, number),
+            self.check(id, number, "cmd"),
             self.check(id, number, "sh"),
             self.check(id, number, "log"),
             self.check(id, number, "exit"),
@@ -407,6 +408,13 @@ pub(super) struct Run {
     /// after 10 min` from the moment the helper interrupted it.
     #[serde(default)]
     pub check: String,
+    /// When the helper sent a timed-out check its Ctrl-C; 0 if it has not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub interrupted_at: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,16 +488,27 @@ impl RunsFile {
     }
 
     /// Keeps the newest runs of each automation. Unfinished runs are never
-    /// dropped: their outcome may land long after newer runs.
+    /// dropped: their outcome may land long after newer runs. A row of passed
+    /// checks keeps only its newest record, as a row of skips does, so
+    /// frequent checks do not push out the runs that did something.
     pub(super) fn prune(&mut self) {
         for history in self.automations.values_mut() {
+            history.runs.sort_by_key(|run| run.number);
+            let passed = |run: Option<&Run>| run.is_some_and(|run| run.status == Status::Passed);
+            let superseded: Vec<bool> = (0..history.runs.len())
+                .map(|index| passed(history.runs.get(index)) && passed(history.runs.get(index + 1)))
+                .collect();
+            let mut index = 0;
+            history.runs.retain(|_| {
+                index += 1;
+                !superseded[index - 1]
+            });
             let finished = history
                 .runs
                 .iter()
                 .filter(|run| run.status.is_final())
                 .count();
             let mut excess = finished.saturating_sub(RUNS_KEPT);
-            history.runs.sort_by_key(|run| run.number);
             history.runs.retain(|run| {
                 if excess > 0 && run.status.is_final() {
                     excess -= 1;
@@ -545,6 +564,7 @@ mod tests {
             last_message: String::new(),
             error: String::new(),
             check: String::new(),
+            interrupted_at: 0,
         }
     }
 
@@ -779,6 +799,30 @@ mod tests {
         assert_eq!(kept.len(), RUNS_KEPT + 1);
         assert_eq!(kept[0].number, 1, "the unfinished run stays");
         assert_eq!(kept[1].number, 12);
+    }
+
+    #[test]
+    fn a_row_of_passed_checks_keeps_its_newest_record() {
+        let mut runs = RunsFile::default();
+        let history = &mut runs.automations.entry("ci".into()).or_default().runs;
+        for (number, status) in [
+            (1, Status::Passed),
+            (2, Status::Passed),
+            (3, Status::Done),
+            (4, Status::Passed),
+            (5, Status::Passed),
+            (6, Status::Passed),
+            (7, Status::Checking),
+        ] {
+            history.push(run(number, status));
+        }
+        runs.prune();
+        let kept: Vec<u32> = runs.automations["ci"]
+            .runs
+            .iter()
+            .map(|run| run.number)
+            .collect();
+        assert_eq!(kept, [2, 3, 6, 7]);
     }
 
     #[test]

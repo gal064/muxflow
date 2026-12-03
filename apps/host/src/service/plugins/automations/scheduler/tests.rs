@@ -502,3 +502,35 @@ fn a_check_tail_keeps_the_end_of_the_output_within_its_bounds() {
     assert!(kept.len() <= CHECK_TAIL_BYTES && kept.ends_with("é end"));
     assert_eq!(ending("héllo", 4), "llo", "cut on a char boundary");
 }
+
+#[test]
+fn a_check_stopped_in_its_tab_wakes_the_agent_at_once() {
+    let harness = Harness::new();
+    let work = harness.work_dir();
+    let woke = work.join("woke.txt");
+    let mut slow = automation("slow", &work, &format!("printf '%s' >'{}'", woke.display()));
+    slow["script"] = "echo working; sleep 600".into();
+    slow["scriptTimeoutMinutes"] = 4.into();
+    harness.write(serde_json::json!([slow]));
+    let mut state = State::new(harness.paths(), harness.clock.get());
+    harness.tick(&mut state, &utc_minute);
+    harness.advance(60);
+    harness.tick(&mut state, &utc_minute);
+    harness
+        .fixture
+        .wait_until(|| harness.paths().check("slow", 1, "log").exists());
+    let pane = harness.runs("slow")[0].pane_id.clone();
+    harness.fixture.run(&["send-keys", "-t", &pane, "C-c"]);
+    harness.advance(10);
+    harness.tick(&mut state, &utc_minute);
+    let run = &harness.runs("slow")[0];
+    assert_eq!(
+        run.status,
+        Status::Launched,
+        "not left waiting for the timeout"
+    );
+    assert!(!run.check.is_empty() && run.interrupted_at == 0, "{run:?}");
+    harness
+        .fixture
+        .wait_until(|| std::fs::read_to_string(&woke).is_ok_and(|text| text.contains("working")));
+}

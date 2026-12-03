@@ -118,8 +118,8 @@ Settled with the user:
   its log follows the prompt.
 - A check is a one-line shell command run in the run's tab, so its output is
   visible there. Exit 0 ends the run; anything else, or its timeout, starts
-  the agent in the same tab. A check that cannot run wakes the agent rather
-  than staying silent.
+  the agent in the same tab. A check that fails to parse or is stopped counts
+  as failed, so it wakes the agent rather than staying silent.
 - Agents may create and edit automations by writing the JSON file directly.
   There is no CLI.
 - Mobile gets no automations UI. The automation workspace already shows up
@@ -149,7 +149,7 @@ Everything lives in the helper's existing state directory, `paths::state_dir()`
 | `automations.json` | People and agents; in phase 2 also the desktop, through the helper. The scheduler only reads it. | Definitions |
 | `automations/runs.json` | Helper only | Run history, and the errors found in the definitions |
 | `automations/prompts/<id>-<run>.txt` | Helper only | The prompt for each run, deleted once the run finishes |
-| `automations/checks/<id>-<run>.{sh,log,exit}` | Helper only | A checked run's wrapper, output and status, deleted once the run finishes |
+| `automations/checks/<id>-<run>.{cmd,sh,log,exit}` | Helper only | A checked run's script, wrapper, output and status, deleted once the run finishes |
 
 Keeping definitions and run state in separate files means the scheduler never
 writes the file that people and agents edit, so the two can't collide.
@@ -223,9 +223,12 @@ Loading:
   `done`, `closed` (the tab went away before the run finished), `failed` (it
   could not start, or its check failed without a prompt; see `error`) and
   `skipped` (the previous run was still working).
-- `check` says how a check that did not pass ended: `exited 3`, or
-  `timed out after 10 min`. A passed run keeps the end of the check's output
-  as its `lastMessage`.
+- `check` says how a check that did not pass ended: `exited 3`,
+  `timed out after 10 min`, or `stopped before it reported a status`. A
+  passed run keeps the end of the check's output as its `lastMessage`.
+- A row of `passed` runs keeps only its newest record, as a row of skips
+  does, so frequent checks don't push the runs that did something out of the
+  history.
 - Each automation keeps its newest 100 finished runs. Unfinished runs are never
   pruned.
 - `lastMessage` is the agent's final message, limited to 4 KiB.
@@ -329,18 +332,23 @@ functions such as `cx` work. This matches the mobile agent command.
 An automation with a `script` types a check into the new tab instead of the
 agent command:
 
-1. The helper writes `automations/checks/<id>-<n>.sh` and types
-   `/bin/sh '<that file>'`, the same in bash, zsh and fish. The wrapper reads
-   the script through a quoted heredoc and runs it with `/bin/sh -c`, so a
-   script that does not parse fails with status 2 like any other, and `exit`
-   ends only the script. Use `bash -c '…'` or a script file for bash syntax.
-   Output goes to the tab and to `<id>-<n>.log` through `tee`, and the status
-   reaches `<id>-<n>.exit` only after the log is complete.
+1. The helper writes the script to `automations/checks/<id>-<n>.cmd` and a
+   wrapper to `<id>-<n>.sh`, and types `/bin/sh '<wrapper>'`, the same in
+   bash, zsh and fish. The wrapper runs `/bin/sh '<id>-<n>.cmd'`, so the
+   wrapper itself always parses, a script that does not parse fails with
+   status 2 like any other, and `exit` ends only the script. Use
+   `bash -c '…'` or a script file for bash syntax. Output goes to the tab and
+   to `<id>-<n>.log` through `tee`, which creates the log as the wrapper
+   starts, and the status reaches `<id>-<n>.exit` only after the log is
+   complete.
 2. The run is `checking`. It blocks the next run, as `working` does.
 3. Each tick, once the status file exists and the shell is the foreground job
    again:
-   - Exit 0: the run is `passed`, with the end of the output (its last 4 KiB)
+   - Exit 0: the run is `passed`, with the end of the output (at most 4 KiB)
      as its `lastMessage`. No agent starts.
+   - No status, but the log exists: the wrapper was stopped, by a Ctrl-C in
+     the tab for example. `check` reads `stopped before it reported a
+     status`, and it is handled as a failure at once.
    - Anything else: `check` records how it ended, and the agent command is
      typed into the same tab. Its prompt file holds the prompt, then a note
      naming the check, how it ended, the log's path and the end of the output
@@ -351,8 +359,10 @@ agent command:
 4. A check still running after `scriptTimeoutMinutes` gets a Ctrl-C and
    `check` reads `timed out after <n> min`. Once the shell is back, with or
    without a status, it is handled as a failure. A check still running a
-   minute after the Ctrl-C ends the run as `failed` ("the check kept running
-   after Ctrl-C"), and no agent starts in a tab that is still busy.
+   minute after the Ctrl-C (`interruptedAt` in `runs.json`) ends the run as
+   `failed` ("the check kept running after Ctrl-C"), and no agent starts in a
+   tab that is still busy. A Ctrl-C that could not be sent is tried again on
+   the next tick.
 
 A closed tab ends a checking run as `closed`, as for any other run.
 
