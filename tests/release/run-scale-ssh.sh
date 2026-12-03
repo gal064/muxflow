@@ -32,8 +32,7 @@ wait "$driver_pid" "$image_pid"
 # binary it copies into the container. Building that archive requires a Linux
 # host, so on macOS take the helper from
 # release/linux/build-compatible-host.sh instead — the same reproducible builder
-# every other gate validates, and now also the source of the helper shipped in
-# the macOS package (M10-E047, M10-E048).
+# that makes the packaged and published helpers (M10-E047, M10-E048).
 if phase8_is_darwin; then
   remote_helper="$run_root/muxflow-host-linux"
   release/linux/build-compatible-host.sh "$target_arch" "$remote_helper" \

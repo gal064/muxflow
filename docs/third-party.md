@@ -2,11 +2,11 @@
 
 Every package ships one `THIRD-PARTY-LICENSES` file: the licence texts and
 copyright notices of each Rust crate compiled into the app (`muxflow`) and the
-helper (`muxflow-host`, including the Linux and macOS helpers a package
-carries), and the licences of the fonts the GPUI app embeds. It sits at the
+helper (`muxflow-host`), and the licences of the fonts the GPUI app embeds. It sits at the
 top of the Linux archive and is installed beside the binaries in
 `lib/muxflow/`; on macOS it is `Muxflow.app/Contents/Resources/THIRD-PARTY-LICENSES`,
-inside the signed bundle.
+inside the signed bundle. The file covers every platform, so the release also
+attaches it as `THIRD-PARTY-LICENSES` for the helpers it publishes separately.
 
 `release/third-party-licenses.mjs` writes it at package time from `Cargo.lock`,
 so it is never stale. It runs `cargo-about` 0.9.3 (configured by

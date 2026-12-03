@@ -39,21 +39,11 @@ esac
 for binary in "$package_root/bin/muxflow" "$package_root/bin/muxflow-host"; do
   readelf -h "$binary" | grep -F "Machine:                           $expected_machine" >/dev/null
 done
-for helper in "$package_root"/bin/muxflow-host-linux-x86_64 "$package_root"/bin/muxflow-host-linux-aarch64; do
-  [[ -f "$helper" ]] || continue
-  case "$helper" in
-    *-x86_64) helper_machine='Advanced Micro Devices X86-64' ;;
-    *-aarch64) helper_machine='AArch64' ;;
-  esac
-  readelf -h "$helper" | grep -F "Machine:                           $helper_machine" >/dev/null
-done
-# A thin 64-bit arm64 Mach-O: magic feedfacf, CPU type 0100000c, little-endian.
-mac_helper="$package_root/bin/muxflow-host-macos-aarch64"
-if [[ -f "$mac_helper" ]]; then
-  [[ "$(od -An -tx1 -N8 "$mac_helper" | tr -d ' \n')" == cffaedfe0c000001 ]] || {
-    echo "macOS helper is not an arm64 Mach-O executable" >&2
-    exit 1
-  }
+# A release build names its release, or it could not download other hosts'
+# helpers (crates/desktop-core/src/connection/helper_release.rs).
+if [[ -n ${MUXFLOW_RELEASE_TAG:-} ]] && ! grep -aqF "$MUXFLOW_RELEASE_TAG" "$package_root/bin/muxflow"; then
+  echo "desktop does not carry release tag $MUXFLOW_RELEASE_TAG" >&2
+  exit 1
 fi
 # The licence notices the shipped crates require (release/third-party-licenses.mjs):
 # present, with the Apache-2.0 text and the GPUI and terminal crates it covers.

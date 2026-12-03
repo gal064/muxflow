@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     ConnectionSpec, SshLease, acquire_control_master, acquire_control_master_for_socket,
-    host_helper_path, ssh_profile_control_socket, validate_ssh_target,
+    helper_release, host_helper_path, ssh_profile_control_socket, validate_ssh_target,
 };
 
 pub async fn probe_remote_helper(connection: ConnectionSpec) -> Result<serde_json::Value, String> {
@@ -34,13 +34,27 @@ fn probe_remote_helper_inner(connection: ConnectionSpec) -> Result<serde_json::V
     Ok(probe)
 }
 
-/// Match the installed executable against the artifact this desktop can install.
+/// Match the installed executable against the helper this desktop installs.
+/// With nothing installed there is nothing to match, and no reason to reach the
+/// release for a digest.
 fn compare_installed_artifact(probe: &mut serde_json::Value) -> Result<(), String> {
-    let expected = sha256_file(&helper_artifact(probe)?)?;
-    let matches = probe
+    // Resolved even with nothing installed: an unsupported host fails here.
+    let source = helper_source(probe)?;
+    let installed = probe
         .get("digest")
         .and_then(serde_json::Value::as_str)
-        .is_some_and(|installed| installed == expected);
+        .filter(|_| probe.get("installed") == Some(&serde_json::Value::Bool(true)))
+        .map(str::to_owned);
+    let matches = match installed {
+        Some(installed) => {
+            installed
+                == match source {
+                    HelperSource::File(path) => sha256_file(&path)?,
+                    HelperSource::Release(target) => helper_release::released_digest(&target)?,
+                }
+        }
+        None => false,
+    };
     probe
         .as_object_mut()
         .ok_or("remote helper probe is not an object")?
@@ -121,7 +135,10 @@ fn install_remote_helper_inner(
         .get("architecture")
         .and_then(serde_json::Value::as_str)
         .ok_or("remote helper probe omitted architecture")?;
-    let artifact = helper_artifact(&probe)?;
+    let artifact = match helper_source(&probe)? {
+        HelperSource::File(path) => path,
+        HelperSource::Release(target) => helper_release::released_helper(&target)?,
+    };
     let digest = sha256_file(&artifact)?;
     let mut command = Command::new(host_helper_path()?);
     command
@@ -181,9 +198,17 @@ fn run_remote_probe_with_lease(
     serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
 
+/// Where the helper for a host comes from.
+#[derive(Debug, PartialEq, Eq)]
+enum HelperSource {
+    File(PathBuf),
+    /// This desktop's release publishes it for the target, e.g. `linux-x86_64`.
+    Release(String),
+}
+
 /// The helper this desktop uploads to a host whose probe reported `uname -s`
 /// and `uname -m`.
-fn helper_artifact(probe: &serde_json::Value) -> Result<PathBuf, String> {
+fn helper_source(probe: &serde_json::Value) -> Result<HelperSource, String> {
     let os = probe
         .get("operatingSystem")
         .and_then(serde_json::Value::as_str)
@@ -193,30 +218,25 @@ fn helper_artifact(probe: &serde_json::Value) -> Result<PathBuf, String> {
         .and_then(serde_json::Value::as_str)
         .ok_or("remote helper probe omitted architecture")?;
     let target = helper_target(os, architecture)?;
-    let variable = format!(
-        "ADE_HOST_HELPER_{}_PATH",
-        target.to_ascii_uppercase().replace('-', "_")
-    );
-    if let Some(path) = std::env::var_os(variable) {
-        return Ok(path.into());
+    if let Some(path) = std::env::var_os(override_variable(&target)) {
+        return Ok(HelperSource::File(path.into()));
     }
     // The desktop's own helper is the right upload only for a host of the same
     // OS and architecture: a Mach-O must never reach a Linux host, nor an ELF
     // a Mac. A Mac uploading its own signed sidecar also keeps both machines
     // on one build, so they share the Mac's daemon instead of replacing it.
     if helper_target(DESKTOP_OS, std::env::consts::ARCH).as_ref() == Ok(&target) {
-        return host_helper_path();
+        return host_helper_path().map(HelperSource::File);
     }
-    let name = format!("muxflow-host-{target}");
-    let current = std::env::current_exe().map_err(|error| error.to_string())?;
-    if let Some(parent) = current.parent() {
-        for packaged in [parent.join(&name), parent.join("../Resources").join(&name)] {
-            if packaged.is_file() {
-                return Ok(packaged);
-            }
-        }
-    }
-    Err(format!("no packaged {name} remote helper is available"))
+    Ok(HelperSource::Release(target))
+}
+
+/// Names a helper file to upload to `target` hosts instead of the release's.
+pub(super) fn override_variable(target: &str) -> String {
+    format!(
+        "ADE_HOST_HELPER_{}_PATH",
+        target.to_ascii_uppercase().replace('-', "_")
+    )
 }
 
 /// This desktop's `uname -s`.
@@ -226,9 +246,9 @@ const DESKTOP_OS: &str = if cfg!(target_os = "macos") {
     "Linux"
 };
 
-/// The helper build a host needs, e.g. `macos-aarch64` — packaged as
-/// `muxflow-host-macos-aarch64` — or why that host is unsupported.
-fn helper_target(os: &str, architecture: &str) -> Result<String, String> {
+/// The helper build a host needs, e.g. `macos-aarch64`, or why that host is
+/// unsupported.
+pub(super) fn helper_target(os: &str, architecture: &str) -> Result<String, String> {
     let architecture = normalize_architecture(architecture);
     let platform = match (os, architecture) {
         ("Linux", "x86_64" | "aarch64") => "linux",
@@ -284,8 +304,22 @@ mod tests {
     fn a_probe_without_an_operating_system_is_refused() {
         let probe = serde_json::json!({ "architecture": "x86_64" });
         assert_eq!(
-            helper_artifact(&probe),
+            helper_source(&probe),
             Err("remote helper probe omitted the operating system".into())
+        );
+    }
+
+    #[test]
+    fn a_host_of_another_kind_gets_the_helper_this_release_publishes() {
+        let (os, architecture, target) = if cfg!(target_os = "macos") {
+            ("Linux", "x86_64", "linux-x86_64")
+        } else {
+            ("Darwin", "arm64", "macos-aarch64")
+        };
+        let probe = serde_json::json!({ "operatingSystem": os, "architecture": architecture });
+        assert_eq!(
+            helper_source(&probe),
+            Ok(HelperSource::Release(target.into()))
         );
     }
 

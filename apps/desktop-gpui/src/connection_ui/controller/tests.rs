@@ -2276,7 +2276,7 @@ mod surface {
         assert_eq!(
             role_of(
                 &mut visual,
-                "Uploading and verifying the helper. This may take a little while."
+                "Downloading the helper if needed, then uploading and verifying it. This may take a little while."
             ),
             Some(Role::Status)
         );

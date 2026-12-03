@@ -9,12 +9,10 @@ case "$arch" in
   aarch64|arm64) arch=aarch64 ;;
   *) echo "unsupported host-helper architecture: $arch" >&2; exit 64 ;;
 esac
-# release/macos/build-package.sh already produces both shipped Linux helpers
-# from an Apple Silicon host through Docker platform emulation, and those are
-# the artifacts whose digests this release is bound to. Build the requested
-# architecture the same sanctioned way rather than refusing every non-native
-# target, which previously made the Phase 9 helper-compatibility lane
-# unrunnable on the very machine that packages the release.
+# A non-native architecture builds under Docker platform emulation rather than
+# being refused, so a Mac can make a Linux helper for its tests and for
+# ADE_HOST_HELPER_<TARGET>_PATH, and the Phase 9 helper-compatibility lane runs
+# on any machine.
 case "$arch" in
   x86_64) docker_platform=linux/amd64 ;;
   aarch64) docker_platform=linux/arm64 ;;

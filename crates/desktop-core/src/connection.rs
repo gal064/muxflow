@@ -130,6 +130,7 @@ impl ConnectionSpec {
 pub mod profiles;
 pub use profiles::ProfileStore;
 pub mod helper;
+mod helper_release;
 mod transport;
 use transport::{
     SshLease, acquire_control_master, acquire_control_master_for_socket,

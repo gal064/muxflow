@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "tag": "v1.2.3-rc.1",
+  "version": "1.2.3",
+  "protocolMajor": 5,
+  "helpers": {
+    "linux-aarch64": {
+      "asset": "muxflow-host-1.2.3-linux-aarch64.gz",
+      "sha256": "5ecf45be1e6ecac3154ba6122a4f7fe6990277c13128db6d230217536251041b",
+      "size": 24
+    },
+    "linux-x86_64": {
+      "asset": "muxflow-host-1.2.3-linux-x86_64.gz",
+      "sha256": "b8f11792da1f877f605979c82a182e6026a75054dd7266be2c003007c9b65c67",
+      "size": 23
+    },
+    "macos-aarch64": {
+      "asset": "muxflow-host-1.2.3-macos-aarch64.gz",
+      "sha256": "d35d7152478579fd8ca4d67eb33aca39ef221e880675e0f2a9cbc80a03f968a7",
+      "size": 24
+    }
+  }
+}

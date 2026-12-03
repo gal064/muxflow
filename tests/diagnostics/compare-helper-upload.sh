@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Compare the installer's upload transport using two packaged Linux helpers.
-# Accepts .app bundles or raw artifact paths. Never invokes install/daemon-stop.
+# Compare the installer's upload transport using two Linux helper files, such as
+# a release's published helper and a local build. Never invokes install/daemon-stop.
 set -euo pipefail
 if [[ $# -lt 3 || $# -gt 4 ]]; then
-  echo "usage: $0 SSH_TARGET BEFORE_APP_OR_HELPER AFTER_APP_OR_HELPER [SSH_CONFIG]" >&2
+  echo "usage: $0 SSH_TARGET BEFORE_HELPER AFTER_HELPER [SSH_CONFIG]" >&2
   exit 2
 fi
 target=$1
@@ -18,17 +18,9 @@ evidence=$(mktemp -d "${TMPDIR:-/tmp}/muxflow-upload-evidence.XXXXXXXX")
 echo "Evidence: $evidence"
 architecture=$(ssh "${ssh_args[@]}" "$target" 'uname -m')
 case "$architecture" in x86_64|aarch64) ;; *) echo "Unsupported remote architecture: $architecture" >&2; exit 1 ;; esac
-artifact_for() {
-  if [[ -f "$1" ]]; then printf '%s\n' "$1"; return; fi
-  local candidate
-  for candidate in "$1/Contents/Resources/muxflow-host-linux-$architecture" "$1/Contents/MacOS/muxflow-host-linux-$architecture"; do
-    if [[ -f "$candidate" ]]; then printf '%s\n' "$candidate"; return; fi
-  done
-  echo "No packaged Linux helper found in $1" >&2
-  return 1
-}
-before_artifact=$(artifact_for "$before")
-after_artifact=$(artifact_for "$after")
+for artifact in "$before" "$after"; do
+  [[ -f "$artifact" ]] || { echo "No helper file at $artifact" >&2; exit 2; }
+done
 remote_dir=$(ssh "${ssh_args[@]}" "$target" 'mktemp -d /tmp/muxflow-upload-check.XXXXXXXX')
 [[ "$remote_dir" =~ ^/tmp/muxflow-upload-check\.[a-zA-Z0-9]+$ ]] || { echo 'Unexpected temporary path' >&2; exit 1; }
 cleanup() {
@@ -37,8 +29,8 @@ cleanup() {
 trap cleanup EXIT
 failed=0
 for label in before after; do
-  artifact=$before_artifact
-  if [[ "$label" == after ]]; then artifact=$after_artifact; fi
+  artifact=$before
+  if [[ "$label" == after ]]; then artifact=$after; fi
   bytes=$(wc -c < "$artifact" | tr -d ' ')
   if command -v sha256sum >/dev/null; then digest=$(sha256sum "$artifact" | cut -d' ' -f1)
   else digest=$(shasum -a 256 "$artifact" | cut -d' ' -f1); fi

@@ -12,7 +12,9 @@ The remote `muxflow-host` binary is installed under
 `~/.local/bin/muxflow-host` only after explicit confirmation. Installation:
 
 1. probes OS and architecture;
-2. chooses the helper built for that OS and architecture;
+2. chooses the helper built for that OS and architecture: the desktop's own
+   helper for a host of the same kind, otherwise the one the desktop's release
+   publishes (see below);
 3. uploads to a private temporary path;
 4. verifies SHA-256, OS and architecture;
 5. atomically replaces the managed binary; and
@@ -20,6 +22,25 @@ The remote `muxflow-host` binary is installed under
 
 An incompatible helper makes the UI read-only until an explicit upgrade
 succeeds. Mutations created before a disconnect are never replayed.
+
+### Helpers for hosts of another kind
+
+A package carries only the helper for its own OS and architecture. For any
+other host (a Linux server from a Mac, a Mac or an ARM64 server from an x86-64
+Linux desktop), the desktop downloads the helper from the GitHub release it was
+built from: first `helpers.json`, which names each published helper with its
+SHA-256 and size, then the gzipped helper, which must match both. Both are kept
+under `~/Library/Caches/dev.muxflow.desktop/helpers/<tag>` on macOS and
+`~/.cache/muxflow/helpers/<tag>` on Linux, so each is downloaded once per
+release; a newer release's cache replaces the older one.
+
+So the first install or upgrade onto such a host after updating the app needs
+access to `github.com`, and checking the helper of such a host reads the
+small `helpers.json` once. A development or locally built package has no
+release to download from. For those, or for a machine without internet access,
+set `ADE_HOST_HELPER_<TARGET>_PATH` (for example
+`ADE_HOST_HELPER_LINUX_X86_64_PATH`) to a helper built from the same sources,
+such as one from `release/linux/build-compatible-host.sh`.
 
 ## Remote requirements
 
@@ -35,7 +56,7 @@ succeeds. Mutations created before a disconnect are never replayed.
   under its ⓘ so the helper can read Documents, Desktop and Downloads.
 
 The daemon socket and runtime files are user-only. A daemon restart does not
-restart tmux. If remote setup fails, run the packaged helper's `doctor` command
+restart tmux. If remote setup fails, run the installed helper's `doctor` command
 locally on that host and generate a redacted support bundle as described in
 [`diagnostics-privacy-security.md`](diagnostics-privacy-security.md).
 

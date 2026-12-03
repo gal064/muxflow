@@ -10,7 +10,7 @@ image='ade-phase10-ssh:local'
 release_target=${CARGO_TARGET_DIR:-"$repo/tmp/work/cache/release-target/macos"}
 app="$release_target/release/bundle/macos/Muxflow.app"
 local_host="$app/Contents/MacOS/muxflow-host"
-artifact="$app/Contents/Resources/muxflow-host-linux-aarch64"
+artifact="$work/muxflow-host-linux-aarch64"
 key="$work/id_ed25519"
 config="$work/ssh_config"
 known_hosts="$work/known_hosts"
@@ -21,11 +21,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[[ -x "$local_host" && -x "$artifact" ]]
+[[ -x "$local_host" ]]
 file "$local_host" | rg 'Mach-O.*arm64' >/dev/null
-file "$artifact" | rg 'ELF.*ARM aarch64' >/dev/null
 mkdir -p "$work"
 chmod 0700 "$work"
+# The package carries only the Mac helper; build the Linux one a release publishes.
+"$repo/release/linux/build-compatible-host.sh" aarch64 "$artifact" >/dev/null
+file "$artifact" | rg 'ELF.*ARM aarch64' >/dev/null
 ssh-keygen -q -t ed25519 -N '' -f "$key"
 docker build --platform linux/arm64 -t "$image" "$repo/tests/integration/transport/ssh-target" >/dev/null
 docker run -d --platform linux/arm64 --name "$container" --cap-add NET_ADMIN \

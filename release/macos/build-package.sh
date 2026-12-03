@@ -41,23 +41,13 @@ run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 # MUXFLOW_PERF_BUILD=1 compiles the switch-timing instrumentation into this
 # package: the host writes `timing.log` and the app records its probes when
 # launched with `ADE_PERF_LOG` set. Both are compiled out otherwise, so an
-# ordinary package is unchanged. One knob covers the helper, both Linux
-# helpers, and the app.
+# ordinary package is unchanged. One knob covers the helper and the app.
 perf_features=()
 if [[ ${MUXFLOW_PERF_BUILD:-0} == 1 ]]; then
   perf_features=(--features perf-log)
   echo "perf-log: enabled"
 fi
 export MUXFLOW_PERF_BUILD
-
-# Supplied artifacts must belong to these sources and build options. Check
-# before compiling the Mac binaries so stale inputs fail early.
-if [[ -n ${MUXFLOW_LINUX_HELPERS_DIR:-} ]]; then
-  for helper_arch in aarch64 x86_64; do
-    node release/helper-artifact.mjs verify \
-      "$MUXFLOW_LINUX_HELPERS_DIR/muxflow-host-linux-$helper_arch" "$helper_arch"
-  done
-fi
 
 # Two builds, not one: built together, the app's dependencies would unify
 # features into the helper's (gpui turns on serde_json's `preserve_order`), and
@@ -71,7 +61,7 @@ CARGO_INCREMENTAL=0 MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release
 
 # The bundle is laid out by hand with the names the Tauri bundle used, so an
 # install over it keeps its identity: the GPUI binary ships as `muxflow`, the
-# helper beside it, and the Linux helpers, icon and owner marker in Resources.
+# helper beside it, and the icon and owner marker in Resources.
 app="$CARGO_TARGET_DIR/release/bundle/macos/Muxflow.app"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)
 dmg="$CARGO_TARGET_DIR/release/bundle/dmg/Muxflow_${version}_aarch64.dmg"
@@ -83,37 +73,6 @@ install -m 0755 "$CARGO_TARGET_DIR/release/muxflow-host" "$app/Contents/MacOS/mu
 install -m 0644 apps/desktop-gpui/assets/icons/icon.icns release/macos/package-owner "$resources/"
 sed "s/@VERSION@/$version/g" release/macos/Info.plist > "$app/Contents/Info.plist"
 node release/third-party-licenses.mjs "$resources/THIRD-PARTY-LICENSES"
-
-# The shipped Linux helpers are produced by release/linux/build-compatible-host.sh,
-# the same builder every Phase 8/9 gate validates. They previously had their own
-# recipe here, which diverged from it in four ways that all mattered: a floating
-# `rust:1.97-bookworm` tag instead of the pinned 1.97.1 the toolchain file
-# declares, no SOURCE_DATE_EPOCH, no `--remap-path-prefix`, and a read-write
-# repository mount. The result was a helper that shipped without being
-# reproducible and that was not the artifact any gate had exercised — two clean
-# builds of the tested recipe are byte-identical, while this path produced
-# different bytes from identical source (M10-E048).
-build_linux_helper() {
-  local helper_arch=$1
-  release/linux/build-compatible-host.sh "$helper_arch" \
-    "$resources/muxflow-host-linux-$helper_arch" >/dev/null
-  chmod 0755 "$resources/muxflow-host-linux-$helper_arch"
-}
-
-# MUXFLOW_LINUX_HELPERS_DIR supplies helpers that build-compatible-host.sh
-# already produced elsewhere (the release workflow builds them on Linux
-# runners, since hosted macOS runners have no Docker).
-if [[ -n ${MUXFLOW_LINUX_HELPERS_DIR:-} ]]; then
-  for helper_arch in aarch64 x86_64; do
-    install -m 0755 "$MUXFLOW_LINUX_HELPERS_DIR/muxflow-host-linux-$helper_arch" \
-      "$resources/muxflow-host-linux-$helper_arch"
-    install -m 0644 "$MUXFLOW_LINUX_HELPERS_DIR/muxflow-host-linux-$helper_arch.json" \
-      "$resources/muxflow-host-linux-$helper_arch.json"
-  done
-elif [[ ${ADE_MACOS_PACKAGE_SMOKE:-0} != 1 ]]; then
-  build_linux_helper aarch64
-  build_linux_helper x86_64
-fi
 
 # Submit one file to Apple's notary service and wait. notarytool exits 0 for a
 # finished submission whatever its verdict, so the verdict is read explicitly

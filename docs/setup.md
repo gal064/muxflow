@@ -83,7 +83,7 @@ It never requires root or systemd on the host.
 Only one host/tmux server is active at a time in V1.
 
 The app attaches to an existing tmux server and never owns its lifetime. For
-remote use, first install the packaged helper through the reviewed profile flow;
+remote use, first install the helper through the reviewed profile flow;
 the helper and agent hooks use SSH and a private Unix socket, not a TCP listener.
 Uninstall refuses while managed hooks remain and preserves tmux sessions and
 user configuration.

@@ -28,7 +28,6 @@ package() {
   mkdir -p "$work/$app/bin"
   cp "$binary" "$work/$app/bin/"
   cp "$target/muxflow-host" "$work/$app/bin/muxflow-host"
-  cp "$target/muxflow-host" "$work/$app/bin/muxflow-host-linux-$(uname -m)"
   tar -C "$work" -czf "$work/$app.tar.gz" "$app"
   mb "$(size "$work/$app.tar.gz")"
 }

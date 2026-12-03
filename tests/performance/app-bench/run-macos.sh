@@ -65,7 +65,7 @@ row() {
   row "GPUI app (muxflow-gpui)" "$repo/target/release/muxflow-gpui"
   row "Host helper (muxflow-host)" "$repo/target/release/muxflow-host"
   echo
-  echo "Muxflow.app bundle on disk: $(du -sk "$app" | awk '{printf "%.1f", $1/1024}') MB (includes the helper sidecar and Linux helpers)."
+  echo "Muxflow.app bundle on disk: $(du -sk "$app" | awk '{printf "%.1f", $1/1024}') MB (includes the helper sidecar)."
   echo "WKWebView is part of macOS, so Tauri ships no web engine here."
 } > "$results/sizes.md"
 uv run --script "$here/summarize.py" "$results"

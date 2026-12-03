@@ -1587,6 +1587,7 @@ dependencies = [
  "blake3",
  "block2 0.6.2",
  "clipboard-rs",
+ "flate2",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

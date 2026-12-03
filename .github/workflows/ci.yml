@@ -167,7 +167,7 @@ jobs:
           release/check-version.sh
           bash tests/release/test-tags.sh
           bash tests/release/test-build-apk.sh
-          node --test release/license-notices.test.mjs
+          node --test release/license-notices.test.mjs release/helpers-manifest.test.mjs
       - name: TypeScript
         run: |
           pnpm mobile:check
