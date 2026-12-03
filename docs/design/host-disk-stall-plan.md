@@ -206,12 +206,15 @@ None. Desktop, host and phone protocols are untouched.
 
 - Agents: one cargo command at a time, `--lib` or `--test <name>`. Now a
   rule in chat-polish-plan.md §1.
-- `[profile.dev]` and `[profile.test]`: `debug = "line-tables-only"`. Most
-  of each 1.3 GB test binary is debug info; backtraces keep file and line.
-  Measure the size before and after on one binary.
-- The eleven files in `apps/desktop-gpui/tests/` become one integration
-  target (`tests/it/main.rs` with a module per file): one link instead of
-  eleven. Separate change; `target/` is 87 GB today.
+- Done (T070): our crates build with `debug = "line-tables-only"` and
+  dependencies with `debug = false`; the test profile inherits both. A cold
+  `cargo test -p muxflow-gpui --no-run` went from 38 min, 32 GB of `target/`
+  and 1.5 GB test binaries to 6-8 min, 6.3 GB and 150-190 MB, and the disk
+  stopped stalling. Line tables for dependencies alone tripled the binaries.
+- Done (T070): the ten libtest files in `apps/desktop-gpui/tests/` are one
+  target, `tests/it/main.rs` with a module per file; `frames` stays separate.
+  With four cold builds linking at once, the peak went from 12 linkers and a
+  12 s fsync to 4 linkers and 1.6 s.
 
 ## 6. Verify
 
@@ -276,5 +279,4 @@ cancelled, so a retry can run it twice; ingests are idempotent by event id.
    measured under a stalled disk since the incident.
 2. **R3**: measure a handshake in the same run; move `server_identity()`
    off the worker only if it shows.
-3. **§5**: `debug = "line-tables-only"` and one integration test target,
-   as its own change.
+3. **§5**: done, both halves.

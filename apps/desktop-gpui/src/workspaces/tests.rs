@@ -1003,7 +1003,7 @@ fn the_command_context_follows_the_shell(cx: &mut TestAppContext) {
     assert!(!now.has_window && !now.has_pane && now.has_tab && now.can_toggle_dock);
 }
 
-// Ported from `tests/chrome.rs`, which had only saved placeholders to show.
+// Ported from `tests/it/chrome.rs`, which had only saved placeholders to show.
 
 #[gpui_kit::test]
 fn tabs_are_named_tabs_and_selecting_one_changes_no_widths(cx: &mut TestAppContext) {

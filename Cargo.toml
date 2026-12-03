@@ -44,11 +44,20 @@ rust-version = "1.97.1"
 # measuring the compiler. Level 1 on our own crates keeps builds quick and
 # debugging usable; dependencies are compiled once, so they get full
 # optimisation.
+#
+# Full debug info made each muxflow-gpui test binary 1.5 GB. Linking fourteen
+# of them took 5-6 GB of memory per link and wrote 21 GB per build, which
+# stalled the disk for the whole machine (T070). Our crates keep line tables, so
+# backtraces have file and line; dependencies keep only symbol names, since
+# their line tables alone tripled the binaries. For a debugger session, set
+# both to "full" locally.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [workspace.dependencies]
 anyhow = "1"

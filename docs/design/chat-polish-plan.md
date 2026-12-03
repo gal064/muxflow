@@ -97,7 +97,7 @@ all); every other app shortcut still runs. The Markdown preview tab had the
 same bug and is fixed by the same line. One side effect, also a fix:
 Cmd/Ctrl+V with prose focused no longer pastes into the last terminal.
 
-Tests. `tests/commands.rs`
+Tests. `tests/it/commands.rs`
 `selected_prose_keeps_copy_and_select_all_but_not_the_apps_shortcuts`
 (drag-select, native copy chord, clipboard checked; fails with the fix
 taken out) and a disposition test in `commands/keymap.rs`. **Owner's check

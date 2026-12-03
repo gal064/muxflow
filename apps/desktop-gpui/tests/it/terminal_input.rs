@@ -22,7 +22,7 @@ use muxflow_gpui::{
 };
 use terminal_engine::GridSize;
 
-#[path = "support/terminal_input.rs"]
+#[path = "../support/terminal_input.rs"]
 mod fixture;
 
 use fixture::{Fake, Sent, frame, metrics, screen_frame};

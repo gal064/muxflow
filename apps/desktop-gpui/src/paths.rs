@@ -1,6 +1,6 @@
 //! The per-user directories the native app stores into: exactly the ones Tauri
 //! resolved, so profiles, app state and logs carry over. Pinned by
-//! `tests/paths.rs`.
+//! `tests/it/paths.rs`.
 
 use std::path::PathBuf;
 

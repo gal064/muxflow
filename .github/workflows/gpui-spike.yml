@@ -30,6 +30,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # spikes/gpui is its own workspace, outside the root profile's line tables.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
