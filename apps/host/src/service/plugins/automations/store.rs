@@ -331,7 +331,9 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
     }
     // A check past the overlap limit would no longer hold off the next run.
     if !script.is_empty() && script_timeout_minutes >= max_runtime_minutes {
-        return Err("scriptTimeoutMinutes must be less than maxRuntimeMinutes".into());
+        return Err(format!(
+            "with a check, the overlap limit (maxRuntimeMinutes) must be more than the check's {script_timeout_minutes}-minute time limit (scriptTimeoutMinutes)"
+        ));
     }
     Ok(Definition {
         id: raw.id,
@@ -735,7 +737,7 @@ mod tests {
         assert!(
             definition(&outlasts, YEAR)
                 .unwrap_err()
-                .contains("less than maxRuntimeMinutes")
+                .contains("must be more than the check's 10-minute time limit")
         );
     }
 

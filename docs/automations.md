@@ -171,7 +171,7 @@ fsync the parent directory. Prompt files are plain 0600 writes.
 | `command` | only when `agent` is `custom` | Non-empty, one line. Typed as is. Ignored for `claude` and `codex`. |
 | `prompt` | yes, unless `script` is set | Up to 64 KiB. Without one, a failed check marks the run `failed`. |
 | `script` | no | One line, up to 4 KiB. See [Checks](#checks). |
-| `scriptTimeoutMinutes` | no, default 10 | 1–1440, and less than `maxRuntimeMinutes` when there is a script. A check still running after this long is interrupted and counts as failed. |
+| `scriptTimeoutMinutes` | no, default 10 | 1–1440, and less than `maxRuntimeMinutes` (the editor's overlap limit) when there is a script. A check still running after this long is interrupted and counts as failed. |
 | `keepTabs` | no, default 5 | 1–50. |
 | `maxRuntimeMinutes` | no, default 120 | 5–1440. After this long a run no longer blocks the next one, and once it is older than the newest `keepTabs` its tab may be closed even if it is still running, unless an agent in it is reported busy by hooks. |
 
@@ -337,7 +337,9 @@ agent command:
    bash, zsh and fish. The wrapper runs `/bin/sh '<id>-<n>.cmd'`, so the
    wrapper itself always parses, a script that does not parse fails with
    status 2 like any other, and `exit` ends only the script. Use
-   `bash -c '…'` or a script file for bash syntax. Output goes to the tab and
+   `bash -c '…'` or a script file for bash syntax. A check must not leave a
+   background job holding its output open: the check only ends when its
+   output does, so such a check runs into its timeout. Output goes to the tab and
    to `<id>-<n>.log` through `tee`, which creates the log as the wrapper
    starts, and the status reaches `<id>-<n>.exit` only after the log is
    complete.
@@ -362,7 +364,9 @@ agent command:
    minute after the Ctrl-C (`interruptedAt` in `runs.json`) ends the run as
    `failed` ("the check kept running after Ctrl-C"), and no agent starts in a
    tab that is still busy. A Ctrl-C that could not be sent is tried again on
-   the next tick.
+   the next tick. Files such a check writes after its run ended are removed
+   by the sweep each tick runs over files of finished runs older than ten
+   minutes.
 
 A closed tab ends a checking run as `closed`, as for any other run.
 

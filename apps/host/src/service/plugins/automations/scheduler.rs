@@ -182,6 +182,9 @@ impl State {
             self.runs.prune();
             let _ = self.runs.save(&self.paths.runs);
         }
+        // Every tick, not only at start: a check that outlived its run (one
+        // that ignored Ctrl-C) writes its status after its files were removed.
+        remove_orphan_prompts(&self.paths, &self.runs);
         self.cursor.finish((env.now_ms)().div_euclid(1000));
         changed || dirty
     }
@@ -479,12 +482,14 @@ fn follow_check(
         finish(run, Status::Closed);
         return true;
     };
+    // The shell first: once it is back the wrapper has exited, so the status
+    // and the log read after it are final.
+    let shell_back = track::shell_in_foreground(pane.pane_pid);
     let exit = std::fs::read_to_string(paths.check(id, run.number, "exit"))
         .ok()
         .and_then(|text| text.trim().parse().ok());
     let timeout = definition.map_or(10, |definition| definition.script_timeout_minutes);
     let log_path = paths.check(id, run.number, "log");
-    let shell_back = track::shell_in_foreground(pane.pane_pid);
     let step = track::check_step(run, exit, log_path.exists(), shell_back, now_ms, timeout);
     let status = match step {
         CheckStep::Wait => return false,
@@ -610,6 +615,7 @@ fn write_private(directory: &Path, file: &Path, contents: &str) -> anyhow::Resul
 /// Prompt and check files are kept only while their run is unfinished; the
 /// rest are leftovers. A recent one may belong to a run a helper being
 /// replaced is still starting, so only files older than ten minutes go.
+/// Runs at start and on every tick.
 fn remove_orphan_prompts(paths: &Paths, runs: &RunsFile) {
     let wanted: BTreeSet<_> = runs
         .automations
