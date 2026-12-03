@@ -22,6 +22,8 @@ pub struct AutomationRun {
     pub server_identity: String,
     pub last_message: String,
     pub error: String,
+    /// How a check that did not pass ended: `exited 3`, `timed out after 10 min`.
+    pub check: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub fn refusal_text(error: &str) -> String {
 
 pub fn status_text(status: &str) -> &str {
     match status {
+        "checking" => "checking",
+        "passed" => "check passed",
         "launched" => "starting",
         "working" => "working",
         "needs_attention" => "needs attention",
@@ -91,7 +95,7 @@ pub fn status_text(status: &str) -> &str {
 pub fn unfinished(run: &AutomationRun) -> bool {
     matches!(
         run.status.as_str(),
-        "launched" | "working" | "needs_attention"
+        "checking" | "launched" | "working" | "needs_attention"
     )
 }
 
@@ -213,6 +217,7 @@ pub fn blank_definition() -> AutomationDefinition {
         prompt: String::new(),
         keep_tabs: 5,
         max_runtime_minutes: 120,
+        script: String::new(),
     }
 }
 
@@ -239,7 +244,7 @@ impl Missing {
 pub fn missing(draft: &AutomationDefinition) -> Option<Missing> {
     if draft.name.trim().is_empty() {
         Some(Missing::Name)
-    } else if draft.prompt.trim().is_empty() {
+    } else if draft.prompt.trim().is_empty() && draft.script.trim().is_empty() {
         Some(Missing::Prompt)
     } else if draft.cwd.trim().is_empty() {
         Some(Missing::Cwd)
@@ -534,7 +539,10 @@ mod tests {
             "#12 working · 14m"
         );
         assert_eq!(status_text("needs_attention"), "needs attention");
+        assert_eq!(status_text("passed"), "check passed");
         assert_eq!(status_text("novel"), "novel");
+        run.status = "checking".into();
+        assert_eq!(run_chip(&run, 30_000, today), "#12 checking · <1m");
     }
 
     #[test]

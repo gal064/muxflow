@@ -30,9 +30,13 @@ message AutomationDefinition {
   // "claude", "codex" or "custom".
   string agent = 6;
   string command = 7;
+  // Empty only when `script` is set.
   string prompt = 8;
   uint32 keep_tabs = 9;
   uint32 max_runtime_minutes = 10;
+  // A one-line check run in the tab first. Exit 0 ends the run as passed; any
+  // other status, or its timeout, starts the agent in the same tab.
+  string script = 11;
 }
 
 message AutomationRun {
@@ -41,7 +45,8 @@ message AutomationRun {
   string scheduled_for = 2;
   int64 started_at_unix_millis = 3;
   int64 finished_at_unix_millis = 4;
-  // launched, working, needs_attention, done, closed, failed or skipped.
+  // checking, passed, launched, working, needs_attention, done, closed,
+  // failed or skipped.
   string status = 5;
   string session_id = 6;
   string window_id = 7;
@@ -49,6 +54,8 @@ message AutomationRun {
   string server_identity = 9;
   string last_message = 10;
   string error = 11;
+  // How a check that did not pass ended: "exited 3", "timed out after 10 min".
+  string check = 12;
 }
 
 message AutomationSummary {

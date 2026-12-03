@@ -206,6 +206,7 @@ fn shown(entry: &Value) -> v1::AutomationDefinition {
         prompt: text("prompt"),
         keep_tabs: number("keepTabs", 5),
         max_runtime_minutes: number("maxRuntimeMinutes", 120),
+        script: text("script"),
     }
 }
 
@@ -229,6 +230,7 @@ fn recent_runs(runs: &[Run]) -> Vec<v1::AutomationRun> {
             server_identity: run.server_identity.clone(),
             last_message: run.last_message.clone(),
             error: run.error.clone(),
+            check: run.check.clone(),
         })
         .collect()
 }
@@ -247,6 +249,12 @@ fn write_fields(entry: &mut Map<String, Value>, definition: &v1::AutomationDefin
         entry.remove("command");
     }
     entry.insert("prompt".into(), definition.prompt.clone().into());
+    // `scriptTimeoutMinutes` is set in the file only, and kept by this edit.
+    if definition.script.trim().is_empty() {
+        entry.remove("script");
+    } else {
+        entry.insert("script".into(), definition.script.trim().into());
+    }
     entry.insert("keepTabs".into(), definition.keep_tabs.into());
     entry.insert(
         "maxRuntimeMinutes".into(),

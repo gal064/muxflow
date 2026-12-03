@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file automation.proto.
  */
 export const file_automation: GenFile = /*@__PURE__*/
-  fileDesc("ChBhdXRvbWF0aW9uLnByb3RvEhZ0bXV4X2FnZW50LnByb3RvY29sLnYxIsABChRBdXRvbWF0aW9uRGVmaW5pdGlvbhIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEg8KB2VuYWJsZWQYAyABKAgSEAoIc2NoZWR1bGUYBCABKAkSCwoDY3dkGAUgASgJEg0KBWFnZW50GAYgASgJEg8KB2NvbW1hbmQYByABKAkSDgoGcHJvbXB0GAggASgJEhEKCWtlZXBfdGFicxgJIAEoDRIbChNtYXhfcnVudGltZV9taW51dGVzGAogASgNIv0BCg1BdXRvbWF0aW9uUnVuEg4KBm51bWJlchgBIAEoDRIVCg1zY2hlZHVsZWRfZm9yGAIgASgJEh4KFnN0YXJ0ZWRfYXRfdW5peF9taWxsaXMYAyABKAMSHwoXZmluaXNoZWRfYXRfdW5peF9taWxsaXMYBCABKAMSDgoGc3RhdHVzGAUgASgJEhIKCnNlc3Npb25faWQYBiABKAkSEQoJd2luZG93X2lkGAcgASgJEg8KB3BhbmVfaWQYCCABKAkSFwoPc2VydmVyX2lkZW50aXR5GAkgASgJEhQKDGxhc3RfbWVzc2FnZRgKIAEoCRINCgVlcnJvchgLIAEoCSLTAQoRQXV0b21hdGlvblN1bW1hcnkSQAoKZGVmaW5pdGlvbhgBIAEoCzIsLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvbkRlZmluaXRpb24SGAoQZGVmaW5pdGlvbl9lcnJvchgCIAEoCRIQCghuZXh0X3J1bhgDIAEoCRI6CgtyZWNlbnRfcnVucxgEIAMoCzIlLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvblJ1bhIUCgxjb21tYW5kX2xpbmUYBSABKAkixgEKEUF1dG9tYXRpb25SZXF1ZXN0EjgKBmFjdGlvbhgBIAEoDjIoLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvbkFjdGlvbhJACgpkZWZpbml0aW9uGAIgASgLMiwudG11eF9hZ2VudC5wcm90b2NvbC52MS5BdXRvbWF0aW9uRGVmaW5pdGlvbhIKCgJpZBgDIAEoCRIXCg9iYXNlX2dlbmVyYXRpb24YBCABKAkSEAoIc2NoZWR1bGUYBSABKAkiugEKEkF1dG9tYXRpb25SZXNwb25zZRI+CgthdXRvbWF0aW9ucxgBIAMoCzIpLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvblN1bW1hcnkSEgoKZmlsZV9lcnJvchgCIAEoCRISCgpnZW5lcmF0aW9uGAMgASgJEhEKCXN0YXRlX2RpchgEIAEoCRIRCgluZXh0X3J1bnMYBSADKAkSFgoOc2NoZWR1bGVfZXJyb3IYBiABKAkiIgoPQXV0b21hdGlvbkV2ZW50Eg8KB2NoYW5nZWQYASABKAgq0gEKEEF1dG9tYXRpb25BY3Rpb24SIQodQVVUT01BVElPTl9BQ1RJT05fVU5TUEVDSUZJRUQQABIaChZBVVRPTUFUSU9OX0FDVElPTl9MSVNUEAESGgoWQVVUT01BVElPTl9BQ1RJT05fU0FWRRACEhwKGEFVVE9NQVRJT05fQUNUSU9OX0RFTEVURRADEh0KGUFVVE9NQVRJT05fQUNUSU9OX1JVTl9OT1cQBBImCiJBVVRPTUFUSU9OX0FDVElPTl9QUkVWSUVXX1NDSEVEVUxFEAViBnByb3RvMw");
+  fileDesc("ChBhdXRvbWF0aW9uLnByb3RvEhZ0bXV4X2FnZW50LnByb3RvY29sLnYxItABChRBdXRvbWF0aW9uRGVmaW5pdGlvbhIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEg8KB2VuYWJsZWQYAyABKAgSEAoIc2NoZWR1bGUYBCABKAkSCwoDY3dkGAUgASgJEg0KBWFnZW50GAYgASgJEg8KB2NvbW1hbmQYByABKAkSDgoGcHJvbXB0GAggASgJEhEKCWtlZXBfdGFicxgJIAEoDRIbChNtYXhfcnVudGltZV9taW51dGVzGAogASgNEg4KBnNjcmlwdBgLIAEoCSKMAgoNQXV0b21hdGlvblJ1bhIOCgZudW1iZXIYASABKA0SFQoNc2NoZWR1bGVkX2ZvchgCIAEoCRIeChZzdGFydGVkX2F0X3VuaXhfbWlsbGlzGAMgASgDEh8KF2ZpbmlzaGVkX2F0X3VuaXhfbWlsbGlzGAQgASgDEg4KBnN0YXR1cxgFIAEoCRISCgpzZXNzaW9uX2lkGAYgASgJEhEKCXdpbmRvd19pZBgHIAEoCRIPCgdwYW5lX2lkGAggASgJEhcKD3NlcnZlcl9pZGVudGl0eRgJIAEoCRIUCgxsYXN0X21lc3NhZ2UYCiABKAkSDQoFZXJyb3IYCyABKAkSDQoFY2hlY2sYDCABKAki0wEKEUF1dG9tYXRpb25TdW1tYXJ5EkAKCmRlZmluaXRpb24YASABKAsyLC50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25EZWZpbml0aW9uEhgKEGRlZmluaXRpb25fZXJyb3IYAiABKAkSEAoIbmV4dF9ydW4YAyABKAkSOgoLcmVjZW50X3J1bnMYBCADKAsyJS50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25SdW4SFAoMY29tbWFuZF9saW5lGAUgASgJIsYBChFBdXRvbWF0aW9uUmVxdWVzdBI4CgZhY3Rpb24YASABKA4yKC50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25BY3Rpb24SQAoKZGVmaW5pdGlvbhgCIAEoCzIsLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvbkRlZmluaXRpb24SCgoCaWQYAyABKAkSFwoPYmFzZV9nZW5lcmF0aW9uGAQgASgJEhAKCHNjaGVkdWxlGAUgASgJIroBChJBdXRvbWF0aW9uUmVzcG9uc2USPgoLYXV0b21hdGlvbnMYASADKAsyKS50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25TdW1tYXJ5EhIKCmZpbGVfZXJyb3IYAiABKAkSEgoKZ2VuZXJhdGlvbhgDIAEoCRIRCglzdGF0ZV9kaXIYBCABKAkSEQoJbmV4dF9ydW5zGAUgAygJEhYKDnNjaGVkdWxlX2Vycm9yGAYgASgJIiIKD0F1dG9tYXRpb25FdmVudBIPCgdjaGFuZ2VkGAEgASgIKtIBChBBdXRvbWF0aW9uQWN0aW9uEiEKHUFVVE9NQVRJT05fQUNUSU9OX1VOU1BFQ0lGSUVEEAASGgoWQVVUT01BVElPTl9BQ1RJT05fTElTVBABEhoKFkFVVE9NQVRJT05fQUNUSU9OX1NBVkUQAhIcChhBVVRPTUFUSU9OX0FDVElPTl9ERUxFVEUQAxIdChlBVVRPTUFUSU9OX0FDVElPTl9SVU5fTk9XEAQSJgoiQVVUT01BVElPTl9BQ1RJT05fUFJFVklFV19TQ0hFRFVMRRAFYgZwcm90bzM");
 
 /**
  * One entry of automations.json, as written there.
@@ -56,6 +56,8 @@ export type AutomationDefinition = Message<"tmux_agent.protocol.v1.AutomationDef
   command: string;
 
   /**
+   * Empty only when `script` is set.
+   *
    * @generated from field: string prompt = 8;
    */
   prompt: string;
@@ -69,6 +71,14 @@ export type AutomationDefinition = Message<"tmux_agent.protocol.v1.AutomationDef
    * @generated from field: uint32 max_runtime_minutes = 10;
    */
   maxRuntimeMinutes: number;
+
+  /**
+   * A one-line check run in the tab first. Exit 0 ends the run as passed; any
+   * other status, or its timeout, starts the agent in the same tab.
+   *
+   * @generated from field: string script = 11;
+   */
+  script: string;
 };
 
 /**
@@ -105,7 +115,8 @@ export type AutomationRun = Message<"tmux_agent.protocol.v1.AutomationRun"> & {
   finishedAtUnixMillis: bigint;
 
   /**
-   * launched, working, needs_attention, done, closed, failed or skipped.
+   * checking, passed, launched, working, needs_attention, done, closed,
+   * failed or skipped.
    *
    * @generated from field: string status = 5;
    */
@@ -140,6 +151,13 @@ export type AutomationRun = Message<"tmux_agent.protocol.v1.AutomationRun"> & {
    * @generated from field: string error = 11;
    */
   error: string;
+
+  /**
+   * How a check that did not pass ended: "exited 3", "timed out after 10 min".
+   *
+   * @generated from field: string check = 12;
+   */
+  check: string;
 };
 
 /**

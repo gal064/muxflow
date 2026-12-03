@@ -51,33 +51,64 @@ pub(super) struct Launched {
 /// alike. The path is single-quoted; fish treats `\` inside single quotes as
 /// an escape, so a path with `'` or `\` is refused rather than escaped.
 pub(super) fn command_line(definition: &Definition, prompt_file: &Path) -> anyhow::Result<String> {
-    let path = prompt_file
-        .to_str()
-        .context("the prompt file path is not UTF-8")?;
-    if path.contains(['\'', '\\']) || path.chars().any(char::is_control) {
-        bail!("the prompt file path {path:?} cannot be quoted for every shell");
-    }
+    let path = quoted(prompt_file)?;
     let program = match definition.agent {
         Agent::Claude => format!("{CLAUDE_COMMAND} --"),
         Agent::Codex => format!("{CODEX_COMMAND} --"),
         Agent::Custom => definition.command.clone(),
     };
-    Ok(format!("{program} \"$(cat '{path}')\""))
+    Ok(format!("{program} \"$(cat {path})\""))
 }
 
-/// Opens the run's tab and types its command. The tab opens in the
+/// The line typed into a checked run's tab: the wrapper, by `/bin/sh` in every
+/// login shell.
+pub(super) fn check_line(wrapper: &Path) -> anyhow::Result<String> {
+    Ok(format!("/bin/sh {}", quoted(wrapper)?))
+}
+
+/// The wrapper a check runs in. The script reaches `sh -c` through a quoted
+/// heredoc, so it is never part of the wrapper's own grammar: a script that
+/// does not parse exits 2 like any failing one, and its `exit` ends only
+/// itself. Its output goes to the tab and to `log`. The status lands in `exit`
+/// only after `tee` has written everything, so whoever sees `exit` sees the
+/// whole log.
+pub(super) fn check_wrapper(script: &str, log: &Path, exit: &Path) -> anyhow::Result<String> {
+    const END: &str = "MUXFLOW_CHECK_SCRIPT_END";
+    if script.trim() == END {
+        bail!("the check script cannot be {END}");
+    }
+    let partial = exit.with_extension("exit.tmp");
+    let (log, exit, partial) = (quoted(log)?, quoted(exit)?, quoted(&partial)?);
+    Ok(format!(
+        "# Written by the Muxflow helper for one automation run.\n\
+         script=$(cat <<'{END}'\n{script}\n{END}\n)\n\
+         {{ /bin/sh -c \"$script\" 2>&1; echo $? > {partial}; }} | tee {log}\n\
+         mv {partial} {exit}\n"
+    ))
+}
+
+/// A path in single quotes. fish treats `\` inside single quotes as an
+/// escape, so a path with `'` or `\` is refused rather than escaped.
+fn quoted(path: &Path) -> anyhow::Result<String> {
+    let text = path.to_str().context("a helper file path is not UTF-8")?;
+    if text.contains(['\'', '\\']) || text.chars().any(char::is_control) {
+        bail!("the helper file path {text:?} cannot be quoted for every shell");
+    }
+    Ok(format!("'{text}'"))
+}
+
+/// Opens the run's tab and types `line` into it. The tab opens in the
 /// background, so whoever is looking at the workspace keeps their focus.
 pub(super) fn launch(
     tmux: &Tmux,
     definition: &Definition,
     number: u32,
-    prompt_file: &Path,
+    line: &str,
     embedded_codex: bool,
 ) -> anyhow::Result<Launched> {
     let cwd = resolved_start_directory(&definition.cwd)?;
     let name = format!("{} #{number}", definition.name);
     validate_name(&name)?;
-    let line = command_line(definition, prompt_file)?;
 
     let (session_id, fresh) = ensure_workspace(tmux, &definition.cwd, embedded_codex)?;
     let (window_id, pane_id) = match fresh {
@@ -113,7 +144,7 @@ pub(super) fn launch(
         window_id,
         pane_id,
     };
-    if let Err(error) = tag_and_type(tmux, definition, &launched, &name, number, &line) {
+    if let Err(error) = tag_and_type(tmux, definition, &launched, &name, number, line) {
         if let Ok(mut kill) = tmux() {
             let _ = kill
                 .args(["kill-window", "-t", &launched.window_id])
@@ -151,11 +182,23 @@ fn tag_and_type(
     run(tag)?;
 
     wait_for_prompt(tmux, pane_id);
+    type_line(tmux, pane_id, line)
+}
+
+/// Types `line` into the pane's shell and presses Enter.
+pub(super) fn type_line(tmux: &Tmux, pane_id: &str, line: &str) -> anyhow::Result<()> {
     send_input_batch(tmux, pane_id, line.as_bytes(), InputDelivery::Paste)
         .map_err(anyhow::Error::msg)?;
     let mut enter = tmux()?;
     enter.args(["send-keys", "-t", pane_id, "Enter"]);
     run(enter)
+}
+
+/// Interrupts whatever runs in the pane, as Ctrl-C would.
+pub(super) fn interrupt(tmux: &Tmux, pane_id: &str) -> anyhow::Result<()> {
+    let mut keys = tmux()?;
+    keys.args(["send-keys", "-t", pane_id, "C-c"]);
+    run(keys)
 }
 
 /// Reuse the named workspace, or the tagged workspace after a rename.
@@ -274,6 +317,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_check_wrapper_logs_everything_and_records_the_status_last() {
+        let dir = tempfile::tempdir().unwrap();
+        for (script, status) in [
+            ("echo out; echo err >&2; exit 3", "3"),
+            ("echo fine", "0"),
+            ("exit 0; echo never", "0"),
+            ("echo 'unclosed", "2"),
+            ("echo )", "2"),
+            (
+                "printf 'a b\\n' | grep -q \"a b\" && echo \"$((1 + 1))\"",
+                "0",
+            ),
+        ] {
+            let (wrapper, log, exit) = (
+                dir.path().join("w.sh"),
+                dir.path().join("w.log"),
+                dir.path().join("w.exit"),
+            );
+            let _ = std::fs::remove_file(&exit);
+            std::fs::write(&wrapper, check_wrapper(script, &log, &exit).unwrap()).unwrap();
+            let line = check_line(&wrapper).unwrap();
+            assert!(line.starts_with("/bin/sh '"), "{line}");
+            let ran = Command::new("/bin/sh").arg(&wrapper).output().unwrap();
+            assert!(ran.status.success(), "the wrapper itself succeeds");
+            assert_eq!(std::fs::read_to_string(&exit).unwrap().trim(), status);
+            assert!(!dir.path().join("w.exit.tmp").exists());
+            let logged = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                logged,
+                "the tab shows what the log keeps"
+            );
+            if status == "3" {
+                assert_eq!(logged, "out\nerr\n");
+            }
+        }
+        assert!(check_wrapper("true", Path::new("/tmp/it's.log"), Path::new("/tmp/x")).is_err());
+    }
+
     fn custom_in(dir: &Path, command: &str) -> Definition {
         Definition {
             cwd: dir.display().to_string(),
@@ -290,8 +373,9 @@ mod tests {
         let out = dir.path().join("out.txt");
         let custom = custom_in(dir.path(), &format!("printf '%s' >'{}'", out.display()));
 
-        let first = launch(&fixture.factory(), &custom, 1, &prompt, false).unwrap();
-        let second = launch(&fixture.factory(), &custom, 2, &prompt, false).unwrap();
+        let line = command_line(&custom, &prompt).unwrap();
+        let first = launch(&fixture.factory(), &custom, 1, &line, false).unwrap();
+        let second = launch(&fixture.factory(), &custom, 2, &line, false).unwrap();
         assert_eq!(first.session_id, second.session_id, "one workspace");
         assert_ne!(first.window_id, second.window_id, "a tab per run");
         assert_eq!(
@@ -338,7 +422,7 @@ mod tests {
 
         // Renaming the workspace does not make the next run create another.
         fixture.run(&["rename-session", "-t", &first.session_id, "mine"]);
-        let third = launch(&fixture.factory(), &custom, 3, &prompt, false).unwrap();
+        let third = launch(&fixture.factory(), &custom, 3, &line, false).unwrap();
         assert_eq!(third.session_id, first.session_id);
     }
 
@@ -350,11 +434,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prompt = dir.path().join("ci-1.txt");
         std::fs::write(&prompt, "hello").unwrap();
+        let custom = custom_in(dir.path(), "true");
         let launched = launch(
             &fixture.factory(),
-            &custom_in(dir.path(), "true"),
+            &custom,
             1,
-            &prompt,
+            &command_line(&custom, &prompt).unwrap(),
             false,
         )
         .unwrap();
@@ -396,14 +481,7 @@ mod tests {
             cwd: "/definitely/not/here".into(),
             ..definition(Agent::Custom, "true")
         };
-        let error = launch(
-            &fixture.factory(),
-            &missing,
-            1,
-            Path::new("/tmp/p.txt"),
-            false,
-        )
-        .unwrap_err();
+        let error = launch(&fixture.factory(), &missing, 1, "true", false).unwrap_err();
         assert!(error.to_string().contains("does not exist"), "{error:#}");
         assert!(!fixture.server_running(), "no workspace was created");
     }

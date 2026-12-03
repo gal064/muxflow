@@ -164,8 +164,42 @@ pub(super) fn next_status(
 pub(super) fn is_active(run: &Run, now_ms: i64, max_runtime_minutes: u32) -> bool {
     matches!(
         run.status,
-        Status::Launched | Status::Working | Status::NeedsAttention
+        Status::Checking | Status::Launched | Status::Working | Status::NeedsAttention
     ) && now_ms - run.started_at < i64::from(max_runtime_minutes) * 60_000
+}
+
+/// What to do next about a run whose script is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CheckStep {
+    Wait,
+    /// Past its timeout: interrupt it.
+    Interrupt,
+    /// Still running a minute after it was interrupted.
+    Stuck,
+    /// It ended with this status and the shell has the tab again.
+    Ended(i32),
+}
+
+/// `exit` is the status the wrapper recorded, if it got that far. A script the
+/// helper interrupted may take its wrapper with it, so once the shell is back
+/// an interrupted run has ended even without one.
+pub(super) fn check_step(
+    run: &Run,
+    exit: Option<i32>,
+    shell_back: Option<bool>,
+    now_ms: i64,
+    timeout_minutes: u32,
+) -> CheckStep {
+    let interrupted = !run.check.is_empty();
+    let elapsed = now_ms - run.started_at;
+    let timeout = i64::from(timeout_minutes) * 60_000;
+    match (exit, shell_back) {
+        (Some(status), Some(true)) => CheckStep::Ended(status),
+        (None, Some(true)) if interrupted => CheckStep::Ended(130),
+        _ if !interrupted && elapsed >= timeout => CheckStep::Interrupt,
+        _ if interrupted && elapsed >= timeout + 60_000 => CheckStep::Stuck,
+        _ => CheckStep::Wait,
+    }
 }
 
 /// One automation tab as retention sees it.
@@ -273,6 +307,7 @@ mod tests {
             server_identity: "tmux:a".into(),
             last_message: String::new(),
             error: String::new(),
+            check: String::new(),
         }
     }
 
@@ -298,6 +333,47 @@ mod tests {
             lifecycle_changed_at_unix_millis: changed_at,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_check_ends_when_its_shell_is_back_and_is_interrupted_once_past_its_time() {
+        let mut checking = run(1, Status::Checking);
+        let minute = 60_000;
+        let step = |run: &Run, exit, back, now| check_step(run, exit, back, 1_000 + now, 10);
+        assert_eq!(step(&checking, None, Some(false), minute), CheckStep::Wait);
+        assert_eq!(
+            step(&checking, Some(3), Some(false), minute),
+            CheckStep::Wait,
+            "the wrapper is still finishing"
+        );
+        assert_eq!(
+            step(&checking, Some(3), Some(true), minute),
+            CheckStep::Ended(3)
+        );
+        assert_eq!(
+            step(&checking, None, Some(true), minute),
+            CheckStep::Wait,
+            "a shell back without a status is one that has not started the wrapper yet"
+        );
+        assert_eq!(
+            step(&checking, None, None, 10 * minute),
+            CheckStep::Interrupt
+        );
+        checking.check = "timed out after 10 min".into();
+        assert_eq!(
+            step(&checking, None, Some(false), 10 * minute),
+            CheckStep::Wait
+        );
+        assert_eq!(
+            step(&checking, None, Some(true), 10 * minute),
+            CheckStep::Ended(130)
+        );
+        assert_eq!(
+            step(&checking, None, Some(false), 11 * minute),
+            CheckStep::Stuck,
+            "a check that ignores Ctrl-C does not hold the run forever"
+        );
+        assert!(is_active(&checking, 1_000 + 11 * minute, 120));
     }
 
     #[test]

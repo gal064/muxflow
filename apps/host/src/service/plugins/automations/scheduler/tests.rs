@@ -376,3 +376,129 @@ fn run_numbers_continue_past_open_tabs_when_history_is_lost() {
     assert_eq!(numbers, [3]);
     assert_eq!(harness.windows(), ["quick #2", "quick #3"]);
 }
+
+#[test]
+fn a_check_that_passes_ends_the_run_and_one_that_fails_wakes_the_agent_in_its_tab() {
+    let harness = Harness::new();
+    let work = harness.work_dir();
+    let woke = work.join("woke.txt");
+    let mut passes = automation("passes", &work, "true");
+    passes["script"] = "echo all clear".into();
+    passes["scriptTimeoutMinutes"] = 2.into();
+    let mut fails = automation(
+        "fails",
+        &work,
+        &format!("printf '%s' >'{}'", woke.display()),
+    );
+    fails["script"] = "echo broken >&2; exit 3".into();
+    fails["scriptTimeoutMinutes"] = 2.into();
+    let mut quiet = automation("quiet", &work, "true");
+    quiet["prompt"] = "".into();
+    quiet["script"] = "echo nothing to see; exit 1".into();
+    quiet["scriptTimeoutMinutes"] = 2.into();
+    harness.write(serde_json::json!([passes, fails, quiet]));
+    let mut state = State::new(harness.paths(), harness.clock.get());
+    harness.tick(&mut state, &utc_minute);
+    harness.advance(60);
+    harness.tick(&mut state, &utc_minute);
+    for id in ["passes", "fails", "quiet"] {
+        assert_eq!(harness.runs(id)[0].status, Status::Checking, "{id}");
+    }
+    harness.fixture.wait_until(|| {
+        ["passes", "fails", "quiet"]
+            .iter()
+            .all(|id| harness.paths().check(id, 1, "exit").exists())
+    });
+    harness.advance(10);
+    harness.tick(&mut state, &utc_minute);
+
+    let passed = &harness.runs("passes")[0];
+    assert_eq!(
+        (
+            passed.status,
+            passed.last_message.as_str(),
+            passed.check.as_str()
+        ),
+        (Status::Passed, "all clear", "")
+    );
+    assert!(
+        !harness.paths().check("passes", 1, "log").exists(),
+        "a finished run leaves no files"
+    );
+    let quiet = &harness.runs("quiet")[0];
+    assert_eq!(
+        (
+            quiet.status,
+            quiet.error.as_str(),
+            quiet.last_message.as_str()
+        ),
+        (Status::Failed, "the check exited 1", "nothing to see")
+    );
+
+    let failed = &harness.runs("fails")[0];
+    assert_eq!(
+        (failed.status, failed.check.as_str()),
+        (Status::Launched, "exited 3")
+    );
+    harness
+        .fixture
+        .wait_until(|| std::fs::read_to_string(&woke).is_ok_and(|text| !text.is_empty()));
+    let prompt = std::fs::read_to_string(&woke).unwrap();
+    assert!(prompt.starts_with("hello\n\n---\n"), "{prompt}");
+    assert!(
+        prompt.contains("`echo broken >&2; exit 3`, exited 3") && prompt.contains("broken\n```"),
+        "{prompt}"
+    );
+    assert_eq!(
+        harness.windows(),
+        ["passes #1", "fails #1", "quiet #1"],
+        "the agent started in the check's own tab"
+    );
+}
+
+#[test]
+fn a_check_past_its_timeout_is_interrupted_and_wakes_the_agent() {
+    let harness = Harness::new();
+    let work = harness.work_dir();
+    let woke = work.join("woke.txt");
+    let mut slow = automation("slow", &work, &format!("printf '%s' >'{}'", woke.display()));
+    slow["script"] = "sleep 600".into();
+    slow["scriptTimeoutMinutes"] = 1.into();
+    harness.write(serde_json::json!([slow]));
+    let mut state = State::new(harness.paths(), harness.clock.get());
+    harness.tick(&mut state, &utc_minute);
+    harness.advance(60);
+    harness.tick(&mut state, &utc_minute);
+    harness.advance(61);
+    harness.tick(&mut state, &utc_minute);
+    let run = &harness.runs("slow")[0];
+    assert_eq!(
+        (run.status, run.check.as_str()),
+        (Status::Checking, "timed out after 1 min")
+    );
+    assert_eq!(
+        harness.runs("slow")[1].status,
+        Status::Skipped,
+        "a check blocks the next run"
+    );
+    harness.advance(10);
+    harness.tick(&mut state, &utc_minute);
+    assert_eq!(harness.runs("slow")[0].status, Status::Launched);
+    harness.fixture.wait_until(|| {
+        std::fs::read_to_string(&woke).is_ok_and(|text| text.contains("timed out after 1 min"))
+    });
+}
+
+#[test]
+fn a_check_tail_keeps_the_end_of_the_output_within_its_bounds() {
+    let many: String = (1..=100).map(|line| format!("line {line}\n")).collect();
+    let kept = tail(&many);
+    assert!(
+        kept.starts_with("line 61\n") && kept.ends_with("line 100"),
+        "{kept}"
+    );
+    let wide = format!("start {}é end", "x".repeat(CHECK_TAIL_BYTES * 2));
+    let kept = tail(&wide);
+    assert!(kept.len() <= CHECK_TAIL_BYTES && kept.ends_with("é end"));
+    assert_eq!(ending("héllo", 4), "llo", "cut on a char boundary");
+}
