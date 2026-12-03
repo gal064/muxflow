@@ -60,6 +60,20 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
+  # The macOS tests and package smokes the merge gate leaves out. They run
+  # beside the package builds; only publishing waits for them.
+  ci-full:
+    needs: version
+    uses: ./.github/workflows/ci-full.yml
+
+  # The unsigned simulator UI flows. Reported on the release run, but they do
+  # not hold back the desktop draft or the TestFlight upload.
+  ios-simulator:
+    needs: version
+    uses: ./.github/workflows/ios.yml
+    with:
+      testflight: false
+
   ios:
     needs: [ci, version]
     if: needs.version.outputs.ios_audience != 'none'
@@ -291,7 +305,7 @@ jobs:
   publish:
     # Apple upload/processing is independent. Recover post-upload failures with
     # the retained IPA or distribution action without blocking the desktop draft.
-    needs: [version, linux-universal, macos, android]
+    needs: [version, ci-full, linux-universal, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -27,40 +27,8 @@ on:
         description: What to Test (blank uses release/ios/what-to-test.txt)
         type: string
         default: ''
-  # Pull requests can only read caches saved on main, so a merge that changes
-  # what the app or the native contract is built from refreshes them. These are
-  # the inputs of the two cache keys below.
-  push:
-    branches: [main]
-    paths:
-      - 'apps/mobile/**'
-      - 'packages/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'patches/**'
-      - 'tests/mobile/ios/check-native.sh'
-      - 'tests/mobile/ios/native-transport.m'
-      - 'tests/mobile/ios/ssh-spike.c'
-      - 'tests/mobile/ios/ssh-fixture.py'
-  # Pull requests carry the UI flows. Nightly covers everything else on main.
-  schedule:
-    - cron: '17 9 * * *'
-  pull_request:
-    paths:
-      - 'apps/mobile/**'
-      - 'packages/**'
-      - 'apps/host/**'
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'package.json'
-      - 'pnpm-workspace.yaml'
-      - 'patches/**'
-      - 'release/**'
-      - 'pnpm-lock.yaml'
-      - 'tests/mobile/ios/**'
-      - '.github/workflows/ios.yml'
+  # No push, schedule or pull_request trigger: the simulator UI flows run as part
+  # of a release (release.yml calls this with testflight: false) or by hand.
 
 permissions:
   contents: read
@@ -162,7 +130,7 @@ jobs:
           "$RUNNER_TEMP/maestro/bin/maestro" --version
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.event_name != 'pull_request' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build fixture host
         run: |
           brew install tmux ripgrep
