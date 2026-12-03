@@ -1,0 +1,131 @@
+# The checks too slow or too exposed to hosted macOS capacity for the merge gate
+# in ci.yml: the macOS tests and the packaged builds for Linux and macOS, with
+# their launch smokes. They run only as part of a release (release.yml calls
+# this), or by hand from the Actions tab.
+name: ci-full
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Nothing saves a Rust cache these jobs could read (only main runs do), so
+  # each build starts cold; incremental files would only cost time.
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  # The macOS-only code paths (notifications, NSWorkspace, /private/var and
+  # socket-path limits) have no other coverage.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install tmux
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Rust lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Rust tests
+        run: cargo nextest run --locked --workspace --all-targets --profile ci
+
+  # The release's Linux x86_64 package, built and verified the way release.yml
+  # does it, with the same system packages. The glibc baseline check is why it
+  # runs on ubuntu-24.04.
+  linux-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space for the release build
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install system packages
+        timeout-minutes: 14
+        run: .github/scripts/apt-install.sh pkg-config libxkbcommon-x11-dev libasound2-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers xvfb xauth x11-utils imagemagick dbus-x11 tmux
+      # The package scripts run their release helpers with `node`.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup show active-toolchain || rustup toolchain install
+      # The packages' licence notices (release/third-party-licenses.mjs). Same pin
+      # there. The action is pinned to a commit (v2.88.0): it runs in the signing job.
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+        with:
+          tool: cargo-about@0.9.3
+      - name: Build and verify the package
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)
+          release/linux/build-package.sh x86_64
+          release/linux/verify-package.sh "tmp/release/muxflow-$version-linux-x86_64.tar.gz"
+          MUXFLOW_NATIVE_SMOKE_ARTIFACT_DIR="$PWD/tmp/native-window-smoke" \
+            tests/release/native-window-smoke.sh "tmp/release/muxflow-$version-linux-x86_64.tar.gz"
+      - name: Native window evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-native-window-smoke
+          path: tmp/native-window-smoke
+          if-no-files-found: ignore
+
+  # Builds the ad-hoc GPUI package, launches it from the bundle and keeps the
+  # plist and logs: the only Mac the migration's agents can reach (T8.2).
+  macos-package:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        # pipefail, so the build's exit status survives `tee`.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install tmux
+      - run: rustup show active-toolchain || rustup toolchain install
+      # The packages' licence notices (release/third-party-licenses.mjs). Same pin
+      # there. The action is pinned to a commit (v2.88.0): it runs in the signing job.
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+        with:
+          tool: cargo-about@0.9.3
+      # build-package.sh lays out the DMG window with dmgbuild through uvx.
+      - uses: astral-sh/setup-uv@v10.2.0
+      - name: Build and verify the package
+        run: |
+          out=$RUNNER_TEMP/package
+          mkdir -p "$out"
+          ADE_MACOS_PACKAGE_SMOKE=1 release/macos/build-package.sh 2>&1 | tee "$out/build.log"
+          app=$(sed -n 's/^MACOS_PACKAGE_READY .* app=\(.*\) dmg=.*/\1/p' "$out/build.log")
+          ADE_MACOS_PACKAGE_SMOKE=1 release/macos/verify-package.sh "$app"
+          cp "$app/Contents/Info.plist" "$out/"
+          echo "APP=$app" >> "$GITHUB_ENV"
+      - name: Launch the app from the bundle
+        run: |
+          out=$RUNNER_TEMP/package
+          open -n --stdout "$out/app.out" --stderr "$out/app.err" "$APP"
+          sleep 20
+          pgrep -fl "$APP/Contents/MacOS/muxflow" | tee "$out/processes.txt" || true
+          pgrep -qf "^$APP/Contents/MacOS/muxflow\$" || { echo 'the app did not stay up' >&2; cat "$out"/app.*; exit 1; }
+          cat "$out"/app.*
+          # The app installs no logger, so macOS's unified log is kept as well.
+          log show --last 5m --predicate 'process == "muxflow"' > "$out/unified.log" || true
+          ! grep -Ei 'panic|fatal|abort|segmentation' "$out"/app.* || { echo 'the app logged a failure' >&2; exit 1; }
+          if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i muxflow; then
+            echo 'the app left a crash report' >&2
+            exit 1
+          fi
+      - name: Stop the app
+        if: always() && env.APP != ''
+        run: |
+          pkill -f "^$APP/Contents/MacOS/muxflow\$" || true
+          "$APP/Contents/MacOS/muxflow-host" daemon-stop || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-package
+          path: ${{ runner.temp }}/package

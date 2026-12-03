@@ -1,14 +1,24 @@
 # Continuous integration and versions
 
-`.github/workflows/ci.yml` is the merge gate. It runs on every pull request and
-every push to `main`, uses no secrets, and holds only checks that are
-deterministic on a hosted runner: the privacy scan, version agreement,
-formatting, warning-free Clippy, the Rust workspace tests on Linux and macOS,
-the Linux and macOS package builds, the test-only crates outside the workspace, a bounded parser fuzz smoke, the
-TypeScript checks and tests, committed generated code, and the voice sidecar
-contracts. The Docker SSH suites, the transfer and scale matrices, performance,
-and packaged desktop journeys are not part of it; they are the manual
-release-candidate gates listed below.
+`.github/workflows/ci.yml` is the merge gate, and its `ci-ok` job is the one
+required check. It runs on every pull request and every push to `main`, on
+Linux only, in about ten minutes. It uses no secrets and holds only checks that
+are deterministic on a hosted runner: the privacy scan, version agreement,
+formatting, warning-free Clippy, the Rust workspace tests, the test-only crates
+outside the workspace, a bounded parser fuzz smoke, the TypeScript checks and
+tests, committed generated code, and the voice sidecar contracts.
+
+`.github/workflows/ci-full.yml` holds what is too slow, or too exposed to
+hosted macOS capacity, for the gate: the Rust tests on macOS and the Linux and
+macOS package builds with their launch smokes. It runs only inside
+`release.yml`, beside the package builds, and publishing the draft waits for it;
+run it by hand from the Actions tab before tagging if a change touches
+macOS-only code or packaging. When GitHub cancels a release job because no
+macOS runner was free, `rerun-on-capacity.yml` reruns the failed jobs once.
+
+The Docker SSH suites, the transfer and scale matrices, performance, and
+packaged desktop journeys are in neither; they are the manual release-candidate
+gates listed below.
 
 The desktop app, the host helper and the mobile app share one `X.Y.Z` version.
 Change it only with `release/set-version.sh X.Y.Z [IOS_BUILD_NUMBER]`, which rewrites every copy
@@ -23,9 +33,9 @@ tag ending in `-ios` or `-ios-internal` uploads iOS, so it requires a fresh buil
 Ordinary tags skip iOS and can leave its build number unchanged. Reuse the exact existing artifact when retrying an upload. iOS
 marketing versions follow the shared version, but installed phones update
 independently through TestFlight. The unsigned simulator workflow proves
-neither signing nor availability to testers. It runs on pull requests that touch
-the mobile, host or release paths and nightly on `main`, not on every push, so a
-direct push to `main` reaches the iOS UI flows by the next nightly run.
+neither signing nor availability to testers. It runs only inside `release.yml` (or by
+hand) and holds back neither the desktop draft nor the TestFlight upload: check
+its result on the release run.
 
 Before publishing a release that bumps the protocol major, verify that its
 matching iOS build is actually available in the selected Apple distribution

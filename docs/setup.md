@@ -29,6 +29,11 @@ pnpm mobile:check
 pnpm mobile:test
 ```
 
+CI runs the Rust tests with [cargo-nextest](https://nexte.st), one process per
+test (`.config/nextest.toml`): `cargo nextest run --workspace --all-targets`,
+then `cargo test --workspace --test frames` for the custom-harness frame
+test that nextest leaves out.
+
 Run a development build with `cargo build -p muxflow-host` and then
 `cargo run -p muxflow-gpui`. tmux remains authoritative; the
 application attaches to an existing server and closing the window detaches.

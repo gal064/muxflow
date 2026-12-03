@@ -1,0 +1,30 @@
+# cargo-nextest runs every test in its own process, so tests that share
+# process-wide state (singletons, injected faults) no longer leak into each
+# other, and it runs all test binaries side by side instead of one at a time.
+#
+# `frames` is excluded: it is a custom harness (harness = false) that renders on
+# the main thread and does not answer nextest's `--list`. Run it with
+# `cargo test --workspace --test frames`; CI runs the binary nextest built.
+
+[profile.default]
+default-filter = "not (package(muxflow-gpui) & binary(frames))"
+
+[profile.ci]
+fail-fast = false
+# A test that fails and then passes is reported as FLAKY in the summary rather
+# than failing the run. Fix it; do not raise this number.
+retries = 1
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[test-groups]
+# These run real git hooks with timing assertions (a hook outliving a timeout,
+# a cancellation killing the hook's process group). They held one in-process
+# lock under `cargo test`; with a process per test, the group serializes them.
+git-hooks = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "package(muxflow-host) & test(/^service::git::tests::mutation::(commit_revalidates_generation_and_cancellation_kills_blocking_hook_group|normal_hook_longer_than_desktop_default_timeout_completes_successfully|successful_commit_with_oversized_hook_output_is_applied_and_flagged_truncated|cancellation_during_post_commit_hook_reports_applied_authoritative_head|commit_all_takes_untracked_files_and_a_refused_commit_restores_the_index)$/)"
+test-group = "git-hooks"
