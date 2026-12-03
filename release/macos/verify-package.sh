@@ -38,21 +38,12 @@ desktop_file=$(file "$desktop")
 host_file=$(file "$host")
 [[ "$desktop_file" == *Mach-O*arm64* ]]
 [[ "$host_file" == *Mach-O*arm64* ]]
-
-for architecture in aarch64 x86_64; do
-  helper="$resources/muxflow-host-linux-$architecture"
-  if [[ ${ADE_MACOS_PACKAGE_SMOKE:-0} == 1 && ! -f "$helper" ]]; then
-    continue
-  fi
-  [[ -x "$helper" ]]
-  node "$(dirname "$0")/../helper-artifact.mjs" verify "$helper" "$architecture"
-  description=$(file "$helper")
-  [[ "$description" == *ELF* ]]
-  case "$architecture:$description" in
-    aarch64:*ARM\ aarch64*|x86_64:*x86-64*) ;;
-    *) echo "wrong Linux helper format: $description" >&2; exit 65 ;;
-  esac
-done
+# A release build names its release, or it could not download other hosts'
+# helpers (crates/desktop-core/src/connection/helper_release.rs).
+if [[ -n ${MUXFLOW_RELEASE_TAG:-} ]] && ! grep -aqF "$MUXFLOW_RELEASE_TAG" "$desktop"; then
+  echo "desktop does not carry release tag $MUXFLOW_RELEASE_TAG" >&2
+  exit 65
+fi
 
 codesign --verify --deep --strict "$app" >/dev/null 2>&1
 # MUXFLOW_MACOS_EXPECT_SIGNATURE is set by build-package.sh: `adhoc` for local

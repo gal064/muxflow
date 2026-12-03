@@ -86,12 +86,10 @@ uploaded internally, use the distribution action instead of another release tag.
    live in the `release` environment, which only `v*` tags can use; a ruleset
    lets only the repository admin create, move or delete those tags.
 4. The Linux x86-64 and ARM64 packages are built natively on their own runners.
-   The macOS job takes both Linux helpers from those packages, then builds,
-   signs, notarizes and verifies the DMG (ad-hoc signed while the Apple
-   secrets are absent), and exports the app's signed helper. Each Linux
-   package is then given the other architecture's helper and that Mac helper
-   (`muxflow-host-macos-aarch64`), so a Linux desktop can install on a Mac
-   host the same bytes a Mac desktop would. The
+   Beside them, the macOS job builds, signs, notarizes and verifies the DMG
+   (ad-hoc signed while the Apple secrets are absent) and exports the app's
+   signed helper. Each package carries only its own helper; publishing
+   attaches all three to the release (see Remote helpers below). The
    Android job builds the APK with the release key and
    checks its certificate against `apps/mobile/release-cert.sha256`.
    For either iOS suffix, the iOS job signs and uploads an IPA using the `ios-testflight` environment,
@@ -107,6 +105,7 @@ uploaded internally, use the distribution action instead of another release tag.
    providing What to Test. Do not push another iOS tag to re-upload the same
    build number; see [TestFlight releases](mobile/testflight.md).
 5. A draft release named Muxflow X.Y.Z (or X.Y.Z-rc.N) appears with the DMG, both Linux tarballs, the APK,
+   the remote helpers and `helpers.json`,
    `install.sh` (the one-line Linux and macOS installer, from `release/get.sh`),
    `muxflow-SKILL.md` (the agent skill the installer offers, from
    `skills/muxflow/SKILL.md`), `SHA256SUMS`, and `latest.json`. Its notes start with the install
@@ -125,6 +124,30 @@ The Android app downloads `releases/latest/download/muxflow-X.Y.Z-android.apk` w
 pill is tapped and hands it to the system installer, so keep that asset name stable.
 On the desktop, the pill runs `install.sh` and relaunches; a copy outside the
 default install location opens the release page instead.
+
+### Remote helpers
+
+The release attaches each SSH host helper as `muxflow-host-X.Y.Z-<target>.gz`
+for `linux-x86_64`, `linux-aarch64` and `macos-aarch64`, and `helpers.json`:
+`{"schema": 1, "tag", "version", "protocolMajor", "helpers": {"<target>":
+{"asset", "sha256", "size"}}}`. The digest and size are the helper's, before
+gzip, and each helper is byte for byte the one in its package: the Linux
+packages' `muxflow-host` and the DMG's signed sidecar. `release/helpers-manifest.mjs`
+writes them. A desktop installing onto a host of another OS or architecture
+downloads that host's helper from the tag it was built from, which the release
+jobs bake in as `MUXFLOW_RELEASE_TAG` ([`remote-host.md`](remote-host.md#helpers-for-hosts-of-another-kind)).
+
+A draft's files cannot be downloaded, so before pressing Publish a draft build
+can install only onto hosts of its own kind, unless
+`ADE_HOST_HELPER_<TARGET>_PATH` names a helper (such as one extracted from the
+draft's other package). To check a draft's helpers before
+publishing, serve its `helpers.json` and `.gz` files from a local directory and
+start a desktop built from the same tag with `MUXFLOW_HELPER_RELEASE_URL`
+pointing at it. After publishing, install onto one host of another kind (for
+example Mac → Linux) to confirm the published files download. Every published release, prereleases included, keeps
+its helpers and `helpers.json` at a fixed URL that desktops built from that tag
+download from, so do not delete or replace them. The release also attaches
+`THIRD-PARTY-LICENSES`, the notices that cover the separately published helpers.
 Tags containing `-rc.N` build from a tree versioned `X.Y.Z` and are drafted as
 prereleases. RC tags, with or without an iOS suffix, may point to a branch commit without merging it to `main`.
 Other tags still require a commit on `main`; CI, version checks, signing,
@@ -149,7 +172,7 @@ by `-ios` or `-ios-internal`, with or without a leading `v`.
 The installer downloads from that exact tag; package filenames
 use the base `X.Y.Z` version. Without a pin it installs the latest stable
 release. Quit and reopen the desktop after installing. For SSH hosts, use
-Settings → Check helper → Upgrade helper to deploy the bundled helper to the
+Settings → Check helper → Upgrade helper to deploy the release's helper to the
 host.
 
 Linux dependency downloads retry transient failures three times, use 30-second
@@ -235,11 +258,11 @@ SHA-256 sums.
 # macOS release
 
 Run `release/macos/build-package.sh` on an Apple-Silicon Mac with Xcode,
-Node 24, Rust 1.97.1, cargo-about 0.9.3, uv, and Docker. The script creates an arm64 `.app`
-and DMG, embeds a native Mach-O local helper, builds separate Debian 12 Linux
-ELF helpers for `aarch64` and `x86_64` (or takes them prebuilt from
-`MUXFLOW_LINUX_HELPERS_DIR`, which needs no Docker), and runs
-format/architecture/package verification. Use `release/macos/install.sh` for a
+Node 24, Rust 1.97.1, cargo-about 0.9.3 and uv. The script creates an arm64 `.app`
+and DMG with the native Mach-O helper and runs format/architecture/package
+verification. A local build has no release to download Linux helpers from; see
+[`remote-host.md`](remote-host.md#helpers-for-hosts-of-another-kind) to install
+onto a Linux host from it. Use `release/macos/install.sh` for a
 transactional install or upgrade into `/Applications` and
 `release/macos/uninstall.sh` for confined removal. With no argument the
 installer publishes the bundle it just built and then deletes that build copy,

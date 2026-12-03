@@ -129,7 +129,8 @@ fn helper_title(busy: bool, installed: bool) -> &'static str {
 
 fn helper_detail(busy: bool, probe: &RemoteHelperProbe) -> String {
     if busy {
-        "Uploading and verifying the helper. This may take a little while.".to_owned()
+        "Downloading the helper if needed, then uploading and verifying it. This may take a little while."
+            .to_owned()
     } else if probe.installed {
         format!(
             "Replace the helper at {}. The current helper is backed up and restored automatically if the new helper cannot complete its handshake.",
@@ -137,7 +138,7 @@ fn helper_detail(busy: bool, probe: &RemoteHelperProbe) -> String {
         )
     } else {
         format!(
-            "Install the packaged helper at {}, verify its digest and handshake, then connect to tmux. Agent status hooks for the agents found on this host will also be set up after connecting.",
+            "Install the helper at {}, verify its digest and handshake, then connect to tmux. Agent status hooks for the agents found on this host will also be set up after connecting.",
             probe.remote_path
         )
     }

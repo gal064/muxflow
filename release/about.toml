@@ -19,8 +19,8 @@ accepted = [
   "CDLA-Permissive-2.0",
 ]
 
-# Every platform a shipped binary runs on: the Linux packages carry the macOS
-# helper and the macOS app carries both Linux helpers.
+# Every platform a shipped binary runs on. One file covers them all, so it can
+# also stand for the release's separately published helpers.
 targets = [
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",

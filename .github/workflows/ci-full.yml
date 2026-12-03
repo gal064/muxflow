@@ -99,9 +99,9 @@ jobs:
         run: |
           out=$RUNNER_TEMP/package
           mkdir -p "$out"
-          ADE_MACOS_PACKAGE_SMOKE=1 release/macos/build-package.sh 2>&1 | tee "$out/build.log"
+          release/macos/build-package.sh 2>&1 | tee "$out/build.log"
           app=$(sed -n 's/^MACOS_PACKAGE_READY .* app=\(.*\) dmg=.*/\1/p' "$out/build.log")
-          ADE_MACOS_PACKAGE_SMOKE=1 release/macos/verify-package.sh "$app"
+          release/macos/verify-package.sh "$app"
           cp "$app/Contents/Info.plist" "$out/"
           echo "APP=$app" >> "$GITHUB_ENV"
       - name: Launch the app from the bundle

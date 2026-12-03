@@ -1,4 +1,4 @@
-// Identity of a compatible Linux helper, shared by its builder and packagers.
+// Identity of a compatible Linux helper, shared by its builder and the Linux packager.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';

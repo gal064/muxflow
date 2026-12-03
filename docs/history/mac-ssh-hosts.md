@@ -1,5 +1,12 @@
 # macOS SSH hosts: plan
 
+> Partly superseded: packages no longer carry other platforms' helpers, so the
+> packaged `muxflow-host-<target>` files, the `linux-universal` job and the
+> package-size costs below are gone. The release publishes every helper beside
+> the packages and a desktop downloads the one a host needs; see
+> [`remote-host.md`](../remote-host.md#helpers-for-hosts-of-another-kind) and
+> [`release.md`](../release.md).
+
 This plan lets the desktop app connect over SSH to a Mac, the same way it
 connects to a Linux machine today. The host helper already runs on macOS: the
 Mac app starts it for Local, and every OS-specific path in `apps/host`

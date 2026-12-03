@@ -27,6 +27,7 @@ tmux-control = { path = "../tmux-control" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uuid.workspace = true
 ureq = "3"
+flate2 = "1"
 
 [dev-dependencies]
 tempfile = "3"

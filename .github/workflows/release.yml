@@ -94,6 +94,9 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    env:
+      # Names the release the desktop downloads other hosts' helpers from.
+      MUXFLOW_RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space for the release build
@@ -123,47 +126,8 @@ jobs:
           path: tmp/release/muxflow-*-linux-${{ matrix.arch }}.tar.gz*
           if-no-files-found: error
 
-  # Each architecture's package also carries the other architecture's helper,
-  # so a desktop can install onto a remote host of either kind.
-  linux-universal:
-    needs: [version, linux, macos]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: linux-{x86_64,aarch64}
-          path: tmp/release
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-helper
-          path: tmp/macos-helper
-      - name: Add the cross-architecture helpers
-        run: |
-          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          x86=tmp/release/muxflow-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz
-          arm=tmp/release/muxflow-${{ needs.version.outputs.version }}-linux-aarch64.tar.gz
-          # Each call reads the other archive's native helper, so both read the
-          # original archives before either is rewritten. The copies keep their
-          # names and .sha256 files, which verify-package.sh checks.
-          mkdir tmp/originals
-          cp "$x86" "$x86.sha256" "$arm" "$arm.sha256" tmp/originals/
-          # The Mac helper is the signed sidecar from the DMG's app, byte for
-          # byte, so a Mac host runs the same build whichever desktop installed it.
-          mac=tmp/macos-helper/muxflow-host-macos-aarch64
-          release/linux/add-cross-helper.sh "$x86" "tmp/originals/$(basename "$arm")" "$mac"
-          release/linux/add-cross-helper.sh "$arm" "tmp/originals/$(basename "$x86")" "$mac"
-          release/linux/verify-package.sh "$x86"
-          release/linux/verify-package.sh "$arm"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-universal
-          path: tmp/release/muxflow-*-linux-*.tar.gz*
-          if-no-files-found: error
-
   macos:
-    needs: [version, linux]
+    needs: [ci, version]
     runs-on: macos-15
     environment: release
     timeout-minutes: 120
@@ -175,6 +139,7 @@ jobs:
       MUXFLOW_APPLE_TEAM_ID: ${{ secrets.MUXFLOW_APPLE_TEAM_ID }}
       MUXFLOW_NOTARY_KEY_ID: ${{ secrets.MUXFLOW_NOTARY_KEY_ID }}
       MUXFLOW_NOTARY_ISSUER: ${{ secrets.MUXFLOW_NOTARY_ISSUER }}
+      MUXFLOW_RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -188,21 +153,6 @@ jobs:
           tool: cargo-about@0.9.3
       # build-package.sh lays out the DMG window with dmgbuild through uvx.
       - uses: astral-sh/setup-uv@v10.2.0
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: linux-{x86_64,aarch64}
-          path: ${{ runner.temp }}/linux
-          merge-multiple: true
-      - name: Take the Linux helpers from the verified packages
-        run: |
-          helpers=$RUNNER_TEMP/linux-helpers
-          mkdir -p "$helpers"
-          for arch in x86_64 aarch64; do
-            package=muxflow-${{ needs.version.outputs.version }}-linux-$arch
-            tar -xzf "$RUNNER_TEMP/linux/$package.tar.gz" -O "$package/bin/muxflow-host" > "$helpers/muxflow-host-linux-$arch"
-            tar -xzf "$RUNNER_TEMP/linux/$package.tar.gz" -O "$package/bin/muxflow-host.json" > "$helpers/muxflow-host-linux-$arch.json"
-          done
-          echo "MUXFLOW_LINUX_HELPERS_DIR=$helpers" >> "$GITHUB_ENV"
       - name: Install the signing certificate and notary key
         if: env.DEVELOPER_ID == 'true'
         env:
@@ -305,7 +255,7 @@ jobs:
   publish:
     # Apple upload/processing is independent. Recover post-upload failures with
     # the retained IPA or distribution action without blocking the desktop draft.
-    needs: [version, ci-full, linux-universal, macos, android]
+    needs: [version, ci-full, linux, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -319,7 +269,23 @@ jobs:
           version=${{ needs.version.outputs.version }}
           out=$RUNNER_TEMP/release
           mkdir -p "$out"
-          cp "$RUNNER_TEMP"/artifacts/linux-universal/muxflow-"$version"-linux-*.tar.gz "$out/"
+          helpers=$RUNNER_TEMP/helpers
+          mkdir -p "$helpers"
+          for arch in x86_64 aarch64; do
+            package=muxflow-$version-linux-$arch
+            cp "$RUNNER_TEMP/artifacts/linux-$arch/$package.tar.gz" "$out/"
+            tar -xzf "$out/$package.tar.gz" -O "$package/bin/muxflow-host" > "$helpers/linux-$arch"
+          done
+          # The notices cover every platform (release/about.toml), so one copy
+          # accompanies the separately published helpers.
+          tar -xzf "$out/muxflow-$version-linux-x86_64.tar.gz" -O "muxflow-$version-linux-x86_64/THIRD-PARTY-LICENSES" > "$out/THIRD-PARTY-LICENSES"
+          # The signed sidecar from the DMG's app, byte for byte, so a Mac host
+          # runs the same build whichever desktop installed it.
+          cp "$RUNNER_TEMP/artifacts/macos-helper/muxflow-host-macos-aarch64" "$helpers/macos-aarch64"
+          chmod +x "$helpers/linux-x86_64"
+          protocol_major=$("$helpers/linux-x86_64" version | jq -r .protocolMajor)
+          node release/helpers-manifest.mjs "$out" "$GITHUB_REF_NAME" "$version" "$protocol_major" \
+            linux-x86_64="$helpers/linux-x86_64" linux-aarch64="$helpers/linux-aarch64" macos-aarch64="$helpers/macos-aarch64"
           cp "$RUNNER_TEMP"/artifacts/macos/Muxflow_"$version"_aarch64.dmg "$out/"
           cp "$RUNNER_TEMP"/artifacts/android/muxflow-"$version"-android.apk "$out/"
           cp release/get.sh "$out/install.sh"
@@ -328,7 +294,7 @@ jobs:
           node -e 'process.stdout.write(JSON.stringify({version: process.argv[1], tag: process.argv[2], url: process.argv[3]}, null, 2) + "\n")' \
             "$version" "$GITHUB_REF_NAME" "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}" > "$out/latest.json"
           sed -e "s/{{VERSION}}/$version/g" -e "s/{{TAG}}/$GITHUB_REF_NAME/g" release/release-notes.md > "$RUNNER_TEMP/notes.md"
-          cat "$out/SHA256SUMS" "$out/latest.json"
+          cat "$out/SHA256SUMS" "$out/latest.json" "$out/helpers.json"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}

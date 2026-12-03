@@ -166,6 +166,8 @@ or revoke and re-grant.
 The local helper executable remains in the application bundle. Its private
 communication socket is `/tmp/muxflow-<uid>/host.sock` unless
 `ADE_HOST_RUNTIME_DIR` is explicitly set; durable macOS helper state is under
-`~/Library/Application Support/dev.muxflow.desktop`. Remote Linux helpers are
-ELF files in the application Resources directory; a macOS Mach-O helper is
-never uploaded to Linux.
+`~/Library/Application Support/dev.muxflow.desktop`. Helpers for Linux hosts
+are downloaded from the app's release into
+`~/Library/Caches/dev.muxflow.desktop/helpers`; a macOS Mach-O helper is never
+uploaded to Linux. If a download fails, see
+[`remote-host.md`](remote-host.md#helpers-for-hosts-of-another-kind).
