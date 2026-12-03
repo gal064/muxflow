@@ -15,6 +15,21 @@ released host. Additive changes the other side ignores harmlessly do not bump.
 For every wire change, answer both directions in review. Do not add
 compatibility arms for mobile either; a mismatch is refused, not supported.
 
+## Builds
+
+Several agents build this repo on one machine at once, and overlapping builds
+have stalled it before (T070):
+
+- Build and test only the crates you changed (`-p <crate>`; `--test it` for
+  the desktop app's integration tests). The full workspace suite is CI's job.
+- Run one cargo or docker build at a time. Do not start another while one is
+  running, in the background included.
+- If a build or test times out, make sure its processes are gone
+  (`pgrep -a rustc`, `pgrep -a ld.lld`) before you retry, and do not rerun a
+  timed-out suite unchanged.
+- Review subagents read the code; they do not start builds.
+- Stop a worktree's builds before you delete the worktree.
+
 ## Cleanup
 
 Kill stale dev daemons once you are done.
