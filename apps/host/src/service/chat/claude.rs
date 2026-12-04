@@ -374,6 +374,12 @@ enum Asked {
     Usage,
     /// `stop_task`: a refusal is said in the chat.
     StopTask,
+    /// `background_tasks` for a message to be answered now. `moved` when a
+    /// task ran in the foreground: its tool call returns once it is in the
+    /// background, and the turn takes the message in there.
+    SendNow {
+        moved: bool,
+    },
     /// Answered with nothing the chat needs.
     Other,
 }
@@ -1835,6 +1841,11 @@ impl Claude {
                     };
                     self.notice(&text, out);
                 }
+                // Handed over now, it would end what the turn runs.
+                Asked::SendNow { .. } => self.notice(
+                    "The agent could not move its work to the background. It reads your message once its current step ends.",
+                    out,
+                ),
                 _ => {}
             }
             return;
@@ -1867,6 +1878,18 @@ impl Claude {
                     window_tokens: tokens("maxTokens"),
                 });
                 self.publish_state(out);
+            }
+            // With nothing moved, as while the model writes, the turn stops
+            // for the message. `send_now` sent before a moved call has
+            // returned would stop the turn too, and tell the model its
+            // command was stopped (2.1.330).
+            Asked::SendNow { moved } => {
+                if !moved && self.unconfirmed.iter().any(|item| item.queued) {
+                    let now = json!({
+                        "subtype": "interrupt", "send_now": true, "spare_background_tasks": true,
+                    });
+                    self.request(now, Asked::Other, out);
+                }
             }
             Asked::StopTask | Asked::Other => {}
         }
@@ -2573,6 +2596,20 @@ impl Dialect for Claude {
                 }
                 if self.turn() != Turn::Idle {
                     self.request(json!({"subtype": "interrupt"}), Asked::Other, out);
+                }
+                Ok(())
+            }
+            // A message waiting behind the turn is answered now, and nothing
+            // the turn runs ends: it goes to the background first, as Ctrl+B
+            // moves it.
+            SessionCommand::SendNow => {
+                if !self.ready {
+                    return Err(not_ready());
+                }
+                if self.turn() != Turn::Idle && self.unconfirmed.iter().any(|item| item.queued) {
+                    let moved = self.tasks.values().any(|task| !task.listed);
+                    let asked = Asked::SendNow { moved };
+                    self.request(json!({"subtype": "background_tasks"}), asked, out);
                 }
                 Ok(())
             }

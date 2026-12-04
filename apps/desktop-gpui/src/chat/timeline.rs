@@ -353,17 +353,6 @@ fn steps_start(items: &[ChatItem]) -> usize {
         .map_or(0, |at| at + 1)
 }
 
-/// A command or a subagent runs, which Escape leaves alone: only Stop, or
-/// the task's own X, stops one.
-pub(super) fn escape_spares(items: &[ChatItem]) -> bool {
-    let command = |item: &ChatItem| {
-        item.tool.as_ref().is_some_and(|tool| {
-            tool_kind(tool) == ChatToolKind::Command && status(tool) == ChatToolStatus::Running
-        })
-    };
-    running_subagents(items).next().is_some() || items[steps_start(items)..].iter().any(command)
-}
-
 /// What the working line says the agent does now.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Doing {
@@ -959,26 +948,6 @@ mod tests {
         assert_eq!(doing(&[reading]).label, "Reading src/view.rs…");
         let other = running(tool("o", ChatToolKind::Other, "Update the task list"));
         assert_eq!(doing(&[other]).label, "Update the task list…");
-    }
-
-    #[test]
-    fn escape_spares_a_command_or_subagent_that_runs() {
-        let command = running(tool("c", ChatToolKind::Command, "sleep 15"));
-        let reading = running(tool("r", ChatToolKind::Read, "src/view.rs"));
-        let agent = running(tool("g", ChatToolKind::Subagent, "Explore"));
-        let mut thinking = thought("t");
-        thinking.streaming = true;
-        assert!(!escape_spares(&[user("u"), thinking]));
-        assert!(!escape_spares(&[user("u"), reading.clone()]));
-        assert!(escape_spares(&[user("u"), command.clone()]));
-        // Beside a newer step, and with a message queued behind it.
-        assert!(escape_spares(&[user("u"), command.clone(), reading]));
-        let mut queued = user("q");
-        queued.queued = true;
-        assert!(escape_spares(&[user("u"), command.clone(), queued]));
-        assert!(escape_spares(&[user("u"), agent, says("a")]));
-        // One left running from an earlier reply is not this one's.
-        assert!(!escape_spares(&[command, says("a"), user("u")]));
     }
 
     fn subagent(id: &str, kind: &str) -> ChatItem {

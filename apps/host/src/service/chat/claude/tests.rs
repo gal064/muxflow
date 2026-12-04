@@ -2827,3 +2827,95 @@ async fn a_message_sent_while_a_step_runs_is_queued_until_the_agent_reads_it() {
     replay.agent(&cancelled.to_string());
     assert!(!replay.client.item("m7").unwrap().queued);
 }
+
+#[tokio::test]
+async fn send_now_moves_what_the_turn_runs_to_the_background_then_hands_the_message_over() {
+    let mut replay = ready();
+    replay.send(M5, "run the scraper");
+    let asked = |replay: &Replay<Claude>, what: &str| {
+        replay
+            .written
+            .iter()
+            .filter(|written| Claude::asked(written).is_some_and(|(asked, _)| asked == what))
+            .count()
+    };
+    // Nothing waits behind the turn: nothing is asked.
+    replay.command(SessionCommand::SendNow).unwrap();
+    assert_eq!(asked(&replay, "background_tasks"), 0);
+
+    replay.send("m6", "use the cache instead");
+    let queued = json!({"type": "command_lifecycle", "state": "queued",
+                        "command_uuid": message_uuid("m6")});
+    replay.agent(&queued.to_string());
+    replay.command(SessionCommand::SendNow).unwrap();
+    assert_eq!(
+        replay.last_asked("background_tasks")["request"],
+        json!({"subtype": "background_tasks"})
+    );
+    // Not stopped before what it runs is in the background.
+    assert_eq!(asked(&replay, "interrupt"), 0);
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@background_tasks", "response": {}}})
+        .to_string(),
+    );
+    assert_eq!(
+        replay.last_asked("interrupt")["request"],
+        json!({"subtype": "interrupt", "send_now": true, "spare_background_tasks": true})
+    );
+
+    // A command in the foreground returns once moved, and the turn takes
+    // the message in there: stopping it would tell the model the command
+    // was stopped.
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_started", "task_id": "b2",
+                "tool_use_id": "toolu_2", "is_backgrounded": false})
+        .to_string(),
+    );
+    replay.command(SessionCommand::SendNow).unwrap();
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@background_tasks", "response": {}}})
+        .to_string(),
+    );
+    assert_eq!(asked(&replay, "interrupt"), 1);
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "b2",
+                "status": "completed"})
+        .to_string(),
+    );
+
+    // Taken in meanwhile, the message needs nothing more.
+    replay.command(SessionCommand::SendNow).unwrap();
+    replay.agent(
+        &json!({"type": "command_lifecycle", "state": "started",
+                "command_uuid": message_uuid("m6")})
+        .to_string(),
+    );
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@background_tasks", "response": {}}})
+        .to_string(),
+    );
+    assert_eq!(asked(&replay, "interrupt"), 1);
+
+    // An agent that cannot move it ends nothing: the message waits.
+    replay.send("m7", "and the tests");
+    replay.agent(
+        &json!({"type": "command_lifecycle", "state": "queued",
+                "command_uuid": message_uuid("m7")})
+        .to_string(),
+    );
+    replay.command(SessionCommand::SendNow).unwrap();
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "@background_tasks",
+            "error": "Background tasks are disabled in this session."}})
+        .to_string(),
+    );
+    assert_eq!(asked(&replay, "interrupt"), 1);
+    assert_eq!(
+        replay.client.items.last().unwrap().text,
+        "The agent could not move its work to the background. It reads your message once its current step ends."
+    );
+}

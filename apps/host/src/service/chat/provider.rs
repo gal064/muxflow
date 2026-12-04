@@ -200,7 +200,12 @@ pub(crate) enum SessionCommand {
         /// carries them.
         attachments: Vec<super::Attached>,
     },
+    /// Stops the running turn, and whatever runs in it.
     Interrupt,
+    /// Has the messages queued behind the running turn answered now, ending
+    /// no command or subagent. Refused with `chat_turn_busy` when they can
+    /// only be taken once the agent's current step ends.
+    SendNow,
     Answer {
         request_id: String,
         answer: v1::ChatAnswer,
@@ -220,18 +225,13 @@ pub(crate) enum SessionCommand {
     SetOptions(v1::ChatOptions),
     /// Stop one of the tasks the state lists in `background`, one it says is
     /// `stoppable`. It leaves that list when the agent says it has ended.
-    StopTask {
-        task_id: String,
-    },
+    StopTask { task_id: String },
     /// A message that was `/rename`, which is not the agent's: the chat goes
     /// by `name` from now on, and the agent is told so. An empty name has
     /// the chat named again from its first message, which the runtime has
     /// checked there is. The session publishes a notice under `item_id` in
     /// place of the message.
-    Rename {
-        item_id: String,
-        name: String,
-    },
+    Rename { item_id: String, name: String },
 }
 
 /// Where a session reports what changed in its pane. `Change::Item` is a new

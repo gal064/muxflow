@@ -224,23 +224,30 @@ impl ChatPane {
         false
     }
 
-    /// Escape stops the agent: while it works, and not while a command or a
-    /// subagent runs, which only Stop or the task's X stops.
-    pub(super) fn escape_stops(&self) -> bool {
-        self.stoppable() && !timeline::escape_spares(&self.chat.items)
+    /// A message sent while the agent works waits for it: Escape has it
+    /// answered now rather than stop the agent.
+    pub(super) fn escape_sends_now(&self) -> bool {
+        self.chat.items.iter().any(|item| item.queued)
     }
 
     /// Escape anywhere in the chat that nothing inside it took: closes a
-    /// list, else cancels the edit, else stops the agent while it works and
-    /// runs no command or subagent, as Stop does. Otherwise it goes on to
-    /// the app.
+    /// list, else cancels the edit, else, while the agent works, has a
+    /// message that waits answered now, ending nothing the agent runs, or
+    /// with none waiting stops the agent as Stop does. Otherwise it goes on
+    /// to the app.
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.composing(window, cx) || self.dismiss(window, cx) {
             return;
         }
-        if self.escape_stops() {
-            // Once while it stops: a second press sends nothing more.
-            self.interrupt(cx);
+        if self.stoppable() {
+            if self.stopping.is_some() {
+                // Stop was pressed: nothing is left to send now.
+            } else if self.escape_sends_now() {
+                self.send_now(cx);
+            } else {
+                // Once while it stops: a second press sends nothing more.
+                self.interrupt(cx);
+            }
             cx.notify();
             return;
         }

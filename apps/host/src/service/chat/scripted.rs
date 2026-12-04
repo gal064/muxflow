@@ -455,6 +455,8 @@ impl Script {
                     self.stop(Some("Interrupted."));
                 }
             }
+            // Nothing waits behind a scripted turn.
+            SessionCommand::SendNow => {}
             SessionCommand::Answer { answer, .. } => {
                 let Some(request) = self.state.pending.take() else {
                     return Ok(());

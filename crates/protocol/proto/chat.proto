@@ -54,6 +54,13 @@ enum ChatAction {
   // Ends the chat's agent. The pane becomes a terminal again, running the
   // user's shell, and stops being a chat.
   CHAT_ACTION_END = 14;
+  // Has the messages queued behind the running turn answered now, ending no
+  // command or subagent: what the turn waits on goes to the background where
+  // the agent can move it, and the turn is stopped only where nothing would
+  // end with it. Where they can be taken only once the agent's current step
+  // ends, they are answered then, and the request is refused with
+  // `chat_turn_busy` or a notice says so. Sent only while a message waits.
+  CHAT_ACTION_SEND_NOW = 15;
 }
 
 enum ChatPermissionMode {

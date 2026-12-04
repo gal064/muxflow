@@ -1063,7 +1063,7 @@ impl Pane {
                 }
             }
             SessionCommand::SetOptions(options) => *options = self.merged_options(options)?,
-            SessionCommand::Interrupt => {}
+            SessionCommand::Interrupt | SessionCommand::SendNow => {}
             SessionCommand::StopTask { task_id } => {
                 let listed = self
                     .state
