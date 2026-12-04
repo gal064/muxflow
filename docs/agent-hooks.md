@@ -170,6 +170,15 @@ count: OpenCode shares one tab list across every terminal on the server.
 | `session.execution.failed` | `StopFailure` | Idle |
 | `session.deleted` (a session this terminal reported) | `SessionEnd` | Idle |
 
+A finished background shell wakes OpenCode with a synthetic
+`<background-result>` prompt. The plugin adds `is_task_wakeup: true` to a
+`UserPromptSubmit` whose run that result started, and `has_background_work: true`
+to a `Stop` while a background shell of the session is still running, for the
+wakeup experiment described under the lifecycle rules below. A result, or a
+prompt the user types, delivered while a run is going joins that run and starts
+none, so the plugin leaves out `has_background_work` when the user typed into the
+run that ended.
+
 A subagent's run ending is not reported; its root ends with its own event. As
 with pi, an OpenCode started inside the pane stays silent: the first records its
 process ID in `MUXFLOW_OPENCODE_OWNER`. Resume uses `opencode --session <id>`.
@@ -315,11 +324,14 @@ The daemon retains the subagent boolean until the final `Stop`, including across
 restarts, so Claude's routine idle notification cannot misreport a long-running
 subagent as blocked.
 
-An experiment, being evaluated, holds notifications on Claude turns started by
-a background task: such a turn stays Working while a shell or monitor is still
-running, and the turn that ends with none left sends the completion. Turns the
-user started notify as usual. `UserPromptSubmit` retains only a boolean saying
-whether the prompt was Claude's background-task report, and never the prompt.
+An experiment, being evaluated, holds notifications on Claude Code and OpenCode
+turns started by a background task: such a turn goes Idle when it ends but sends no completion
+while a shell or monitor is still running, and the turn that ends with none left
+sends it. Turns the user started notify as usual. `UserPromptSubmit` retains
+only a boolean saying whether the prompt was Claude's background-task report,
+and never the prompt. Only the prompt that opens a turn decides who started it:
+Claude delivers a task's report into a turn that is still running as one more
+prompt, and that cannot turn the user's turn into a wakeup turn.
 Claude's routine idle notice does not read as blocked during such a turn.
 Each held turn is recorded in the diagnostics as `quiet_wakeup_held`. The
 reasoning, known costs and off switch are in

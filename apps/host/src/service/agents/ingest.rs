@@ -184,7 +184,7 @@ impl AgentRuntime {
         let payload: serde_json::Value = serde_json::from_slice(&event.payload_json)
             .context("parse hook JSON")
             .map_err(HookIngestFailure::Permanent)?;
-        let mut parsed = adapter
+        let parsed = adapter
             .parse_hook(&payload)
             .map_err(anyhow::Error::msg)
             .map_err(HookIngestFailure::Permanent)?;
@@ -1097,25 +1097,22 @@ impl AgentRuntime {
             && previous_lifecycle != v1::AgentLifecycleState::Blocked
             && codex_running_subagents.is_empty()
             && !codex_subagent_capacity_exceeded;
-        let previous_claude_wakeup_turn = previous
-            .as_ref()
-            .is_some_and(|record| record.claude_wakeup_turn);
-        let claude_quiet_wakeup_stop = adapter.id() == "claude-code"
+        let previous_wakeup_turn = previous.as_ref().is_some_and(|record| record.wakeup_turn);
+        let previous_turn_open = previous.as_ref().is_some_and(|record| record.turn_open);
+        // The turn still ends: the agent goes Idle. Only its "done" is held.
+        let quiet_wakeup_stop = super::quiet_wakeups::applies(adapter.id())
             && parsed.event_name == "Stop"
             && previous_lifecycle != v1::AgentLifecycleState::Blocked
-            && super::quiet_wakeups::stay_working(
-                previous_claude_wakeup_turn,
+            && super::quiet_wakeups::hold_completion(
+                previous_wakeup_turn,
                 payload
-                    .get(adapters::CLAUDE_HAS_BACKGROUND_WORK_FIELD)
+                    .get(adapters::BACKGROUND_WORK_FIELD)
                     .and_then(serde_json::Value::as_bool)
                     == Some(true),
             );
-        if claude_quiet_wakeup_stop {
-            parsed.lifecycle = v1::AgentLifecycleState::Working;
-        }
         let claude_idle_prompt_during_subagent = adapter.id() == "claude-code"
             && (previous_claude_has_running_subagent
-                || super::quiet_wakeups::ignore_idle_notice(previous_claude_wakeup_turn))
+                || super::quiet_wakeups::ignore_idle_notice(previous_wakeup_turn))
             && previous_lifecycle != v1::AgentLifecycleState::Blocked
             && parsed.event_name == "Notification"
             && payload
@@ -1242,6 +1239,7 @@ impl AgentRuntime {
             && previous_lifecycle != v1::AgentLifecycleState::Blocked
             || previous_lifecycle == v1::AgentLifecycleState::Working
                 && lifecycle == v1::AgentLifecycleState::Idle
+                && !quiet_wakeup_stop
             || codex_tool_free_continuation_completed;
         let attention_generation = if attention_transition {
             attention.saturating_add(1)
@@ -1326,27 +1324,39 @@ impl AgentRuntime {
             if terminal_late {
                 previous_claude_has_running_subagent
             } else {
-                claude_quiet_wakeup_stop
-                    || payload
-                        .get(adapters::CLAUDE_HAS_RUNNING_SUBAGENT_FIELD)
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
+                payload
+                    .get(adapters::CLAUDE_HAS_RUNNING_SUBAGENT_FIELD)
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
             }
         } else if matches!(parsed.event_name.as_str(), "SessionStart" | "StopFailure") {
             false
         } else {
             previous_claude_has_running_subagent
         };
-        let claude_wakeup_turn = adapter.id() == "claude-code"
+        // Claude delivers a background task's report into a turn that is
+        // still running as one more prompt. Only the prompt that opens a turn
+        // says who started it; a later one can hand the turn to the user but
+        // never to a background task.
+        let wakeup_turn = super::quiet_wakeups::applies(adapter.id())
             && match parsed.event_name.as_str() {
                 "UserPromptSubmit" => {
-                    payload
-                        .get(adapters::CLAUDE_IS_TASK_WAKEUP_FIELD)
+                    let task_report = payload
+                        .get(adapters::TASK_WAKEUP_FIELD)
                         .and_then(serde_json::Value::as_bool)
-                        == Some(true)
+                        == Some(true);
+                    task_report && (!previous_turn_open || previous_wakeup_turn)
                 }
                 "SessionStart" | "StopFailure" => false,
-                _ => previous_claude_wakeup_turn,
+                _ => previous_wakeup_turn,
+            };
+        let turn_open = super::quiet_wakeups::applies(adapter.id())
+            && match parsed.event_name.as_str() {
+                "UserPromptSubmit" => true,
+                // A background subagent extends the turn: its report joins it.
+                "Stop" => claude_has_running_subagent,
+                "StopFailure" | "Interrupt" | "SessionStart" | "SessionEnd" => false,
+                _ => previous_turn_open,
             };
         // Only a parent event that raises the block itself claims it. One that
         // merely keeps a block (a `Stop` with live subagents) or cannot be
@@ -1471,7 +1481,8 @@ impl AgentRuntime {
             codex_latest_subagent_turns,
             codex_terminal_subagent_turns,
             claude_has_running_subagent,
-            claude_wakeup_turn,
+            wakeup_turn,
+            turn_open,
             claude_parent_blocked,
             codex_running_subagents,
             codex_subagent_capacity_exceeded,
@@ -1621,8 +1632,7 @@ impl AgentRuntime {
                 lifecycle_after: lifecycle_enum_name(lifecycle),
                 reason: if codex_ignored_root_event {
                     "root_authority_ignored"
-                } else if claude_quiet_wakeup_stop && lifecycle == v1::AgentLifecycleState::Working
-                {
+                } else if quiet_wakeup_stop && lifecycle == v1::AgentLifecycleState::Idle {
                     "quiet_wakeup_held"
                 } else {
                     reason

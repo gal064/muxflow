@@ -3767,7 +3767,7 @@ fn a_new_session_start_is_never_held_by_an_open_prompt() {
     assert_eq!(fixture.lifecycle(), v1::AgentLifecycleState::Idle);
 }
 
-fn claude_wakeup_turn(
+fn wakeup_turn(
     runtime: &AgentRuntime,
     topology: &tmux_control::TmuxSnapshot,
     id: &str,
@@ -3778,7 +3778,7 @@ fn claude_wakeup_turn(
         id,
         serde_json::json!({
             "hook_event_name": "UserPromptSubmit",
-            adapters::CLAUDE_IS_TASK_WAKEUP_FIELD: true
+            adapters::TASK_WAKEUP_FIELD: true
         }),
     )
 }
@@ -3794,13 +3794,13 @@ fn claude_stop_with_work_left(
         id,
         serde_json::json!({
             "hook_event_name": "Stop",
-            adapters::CLAUDE_HAS_BACKGROUND_WORK_FIELD: true
+            adapters::BACKGROUND_WORK_FIELD: true
         }),
     )
 }
 
 #[test]
-fn only_wakeup_turns_stay_quiet_and_the_last_one_notifies_once() {
+fn only_wakeup_turns_hold_their_done_and_the_last_one_notifies_once() {
     let runtime = runtime("quiet-wakeups");
     let topology = topology("claude");
     claude_hook(
@@ -3816,15 +3816,15 @@ fn only_wakeup_turns_stay_quiet_and_the_last_one_notifies_once() {
         v1::AgentLifecycleState::Idle as i32
     );
 
-    claude_wakeup_turn(&runtime, &topology, "wake-1");
+    wakeup_turn(&runtime, &topology, "wake-1");
     let held = claude_stop_with_work_left(&runtime, &topology, "wake-1-stop");
     assert!(!held.notify);
     assert_eq!(
         held.agent.unwrap().lifecycle,
-        v1::AgentLifecycleState::Working as i32
+        v1::AgentLifecycleState::Idle as i32
     );
 
-    claude_wakeup_turn(&runtime, &topology, "wake-2");
+    wakeup_turn(&runtime, &topology, "wake-2");
     let last = claude_hook(
         &runtime,
         &topology,
@@ -3848,7 +3848,7 @@ fn an_idle_notice_during_an_open_wakeup_turn_is_not_a_block() {
         serde_json::json!({"hook_event_name": "UserPromptSubmit"}),
     );
     claude_stop_with_work_left(&runtime, &topology, "user-stop");
-    claude_wakeup_turn(&runtime, &topology, "wake");
+    wakeup_turn(&runtime, &topology, "wake");
 
     let idle = claude_hook(
         &runtime,
@@ -3867,7 +3867,7 @@ fn an_idle_notice_during_an_open_wakeup_turn_is_not_a_block() {
 fn an_idle_notice_after_a_finished_wakeup_turn_stays_idle() {
     let runtime = runtime("quiet-wakeup-finished-idle");
     let topology = topology("claude");
-    claude_wakeup_turn(&runtime, &topology, "wake");
+    wakeup_turn(&runtime, &topology, "wake");
     let stop = claude_hook(
         &runtime,
         &topology,
@@ -3899,7 +3899,7 @@ fn a_wakeup_turn_stays_quiet_across_a_daemon_restart() {
     let topology = topology("claude");
     {
         let runtime = AgentRuntime::isolated(path.clone());
-        claude_wakeup_turn(&runtime, &topology, "wake");
+        wakeup_turn(&runtime, &topology, "wake");
     }
 
     let restarted = AgentRuntime::isolated(path);
@@ -3907,7 +3907,7 @@ fn a_wakeup_turn_stays_quiet_across_a_daemon_restart() {
     assert!(!held.notify);
     assert_eq!(
         held.agent.unwrap().lifecycle,
-        v1::AgentLifecycleState::Working as i32
+        v1::AgentLifecycleState::Idle as i32
     );
 }
 
@@ -3915,7 +3915,7 @@ fn a_wakeup_turn_stays_quiet_across_a_daemon_restart() {
 fn a_stop_after_a_block_on_a_wakeup_turn_is_not_held() {
     let runtime = runtime("quiet-wakeup-after-block");
     let topology = topology("claude");
-    claude_wakeup_turn(&runtime, &topology, "wake");
+    wakeup_turn(&runtime, &topology, "wake");
     claude_hook(
         &runtime,
         &topology,
@@ -3929,11 +3929,13 @@ fn a_stop_after_a_block_on_a_wakeup_turn_is_not_held() {
     );
 }
 
+/// A held wakeup turn has ended: Claude's routine idle notice a minute later
+/// neither blocks it nor revives it.
 #[test]
-fn a_held_wakeup_turn_is_not_blocked_by_idle_but_is_by_a_permission() {
+fn a_held_wakeup_turn_stays_idle_through_the_idle_notice() {
     let runtime = runtime("quiet-wakeup-attention");
     let topology = topology("claude");
-    claude_wakeup_turn(&runtime, &topology, "wake");
+    wakeup_turn(&runtime, &topology, "wake");
     claude_stop_with_work_left(&runtime, &topology, "wake-stop");
 
     let idle = claude_hook(
@@ -3945,20 +3947,168 @@ fn a_held_wakeup_turn_is_not_blocked_by_idle_but_is_by_a_permission() {
     assert!(!idle.notify);
     assert_eq!(
         idle.agent.unwrap().lifecycle,
+        v1::AgentLifecycleState::Idle as i32
+    );
+}
+
+/// Claude delivers a background task's report into a turn that is still
+/// running as one more prompt. That does not make the user's turn a wakeup
+/// turn, so its end still notifies even with a server left running.
+#[test]
+fn a_task_report_inside_the_users_turn_does_not_hold_its_done() {
+    let runtime = runtime("quiet-wakeup-report-in-user-turn");
+    let topology = topology("claude");
+    claude_hook(
+        &runtime,
+        &topology,
+        "user-prompt",
+        serde_json::json!({"hook_event_name": "UserPromptSubmit"}),
+    );
+    wakeup_turn(&runtime, &topology, "report-1");
+    wakeup_turn(&runtime, &topology, "report-2");
+
+    let end = claude_stop_with_work_left(&runtime, &topology, "user-stop");
+    assert!(end.notify);
+    let agent = end.agent.unwrap();
+    assert_eq!(agent.lifecycle, v1::AgentLifecycleState::Idle as i32);
+    assert_eq!(agent.attention_kind, "completed");
+}
+
+/// A message the user sends into a wakeup turn makes it the user's turn.
+#[test]
+fn a_user_prompt_inside_a_wakeup_turn_makes_it_the_users() {
+    let runtime = runtime("quiet-wakeup-user-joins");
+    let topology = topology("claude");
+    wakeup_turn(&runtime, &topology, "wake");
+    claude_hook(
+        &runtime,
+        &topology,
+        "user-prompt",
+        serde_json::json!({"hook_event_name": "UserPromptSubmit"}),
+    );
+
+    let end = claude_stop_with_work_left(&runtime, &topology, "stop");
+    assert!(end.notify);
+    assert_eq!(
+        end.agent.unwrap().lifecycle,
+        v1::AgentLifecycleState::Idle as i32
+    );
+}
+
+/// A background subagent extends the user's turn: the parent's `Stop` stays
+/// Working, and the subagent's report joins that turn, so its end notifies even
+/// with a shell still running.
+#[test]
+fn a_subagents_report_joins_the_users_turn_and_notifies() {
+    let runtime = runtime("quiet-wakeup-subagent-report");
+    let topology = topology("claude");
+    claude_hook(
+        &runtime,
+        &topology,
+        "user-prompt",
+        serde_json::json!({"hook_event_name": "UserPromptSubmit"}),
+    );
+    let waiting = claude_hook(
+        &runtime,
+        &topology,
+        "parent-stop",
+        serde_json::json!({
+            "hook_event_name": "Stop",
+            adapters::CLAUDE_HAS_RUNNING_SUBAGENT_FIELD: true,
+            adapters::BACKGROUND_WORK_FIELD: true
+        }),
+    );
+    assert!(!waiting.notify);
+    assert_eq!(
+        waiting.agent.unwrap().lifecycle,
         v1::AgentLifecycleState::Working as i32
     );
 
-    let permission = claude_hook(
+    wakeup_turn(&runtime, &topology, "subagent-report");
+    let end = claude_stop_with_work_left(&runtime, &topology, "final-stop");
+    assert!(end.notify);
+    assert_eq!(
+        end.agent.unwrap().lifecycle,
+        v1::AgentLifecycleState::Idle as i32
+    );
+}
+
+/// A wakeup turn that ended clears the way for the next one: its report opens
+/// a new wakeup turn instead of joining the closed one.
+#[test]
+fn a_report_after_a_held_turn_opens_a_new_wakeup_turn() {
+    let runtime = runtime("quiet-wakeup-next-report");
+    let topology = topology("claude");
+    claude_hook(
         &runtime,
         &topology,
-        "permission",
-        serde_json::json!({"hook_event_name": "PermissionRequest"}),
+        "user-prompt",
+        serde_json::json!({"hook_event_name": "UserPromptSubmit"}),
     );
-    assert!(permission.notify);
+    claude_stop_with_work_left(&runtime, &topology, "user-stop");
+    wakeup_turn(&runtime, &topology, "wake-1");
+    claude_stop_with_work_left(&runtime, &topology, "wake-1-stop");
+
+    wakeup_turn(&runtime, &topology, "wake-2");
+    let held = claude_stop_with_work_left(&runtime, &topology, "wake-2-stop");
+    assert!(!held.notify);
     assert_eq!(
-        permission.agent.unwrap().lifecycle,
-        v1::AgentLifecycleState::Blocked as i32
+        held.agent.unwrap().lifecycle,
+        v1::AgentLifecycleState::Idle as i32
     );
+}
+
+fn opencode_hook(
+    runtime: &AgentRuntime,
+    topology: &tmux_control::TmuxSnapshot,
+    id: &str,
+    payload: serde_json::Value,
+) -> v1::AgentEvent {
+    let mut value = event(id, 0, "");
+    value.adapter = v1::AgentAdapterKind::Opencode.into();
+    value.adapter_id = "opencode".into();
+    value.payload_json = serde_json::to_vec(&payload).unwrap();
+    runtime
+        .ingest_hook_with_context(&value, "server-a", Some(topology))
+        .unwrap()
+}
+
+/// OpenCode wakes on a finished background shell the way Claude does, and its
+/// plugin reports the same two facts, so the same rule holds its "done".
+#[test]
+fn opencode_wakeup_turns_follow_the_same_rule() {
+    let runtime = runtime("quiet-wakeup-opencode");
+    let topology = topology("opencode");
+    let prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit"});
+    let wakeup = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit",
+        adapters::TASK_WAKEUP_FIELD: true
+    });
+    let stop_with_work = serde_json::json!({
+        "hook_event_name": "Stop",
+        adapters::BACKGROUND_WORK_FIELD: true
+    });
+
+    opencode_hook(&runtime, &topology, "prompt", prompt);
+    let user_end = opencode_hook(&runtime, &topology, "user-stop", stop_with_work.clone());
+    assert!(user_end.notify);
+
+    opencode_hook(&runtime, &topology, "wake-1", wakeup.clone());
+    let held = opencode_hook(&runtime, &topology, "wake-1-stop", stop_with_work);
+    assert!(!held.notify);
+    assert_eq!(
+        held.agent.unwrap().lifecycle,
+        v1::AgentLifecycleState::Idle as i32
+    );
+
+    opencode_hook(&runtime, &topology, "wake-2", wakeup);
+    let last = opencode_hook(
+        &runtime,
+        &topology,
+        "wake-2-stop",
+        serde_json::json!({"hook_event_name": "Stop"}),
+    );
+    assert!(last.notify);
 }
 
 /// Every agent snapshot says whether agents on this host start as chats, and
