@@ -1230,14 +1230,26 @@ impl Codex {
         while !self.starting
             && let Some(held) = self.held.pop_front()
         {
-            // A built-in cannot join a turn: it waits for the turn's end, and
-            // what was sent after it waits behind it.
-            if self.turn.is_some() && (self.command_turn || builtin(&held.text).is_some()) {
+            // A built-in or a skill cannot join a turn: it waits for the
+            // turn's end, and what was sent after it waits behind it.
+            if self.turn.is_some() && (self.command_turn || self.opens_its_turn(&held.text)) {
                 self.held.push_front(held);
                 break;
             }
             self.send(held, out);
         }
+    }
+
+    /// A built-in, or a message that names a skill: it cannot join a turn
+    /// that runs. Codex steers a skill into one as an empty message, and
+    /// the model never reads the skill (0.173.0).
+    fn opens_its_turn(&self, text: &str) -> bool {
+        let skill = |input: &Value| input["type"] == "skill";
+        builtin(text).is_some()
+            || self
+                .input(text)
+                .as_array()
+                .is_some_and(|input| input.iter().any(skill))
     }
 
     /// The message as the server takes it: a skill named at its start with
@@ -1258,20 +1270,9 @@ impl Codex {
         if !text.trim().is_empty() {
             input.push(json!({"type": "text", "text": text}));
         }
-        for (at, _) in text.match_indices('$') {
-            let inside = text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|before| before.is_alphanumeric() || before == '$');
-            let rest = &text[at + 1..];
-            let end = rest
-                .find(|c: char| !(c.is_alphanumeric() || "-_:.".contains(c)))
-                .unwrap_or(rest.len());
-            // A name does not end in the sentence's own punctuation.
-            let name = rest[..end].trim_end_matches(['.', ':']);
+        for name in super::dollar_names(text) {
             let skill = self.skills.iter().find(|(skill, _, _)| skill == name);
             if let Some((name, _, path)) = skill
-                && !inside
                 && !named.contains(&name.as_str())
             {
                 named.push(name);
@@ -2394,16 +2395,15 @@ impl Dialect for Codex {
                 item_id,
                 attachments,
             } => {
-                let command = builtin(&text).map(|(builtin, _)| builtin);
                 // A turn that was asked for and has no id yet cannot be
-                // joined, a built-in joins none, and nothing goes ahead of
-                // what already waits.
+                // joined, a built-in or a skill joins none, and nothing goes
+                // ahead of what already waits.
                 let waits = !self.ready
                     || self.rewind.is_some()
                     || self.starting
                     || self.command_turn
                     || !self.held.is_empty()
-                    || (command.is_some() && self.turn.is_some());
+                    || (self.turn.is_some() && self.opens_its_turn(&text));
                 if waits && self.held.len() >= MAX_HELD {
                     return Err(not_ready());
                 }

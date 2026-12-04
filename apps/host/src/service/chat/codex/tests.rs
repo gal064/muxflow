@@ -1456,6 +1456,59 @@ async fn a_command_typed_during_a_turn_waits_for_it_to_end() {
     );
 }
 
+/// Codex steers a skill into a running turn as an empty message: the model
+/// never reads it. One named with `/` or `$` waits for the turn's end.
+#[tokio::test]
+async fn a_skill_sent_during_a_turn_waits_for_it_to_end() {
+    for typed in ["/release-notes", "Write them up with $release-notes"] {
+        let (mut replay, _lines) = opened(Launch::default());
+        replay.send("m1", "go");
+        replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+        replay.send("s1", typed);
+        replay.send("m2", "then this");
+        let steered = replay
+            .written
+            .iter()
+            .filter(|written| written["method"] == "turn/steer")
+            .count();
+        assert_eq!(steered, 0, "{typed}: nothing joins the turn");
+        assert!(replay.client.item("s1").unwrap().queued, "{typed}");
+        let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+            "turn": {"id": "t1", "status": "completed"}}});
+        replay.agent(&completed.to_string());
+        let start = replay.last_asked("turn/start")["params"].clone();
+        assert_eq!(start["clientUserMessageId"], "s1", "{typed}");
+        let skill = |input: &Value| input["type"] == "skill";
+        assert!(
+            start["input"].as_array().unwrap().iter().any(skill),
+            "{typed}"
+        );
+        // What was sent behind it waits behind it, for the skill's turn.
+        replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t2"}}}).to_string());
+        let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+            "turn": {"id": "t2", "status": "completed"}}});
+        replay.agent(&completed.to_string());
+        assert_eq!(
+            replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+            "m2",
+            "{typed}"
+        );
+    }
+}
+
+/// A message that names no skill still joins the turn that runs.
+#[tokio::test]
+async fn a_message_naming_no_skill_joins_the_turn() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.send("m2", "costs $5, not /release");
+    assert_eq!(
+        replay.last_asked("turn/steer")["params"]["clientUserMessageId"],
+        "m2"
+    );
+}
+
 #[tokio::test]
 async fn init_is_shown_as_typed_after_the_server_echoes_its_prompt() {
     let (mut replay, _lines) = opened(Launch::default());

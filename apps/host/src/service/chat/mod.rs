@@ -1268,6 +1268,23 @@ fn unavailable() -> ChatError {
     ChatError::new("chat_unavailable", "This pane is not running a chat.")
 }
 
+/// The names `text` gives with a `$`, in order: not one inside a word, as
+/// `a$name` or `$$name`, and not the sentence's own punctuation after one.
+/// Which of them are skills only the agent knows.
+fn dollar_names(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices('$').filter_map(move |(at, _)| {
+        let inside = text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_alphanumeric() || before == '$');
+        let rest = &text[at + 1..];
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || "-_:.".contains(c)))
+            .unwrap_or(rest.len());
+        (!inside).then(|| rest[..end].trim_end_matches(['.', ':']))
+    })
+}
+
 /// The first line of `text` that says anything, as a title: without control
 /// characters, and cut to `max_chars`.
 fn title_line(text: &str, max_chars: usize) -> Option<String> {
