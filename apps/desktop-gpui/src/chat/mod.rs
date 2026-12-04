@@ -135,7 +135,7 @@ pub struct DetailsContext {
 
 /// The least chat width, in CSS pixels, at which the column and the details
 /// card fit side by side.
-pub const DETAILS_ROOM: f32 = 940.;
+pub const DETAILS_ROOM: f32 = 1036.;
 
 /// Draws the details card, or nothing while it is hidden.
 pub type DetailsCard = Rc<dyn Fn(&DetailsContext, &mut Window, &mut App) -> Option<AnyElement>>;

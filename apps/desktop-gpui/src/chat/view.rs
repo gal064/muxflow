@@ -44,8 +44,8 @@ use super::{
     timeline::{self, Entry as Laid},
 };
 
-/// `.tl { width: min(640px, 100%) }`.
-const COLUMN: f32 = 640.;
+/// `.tl { width: min(736px, 100%) }`: 46rem, as T3 Code's chat.
+const COLUMN: f32 = 736.;
 /// The least space between the column and the pane's edge.
 const GUTTER: f32 = 16.;
 /// `.chat.wide`: what the details card takes on the right, and the least
@@ -67,7 +67,7 @@ const COMPACTED: &str = "Context compacted";
 
 /// The space left and right of the column in a pane `width` wide, in pixels
 /// at `rem`. With the details card on show and room for both, the column
-/// moves left: `max(24px, (100% - 252px - 640px) / 2)`.
+/// moves left: `max(24px, (100% - 252px - 736px) / 2)`.
 pub(super) fn column(width: Pixels, card: bool, rem: Pixels) -> (Pixels, Pixels) {
     let scaled = |css: f32| ui(css).to_pixels(rem);
     if card && width >= scaled(DETAILS_ROOM) {
@@ -536,7 +536,7 @@ impl ChatPane {
         let group = SharedString::from(format!("chat-reply-{id}"));
         let buttons = reply_end.then(|| {
             let mut buttons = vec![self.copy_button(index, false, &group, palette, cx)];
-            if self.capabilities().fork {
+            if self.capabilities().fork && timeline::ends_turn(&self.chat.items, index) {
                 let id = id.clone();
                 // On its way: stays on, in the accent colour, and still, until
                 // the host answers.
@@ -1469,24 +1469,24 @@ mod tests {
     #[test]
     fn the_column_is_centred_and_keeps_a_gutter() {
         let rem = px(16.);
-        assert_eq!(column(px(1000.), false, rem), (px(180.), px(180.)));
-        assert_eq!(column(px(640.), false, rem), (px(16.), px(16.)));
+        assert_eq!(column(px(1000.), false, rem), (px(132.), px(132.)));
+        assert_eq!(column(px(736.), false, rem), (px(16.), px(16.)));
         assert_eq!(column(px(300.), false, rem), (px(16.), px(16.)));
     }
 
     #[test]
     fn the_column_moves_left_of_the_details_card_when_both_fit() {
         let rem = px(16.);
-        // `max(24px, (100% - 252px - 640px) / 2)`.
-        assert_eq!(column(px(1200.), true, rem), (px(154.), px(406.)));
-        assert_eq!(column(px(940.), true, rem), (px(24.), px(276.)));
+        // `max(24px, (100% - 252px - 736px) / 2)`.
+        assert_eq!(column(px(1200.), true, rem), (px(106.), px(358.)));
+        assert_eq!(column(px(1036.), true, rem), (px(24.), px(276.)));
         // Too narrow for both: the column stays centred under the card.
-        assert_eq!(column(px(900.), true, rem), (px(130.), px(130.)));
+        assert_eq!(column(px(900.), true, rem), (px(82.), px(82.)));
     }
 
     #[test]
     fn the_column_follows_the_ui_scale() {
-        assert_eq!(column(px(1200.), false, px(20.)), (px(200.), px(200.)));
+        assert_eq!(column(px(1200.), false, px(20.)), (px(140.), px(140.)));
     }
 
     /// One of the chat's small texts: the ink it is drawn in, on the surface

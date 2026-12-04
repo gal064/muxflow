@@ -141,8 +141,9 @@ pub(super) fn layout(items: &[ChatItem], turn: ChatTurnState) -> Vec<Entry> {
             steps = 0;
         }
         match kind(item) {
-            // A message of the user's starts the next reply.
-            ChatItemKind::User => end_reply(&mut entries, text.take()),
+            // A message of the user's starts the next reply, and so does a
+            // notice: of a subagent's report that woke the agent, mostly.
+            ChatItemKind::User | ChatItemKind::Notice => end_reply(&mut entries, text.take()),
             ChatItemKind::Assistant => text = Some(entries.len()),
             _ => {}
         }
@@ -191,6 +192,17 @@ fn end_reply(entries: &mut [Entry], text: Option<usize>) {
     if let Some(Entry::Item { reply_end, .. }) = text.and_then(|at| entries.get_mut(at)) {
         *reply_end = true;
     }
+}
+
+/// Whether the reply that ends at item `index` is the last before the
+/// user's next message. A fork is cut at that message, so it takes every
+/// reply the agent gave on its own before it: only the last can offer one.
+pub(super) fn ends_turn(items: &[ChatItem], index: usize) -> bool {
+    items[index + 1..]
+        .iter()
+        .map(kind)
+        .take_while(|kind| *kind != ChatItemKind::User)
+        .all(|kind| kind != ChatItemKind::Assistant)
 }
 
 /// The index of the entry that holds item `index`, if any does: entries
@@ -477,13 +489,13 @@ pub(super) fn background_label(count: usize, commands: bool) -> String {
     }
 }
 
-/// "+2 agents": the subagents running in the background after the first,
-/// whose pill names it.
-pub(super) fn more_agents_label(count: usize) -> String {
+/// "2 agents": the pill of the subagents running in the background, when
+/// there is more than one to name.
+pub(super) fn agents_label(count: usize) -> String {
     if count == 1 {
-        "+1 agent".to_owned()
+        "1 agent".to_owned()
     } else {
-        format!("+{count} agents")
+        format!("{count} agents")
     }
 }
 
@@ -740,6 +752,37 @@ mod tests {
         let mut working = entries;
         working[6] = plain(6);
         assert_eq!(layout(&items, WORKING), working);
+    }
+
+    #[test]
+    fn each_reply_to_a_report_that_woke_the_agent_carries_its_buttons() {
+        let items = [
+            user("u"),
+            says("a1"),
+            item("w1", ChatItemKind::Notice, "Audit the docs reported back"),
+            says("a2"),
+            item("w2", ChatItemKind::Notice, "Audit the tests reported back"),
+            read("r"),
+            says("a3"),
+        ];
+        let entries = [
+            plain(0),
+            end(1),
+            plain(2),
+            end(3),
+            plain(4),
+            plain(5),
+            end(6),
+        ];
+        assert_eq!(layout(&items, IDLE), entries);
+        // A fork is cut at the user's next message, so only the last reply
+        // before it offers one.
+        let more = [items.as_slice(), &[user("u2"), says("a4")]].concat();
+        let forkable: Vec<usize> = [1, 3, 6, 8]
+            .into_iter()
+            .filter(|index| ends_turn(&more, *index))
+            .collect();
+        assert_eq!(forkable, [6, 8]);
     }
 
     #[test]
@@ -1046,8 +1089,8 @@ mod tests {
         assert_eq!(background_label(2, true), "2 commands");
         assert_eq!(background_label(1, false), "1 background task");
         assert_eq!(background_label(2, false), "2 background tasks");
-        assert_eq!(more_agents_label(1), "+1 agent");
-        assert_eq!(more_agents_label(2), "+2 agents");
+        assert_eq!(agents_label(1), "1 agent");
+        assert_eq!(agents_label(2), "2 agents");
     }
 
     #[test]

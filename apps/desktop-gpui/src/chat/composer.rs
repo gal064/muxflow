@@ -34,7 +34,6 @@ use crate::{
     context_menu::{Entry, Item, fill},
     fonts,
     theme::{Palette, metrics::ui},
-    ui::motion::WorkingIcon,
 };
 
 use super::{
@@ -779,10 +778,10 @@ impl ChatPane {
 
     /// `.edge` on the composer's top edge while anything runs outside the
     /// turn, working or idle (D15): it is all that tells an idle chat with a
-    /// command still running from a finished one. A subagent there has a
-    /// pill of its own, in accent, with the working mark, its description
-    /// and how long it has run; the ones after it are a count. Commands and
-    /// the rest share one chip. Each opens the list of what runs, as the
+    /// command still running from a finished one. The subagents there share
+    /// one pill, in accent, with the agent mark and how long the first of
+    /// them has run: one is named by its description, more are a count.
+    /// Commands and the rest share one chip. Each opens the list of what runs, as the
     /// model pill opens its own, with a stop button on a row the agent can
     /// stop (D18).
     fn background_chip(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -792,7 +791,7 @@ impl ChatPane {
         }
         let open = self.tasks_open;
         let is_agent = |kind: i32| kind == i32::from(ChatTaskKind::Subagent);
-        let mut agents = tasks.iter().filter(|task| is_agent(task.kind));
+        let agents: Vec<_> = tasks.iter().filter(|task| is_agent(task.kind)).collect();
         let others: Vec<i32> = tasks
             .iter()
             .map(|task| task.kind)
@@ -824,35 +823,28 @@ impl ChatPane {
         };
         let mut said = Vec::new();
         let mut pills = Vec::new();
-        if let Some(first) = agents.next() {
+        if let Some(first) = agents
+            .iter()
+            .filter(|task| task.started_at_unix_millis > 0)
+            .min_by_key(|task| task.started_at_unix_millis)
+            .or(agents.first())
+        {
             let time = Self::since_unix_millis(first.started_at_unix_millis)
                 .map(|ran| SharedString::from(timeline::elapsed(ran)));
-            said.push(first.description.clone());
+            let label = match agents.as_slice() {
+                [only] => only.description.clone(),
+                _ => timeline::agents_label(agents.len()),
+            };
+            said.push(label.clone());
             pills.push(
                 pill("chat-tasks-agent", true)
                     .flex_shrink(1.)
                     .max_w(ui(280.))
-                    .child(WorkingIcon::new(8., p.state_working))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(first.description.clone())),
-                    )
+                    .child(icon(IconName::Bot, 12., p.accent))
+                    .child(div().min_w_0().truncate().child(SharedString::from(label)))
                     .children(
                         time.map(|time| div().flex_none().text_color(p.chrome_faint).child(time)),
                     )
-                    .into_any_element(),
-            );
-        }
-        let more = agents.count();
-        if more > 0 {
-            let label = timeline::more_agents_label(more);
-            said.push(label.clone());
-            pills.push(
-                pill("chat-tasks-agents", true)
-                    .child(icon(IconName::Bot, 12., p.accent))
-                    .child(label)
                     .into_any_element(),
             );
         }

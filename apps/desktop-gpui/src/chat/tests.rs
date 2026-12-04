@@ -3424,6 +3424,32 @@ fn copy_takes_the_message_or_its_whole_reply_and_shows_a_check_for_a_second(
     assert_eq!(shell.label("chat-copy-a2"), "Copied");
 }
 
+/// A subagent's report wakes the agent, and the notice of it starts a reply
+/// of its own: Copy takes that reply alone, and only the last reply before
+/// the user's next message offers a fork, which is cut at that message.
+#[gpui_kit::test]
+fn a_reply_to_a_report_is_copied_alone_and_only_the_last_forks(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    shell.chat(snapshot(
+        10,
+        vec![
+            item("u0", ChatItemKind::User, "Audit the docs."),
+            item("a0", ChatItemKind::Assistant, "The agent is running."),
+            item("w0", ChatItemKind::Notice, "Audit the docs reported back"),
+            item("a1", ChatItemKind::Assistant, "The docs agent is back."),
+        ],
+        "",
+    ));
+    assert!(shell.shows("chat-copy-a0") && !shell.shows("chat-fork-a0"));
+    assert!(shell.shows("chat-copy-a1") && shell.shows("chat-fork-a1"));
+    shell.hover("chat-item-a1");
+    shell.click("chat-copy-a1");
+    assert_eq!(
+        clipboard(&mut shell).as_deref(),
+        Some("The docs agent is back.")
+    );
+}
+
 /// The agents' runtime, which shows a pane the host opened once the
 /// topology has it, as the app runs it.
 fn follow_panes(shell: &mut Shell) {
@@ -3626,7 +3652,7 @@ fn the_chip_comes_and_goes_with_the_list_and_stays_while_the_chat_is_idle(cx: &m
     ));
     assert_eq!(shell.label("chat-tasks"), "1 command");
     assert!(!shell.shows("chat-working"));
-    // A subagent has a pill of its own, named; the ones after it are a count.
+    // The subagents share one pill: one is named, more are a count.
     let audit = task(
         "b2",
         ChatTaskKind::Subagent,
@@ -3651,10 +3677,7 @@ fn the_chip_comes_and_goes_with_the_list_and_stays_while_the_chat_is_idle(cx: &m
         14,
         ChatChange::State(with_tasks(ChatTurnState::Idle, vec![audit, docs])),
     ));
-    assert_eq!(
-        shell.label("chat-tasks"),
-        "Explore: audit the tests, +1 agent"
-    );
+    assert_eq!(shell.label("chat-tasks"), "2 agents");
     assert!(!shell.shows("chat-tasks-others"));
     // The agent's pill says how long it has run, so it ticks though no turn
     // works and the list is closed.
