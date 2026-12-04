@@ -362,7 +362,8 @@ pub struct ChatPane {
     /// Background tasks Stop was pressed for, until they leave the list or
     /// the wait for that runs out.
     pub(super) stopping_tasks: HashMap<String, Task<()>>,
-    /// The message whose Copy shows its check, until the check goes.
+    /// The Copy that shows its check, a message's or a code block's, until
+    /// the check goes.
     copied: Option<(String, Task<()>)>,
     /// The reply whose Fork the host has not answered yet, until it does or
     /// the wait for that runs out.
@@ -1961,8 +1962,19 @@ impl ChatPane {
         } else {
             item.text.clone()
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let id = item.id.clone();
+        self.copy(id, text, cx);
+    }
+
+    /// Copies a code block's code, without its fences. The block's Copy,
+    /// `key`, shows a check for a second.
+    pub(super) fn copy_code(&mut self, key: String, code: &str, cx: &mut Context<Self>) {
+        self.copy(key, code.to_owned(), cx);
+    }
+
+    /// Puts `text` on the clipboard and shows the check of the Copy `key`.
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let wait = cx.background_executor().timer(COPIED_FOR);
         let done = cx.spawn(async move |this, cx| {
             wait.await;
@@ -1972,13 +1984,14 @@ impl ChatPane {
             })
             .ok();
         });
-        self.copied = Some((id, done));
+        self.copied = Some((key, done));
         cx.notify();
     }
 
-    /// Whether the message `id`'s Copy shows its check.
-    pub(super) fn just_copied(&self, id: &str) -> bool {
-        self.copied.as_ref().is_some_and(|(copied, _)| copied == id)
+    /// The Copy that shows its check, if any: a message's id, or a code
+    /// block's key.
+    pub(super) fn copied_key(&self) -> Option<&str> {
+        self.copied.as_ref().map(|(key, _)| key.as_str())
     }
 
     /// Forks the conversation through the end of the reply whose last text

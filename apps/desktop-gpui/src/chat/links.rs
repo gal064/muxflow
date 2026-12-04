@@ -1,6 +1,7 @@
-//! File links in an agent's Markdown: a Markdown link to a path, and inline
-//! code that is a path existing on the host. Both show the file's name and
-//! open the full path. Fenced code is left as written.
+//! File links in an agent's Markdown: a Markdown link to a path or to a
+//! local `file:` URL, and inline code that is a path existing on the host.
+//! All show the file's name and open the full path. Fenced code is left as
+//! written.
 //!
 //! The text is rewritten before Kit's text view parses it: a file link's
 //! target gets [`FILE_SCHEME`], which the view's link handler takes back off.
@@ -21,7 +22,11 @@ pub enum Probe {
 
 /// The path a rewritten link opens, or `None` for any other link.
 pub fn file_target(href: &str) -> Option<String> {
-    let encoded = href.strip_prefix(FILE_SCHEME)?;
+    decode(href.strip_prefix(FILE_SCHEME)?)
+}
+
+/// `encoded` with its `%XX` escapes undone.
+fn decode(encoded: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(encoded.len());
     let mut rest = encoded.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
@@ -119,6 +124,21 @@ fn path_target(target: &str) -> Option<&str> {
     .then_some(path)
 }
 
+/// The local path of a `file:` URL, `file:///abs/path` or
+/// `file://localhost/abs/path`, without its `#` or `?`. A file on another
+/// machine is no path here.
+fn file_url(target: &str) -> Option<String> {
+    let scheme = target.get(..7)?;
+    if !scheme.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = &target[7..];
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let path = &rest[..rest.find(['#', '?']).unwrap_or(rest.len())];
+    let path = decode(path)?;
+    (path.starts_with('/') && path.len() > 1).then_some(path)
+}
+
 /// A link starting at `text`'s `[`: its label, its target and its length.
 fn parse_link(text: &str) -> Option<(&str, &str, usize)> {
     let mut depth = 0usize;
@@ -195,12 +215,15 @@ fn rewrite_line(line: &str, probe: &mut dyn FnMut(&str) -> Probe, out: &mut Stri
                 if !label.trim().is_empty() {
                     let _ = write!(out, "`{}`", label.trim());
                 }
-            } else if let Some(target) = path_target(target) {
-                let (path, position) = split_position(target);
+            } else if let Some(local) = path_target(target)
+                .map(str::to_owned)
+                .or_else(|| file_url(target))
+            {
+                let (path, position) = split_position(&local);
                 // A label that is the path itself is shown as the file's name.
                 let label = label.trim();
-                let shown = if label.is_empty() || label == target || label == path {
-                    format!("{}{position}", file_name(target))
+                let shown = if label.is_empty() || [target, &local, path].contains(&label) {
+                    format!("{}{position}", file_name(&local))
                 } else {
                     label.to_owned()
                 };
@@ -295,6 +318,38 @@ mod tests {
             shown("[Cargo.toml:3](Cargo.toml:3)", &[]),
             "[Cargo.toml:3](muxflow-file:Cargo.toml)"
         );
+    }
+
+    #[test]
+    fn a_local_file_url_opens_its_path() {
+        assert_eq!(
+            shown("[shot.png](file:///home/me/my%20shots/shot.png)", &[]),
+            "[shot.png](muxflow-file:/home/me/my%20shots/shot.png)"
+        );
+        assert_eq!(
+            shown("[file:///srv/a.md#L3](file:///srv/a.md#L3)", &[]),
+            "[a.md](muxflow-file:/srv/a.md)"
+        );
+        assert_eq!(
+            shown("[notes](FILE://localhost/srv/notes.md)", &[]),
+            "[notes](muxflow-file:/srv/notes.md)"
+        );
+        let out = shown("[x](file:///home/me/my%20shots/shot.png)", &[]);
+        let href = out
+            .strip_prefix("[x](")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap();
+        assert_eq!(
+            file_target(href).as_deref(),
+            Some("/home/me/my shots/shot.png")
+        );
+    }
+
+    #[test]
+    fn a_file_url_on_another_machine_is_left_alone() {
+        for link in ["[share](file://server/share/a.md)", "[root](file:///)"] {
+            assert_eq!(shown(link, &[]), link);
+        }
     }
 
     #[test]

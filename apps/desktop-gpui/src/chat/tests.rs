@@ -3424,6 +3424,40 @@ fn copy_takes_the_message_or_its_whole_reply_and_shows_a_check_for_a_second(
     assert_eq!(shell.label("chat-copy-a2"), "Copied");
 }
 
+/// A code block's Copy, there while the pointer is on its reply, takes the
+/// block's code alone, without its fences, and shows a check for a second.
+#[gpui_kit::test]
+fn a_code_blocks_copy_takes_its_code_alone_and_shows_a_check_for_a_second(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    shell.chat(snapshot(
+        10,
+        vec![
+            item("u0", ChatItemKind::User, "Show me."),
+            item(
+                "a0",
+                ChatItemKind::Assistant,
+                "Run this:\n\n```bash\necho hi\necho there\n```\n\nThen:\n\n    x = 1\n",
+            ),
+        ],
+        "",
+    ));
+    let fenced = super::view::code_copy_id("a0", "echo hi\necho there");
+    let indented = super::view::code_copy_id("a0", "x = 1");
+    assert!(shell.shows(&fenced) && shell.shows(&indented));
+    shell.hover("chat-item-a0");
+    shell.click(&fenced);
+    assert_eq!(
+        clipboard(&mut shell).as_deref(),
+        Some("echo hi\necho there")
+    );
+    assert_eq!(shell.label(&fenced), "Copied");
+    assert_eq!(shell.label(&indented), "Copy code");
+    shell.wait(std::time::Duration::from_secs(1));
+    assert_eq!(shell.label(&fenced), "Copy code");
+    shell.click(&indented);
+    assert_eq!(clipboard(&mut shell).as_deref(), Some("x = 1"));
+}
+
 /// A subagent's report wakes the agent, and the notice of it starts a reply
 /// of its own: Copy takes that reply alone, and only the last reply before
 /// the user's next message offers a fork, which is cut at that message.
