@@ -2,7 +2,11 @@
 //! The measures are the design's (`docs/design/chat-mock.html`), in CSS
 //! pixels at 100% UI scale.
 
-use std::{rc::Rc, sync::Arc};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+};
 
 use desktop_core::connection::chat::{
     ChatConnection, ChatItem, ChatItemKind, ChatTool, ChatToolKind, ChatToolStatus, ChatTurnState,
@@ -12,8 +16,8 @@ use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ExternalPaths, FontWeight,
     HighlightStyle, Hsla, ImageCacheError, ImageSource, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window,
-    base::{TextView, TextViewStyle},
+    StyleRefinement, Styled, WeakEntity, Window,
+    base::{TextView, TextViewStyle, text::CodeBlock},
     canvas,
     component::{
         Icon, h_flex, menu::ContextMenuExt, message_scroller::MessageScroller,
@@ -78,6 +82,61 @@ pub(super) fn column(width: Pixels, card: bool, rem: Pixels) -> (Pixels, Pixels)
     (side, side)
 }
 
+/// A code block's top padding: room for its corner over the first line.
+const CODE_TOP: f32 = 32.;
+
+/// The id of the Copy of the code block `code` in the message `item`. Two
+/// blocks of one message with the same code share it, and copy the same.
+pub(super) fn code_copy_id(item: &str, code: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    code.hash(&mut hasher);
+    format!("chat-code-copy-{item}-{:016x}", hasher.finish())
+}
+
+/// A code block's corner: its language, and Copy, which shows while the
+/// pointer or the keyboard is on the reply, as the reply's own buttons do.
+fn code_corner(
+    block: &CodeBlock,
+    item: &str,
+    copied: Option<&str>,
+    group: &SharedString,
+    p: &Palette,
+    pane: WeakEntity<ChatPane>,
+) -> AnyElement {
+    let code = block.code();
+    let key = code_copy_id(item, &code);
+    let done = copied == Some(key.as_str());
+    let (name, glyph, ink) = if done {
+        ("Copied", IconName::Check, p.ok.into())
+    } else {
+        ("Copy code", IconName::Copy, p.chrome_faint.into())
+    };
+    let language = block.lang().filter(|lang| !lang.is_empty()).map(|lang| {
+        div()
+            .font_family(fonts::SANS)
+            .text_size(ui(12.))
+            .text_color(p.chrome_dim)
+            .child(lang)
+    });
+    h_flex()
+        .items_center()
+        .gap(ui(6.))
+        .children(language)
+        .child(message_button(
+            key.clone(),
+            name,
+            glyph,
+            ink,
+            (!done).then(|| group.clone()),
+            p,
+            move |_, _, cx| {
+                pane.update(cx, |pane, cx| pane.copy_code(key.clone(), &code, cx))
+                    .ok();
+            },
+        ))
+        .into_any_element()
+}
+
 /// The agent's Markdown, in the chat's own type.
 fn markdown_style(p: &Palette, dark: bool) -> TextViewStyle {
     let rounded = StyleRefinement::default().rounded(px(7.));
@@ -103,7 +162,15 @@ fn markdown_style(p: &Palette, dark: bool) -> TextViewStyle {
                 .text_color(strong)
                 .font_weight(FontWeight::SEMIBOLD)
         })
-        .with_code_block(rounded.clone().border_1().border_color(p.chrome_hairline))
+        // The top padding clears the block's corner, its language and Copy,
+        // which sit 8px in and are 24px tall.
+        .with_code_block(
+            rounded
+                .clone()
+                .border_1()
+                .border_color(p.chrome_hairline)
+                .pt(ui(CODE_TOP)),
+        )
         .with_table(rounded.bg(p.chrome_bg))
         .with_table_head(
             StyleRefinement::default()
@@ -439,7 +506,7 @@ impl ChatPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = &self.chat.items[index].id;
-        let copied = self.just_copied(id);
+        let copied = self.copied_key() == Some(id.as_str());
         let (name, glyph, ink) = if copied {
             ("Copied", IconName::Check, palette.ok.into())
         } else {
@@ -534,6 +601,21 @@ impl ChatPane {
         let pane_id = self.pane_id.clone();
         let pressed = self.pressed.clone();
         let group = SharedString::from(format!("chat-reply-{id}"));
+        let corner = {
+            let (id, group, palette) = (id.clone(), group.clone(), *palette);
+            let copied = self.copied_key().map(str::to_owned);
+            let pane = cx.entity().downgrade();
+            move |block: &CodeBlock, _: &mut Window, _: &mut App| {
+                code_corner(
+                    block,
+                    &id,
+                    copied.as_deref(),
+                    &group,
+                    &palette,
+                    pane.clone(),
+                )
+            }
+        };
         let buttons = reply_end.then(|| {
             let mut buttons = vec![self.copy_button(index, false, &group, palette, cx)];
             if self.capabilities().fork && timeline::ends_turn(&self.chat.items, index) {
@@ -569,6 +651,7 @@ impl ChatPane {
                 TextView::new(&text)
                     .style(markdown_style(palette, dark))
                     .selectable(true)
+                    .code_block_actions(corner)
                     // An agent's text never fetches anything: an image is
                     // shown as its alt text instead.
                     .image_source(|_| {
