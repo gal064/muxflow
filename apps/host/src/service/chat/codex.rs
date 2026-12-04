@@ -264,6 +264,15 @@ struct Rewind {
     reverting: bool,
 }
 
+/// A message steered into the turn that runs.
+struct Steered {
+    held: Held,
+    /// Codex took it into the turn.
+    taken: bool,
+    /// Codex has put it in the turn, where the model reads it.
+    echoed: bool,
+}
+
 #[derive(Clone)]
 struct Held {
     text: String,
@@ -346,13 +355,11 @@ pub(super) struct Codex {
     stop_wanted: bool,
     /// Stop was asked for the turn that runs.
     stopping: bool,
-    /// The messages Send now was asked for, by item id: sent again once the
-    /// turn it stops ends, also when the model has started a step since.
-    sending_now: BTreeSet<String>,
-    /// The messages steered into the turn that runs, in the order sent. One
-    /// Codex has put in the turn and the model has not read by the time a
-    /// Stop ends it would go unanswered: it is sent again, to open the next.
-    steered: Vec<Held>,
+    /// The messages steered into the turn that runs and not yet answered, in
+    /// the order sent. A turn that is stopped leaves them unanswered, or
+    /// drops one it took and had not yet put in (0.173.0): those it took are
+    /// sent again, to open the next.
+    steered: Vec<Steered>,
     /// The user messages shown as queued, by item id, as last shown. True once
     /// Codex has put one in the turn: the model reads it when it next starts
     /// an item.
@@ -1321,7 +1328,11 @@ impl Codex {
                 "threadId": self.thread, "expectedTurnId": turn, "input": input,
                 "clientUserMessageId": held.item_id,
             });
-            self.steered.push(held.clone());
+            self.steered.push(Steered {
+                held: held.clone(),
+                taken: false,
+                echoed: false,
+            });
             return self.request("turn/steer", params, Asked::Steer(held), out);
         }
         let options = self.state.options.clone().unwrap_or_default();
@@ -1367,6 +1378,10 @@ impl Codex {
         // put in the turn. A compaction is not the model's.
         if !finished && !matches!(string(source, "type"), "userMessage" | "contextCompaction") {
             self.release(false, out);
+        }
+        // What the model says next answers the messages put in before it.
+        if !finished && string(source, "type") == "agentMessage" {
+            self.steered.retain(|steered| !steered.echoed);
         }
         match (string(source, "type"), string(source, "tool")) {
             // While it compacts, the working line says so; the notice is for
@@ -1417,6 +1432,13 @@ impl Codex {
             item.queued = true;
             *echoed = true;
             shown.clone_from(&item);
+        }
+        let steered = self.steered.iter_mut();
+        if let Some(steered) = steered
+            .into_iter()
+            .find(|steered| steered.held.item_id == item.id)
+        {
+            (steered.taken, steered.echoed) = (true, true);
         }
         self.track(&item);
         let (id, running) = (item.id.clone(), items::is_running(&item));
@@ -1522,17 +1544,14 @@ impl Codex {
         self.pending.clear();
         self.state.compacting = false;
         self.state.turns_ended += 1;
-        // A message put in a turn that was stopped before the model read it
-        // is sent again, ahead of what is held, as Stop is asked to.
+        // A message steered into a turn that was stopped before the model
+        // answered it is sent again, ahead of what is held, as Stop is asked
+        // to.
         let stopped = std::mem::take(&mut self.stopping) && string(turn, "status") == "interrupted";
-        let (queued, now) = (&self.queued, std::mem::take(&mut self.sending_now));
         let unread: Vec<Held> = std::mem::take(&mut self.steered)
             .into_iter()
-            .filter(|held| {
-                stopped
-                    && (now.contains(&held.item_id)
-                        || queued.get(&held.item_id).is_some_and(|(echoed, _)| *echoed))
-            })
+            .filter(|steered| stopped && steered.taken)
+            .map(|steered| steered.held)
             .collect();
         for held in unread.into_iter().rev() {
             self.held.push_front(held);
@@ -1923,7 +1942,7 @@ impl Codex {
             // during one is about the turn before.
             Asked::Steer(held) if failed && (self.turn.is_none() || self.command_turn) => {
                 self.steered
-                    .retain(|steered| steered.item_id != held.item_id);
+                    .retain(|steered| steered.held.item_id != held.item_id);
                 if self.starting || self.command_turn {
                     self.held.push_front(held);
                 } else {
@@ -1932,7 +1951,7 @@ impl Codex {
             }
             Asked::Steer(held) if failed => {
                 self.steered
-                    .retain(|steered| steered.item_id != held.item_id);
+                    .retain(|steered| steered.held.item_id != held.item_id);
                 self.unqueue(&held.item_id, out);
                 let text = "The message could not join the turn that is running.";
                 self.notice(format!("request-{id}-failed"), text, out);
@@ -1952,7 +1971,16 @@ impl Codex {
             // A review names its turn here, but runs in one of its own that
             // says it has started, as a compaction's does: Codex stops only
             // that one, so the chat waits for it.
-            Asked::Command | Asked::Models | Asked::Skills | Asked::Steer(_) | Asked::Other => {}
+            Asked::Steer(held) => {
+                let steered = self.steered.iter_mut();
+                if let Some(steered) = steered
+                    .into_iter()
+                    .find(|steered| steered.held.item_id == held.item_id)
+                {
+                    steered.taken = true;
+                }
+            }
+            Asked::Command | Asked::Models | Asked::Skills | Asked::Other => {}
         }
     }
 
@@ -2301,7 +2329,6 @@ impl Dialect for Codex {
         self.rewind = None;
         self.stop_wanted = false;
         self.stopping = false;
-        self.sending_now.clear();
         self.steered.clear();
         // A request the agent waited on is not known to have been answered:
         // losing the link is no word that the agent stopped waiting.
@@ -2403,19 +2430,14 @@ impl Dialect for Codex {
             }
             // A message steered into the turn is read when the model's
             // current step ends. Stopping the turn has it answered at once,
-            // and is sent again: a command runs on past a stopped turn, in
-            // the background, but a subagent the turn spawned ends with it.
+            // sent again: a command runs on past a stopped turn, in the
+            // background, but a subagent the turn spawned with a
+            // `collabAgentToolCall` ends with it.
             SessionCommand::SendNow => {
                 if !self.ready {
                     return Err(not_ready());
                 }
-                let waiting: BTreeSet<String> = self
-                    .queued
-                    .iter()
-                    .filter(|(_, (echoed, _))| *echoed)
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                if self.turn.is_none() || waiting.is_empty() {
+                if self.turn.is_none() || !self.steered.iter().any(|steered| steered.taken) {
                     return Ok(());
                 }
                 if self.runs_subagent() {
@@ -2424,7 +2446,6 @@ impl Dialect for Codex {
                         "The agent reads your message once its current step ends. Sending it now would end its subagent.",
                     ));
                 }
-                self.sending_now.extend(waiting);
                 self.interrupt(out);
                 Ok(())
             }
@@ -2566,7 +2587,6 @@ impl Dialect for Codex {
         self.starting = false;
         self.stop_wanted = false;
         self.stopping = false;
-        self.sending_now.clear();
         self.steered.clear();
         self.pending.clear();
         self.held.clear();

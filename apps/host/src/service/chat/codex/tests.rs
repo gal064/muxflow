@@ -2418,10 +2418,10 @@ async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent
     replay.agent(&ended.to_string());
     replay.command(SessionCommand::SendNow).unwrap();
     assert_eq!(interrupts(&replay), 1);
-    // The step ending before the stop lands is no answer to it.
+    // A step the model starts before the stop lands is no answer to it.
     replay.agent(&item_event(
         "item/started",
-        json!({"type": "agentMessage", "id": "a1", "text": ""}),
+        json!({"type": "reasoning", "id": "r1", "summary": [], "content": []}),
     ));
     assert!(!replay.client.item("m2").unwrap().queued);
     let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
@@ -2469,4 +2469,38 @@ async fn a_message_sent_again_after_a_stop_is_read_back_once() {
         replay.client.outline()
     );
     assert!(replay.client.item("m2").unwrap().rewindable);
+}
+
+/// Seen on 0.173.0: a message steered in as the model's step ends is taken
+/// (`turn/steer` answers) but never put in the turn, and a stop drops it.
+/// One put in and followed only by the model's reasoning is unanswered too.
+#[tokio::test]
+async fn a_message_taken_or_only_reasoned_over_is_sent_again_after_a_stop() {
+    for echo in [false, true] {
+        let (mut replay, _lines) = opened(Launch::default());
+        replay.send("m1", "run sleep 45");
+        replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+        replay.send("m2", "and banana");
+        replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
+        if echo {
+            let echoed = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
+                                "content": [{"type": "text", "text": "and banana"}]});
+            replay.agent(&item_event("item/completed", echoed));
+            replay.agent(&item_event(
+                "item/started",
+                json!({"type": "reasoning", "id": "r1", "summary": [], "content": []}),
+            ));
+            // Shown as read: Escape is Stop now.
+            assert!(!replay.client.item("m2").unwrap().queued);
+        }
+        replay.command(SessionCommand::Interrupt).unwrap();
+        let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+            "turn": {"id": "t1", "status": "interrupted"}}});
+        replay.agent(&stopped.to_string());
+        assert_eq!(
+            replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+            "m2",
+            "echoed: {echo}"
+        );
+    }
 }

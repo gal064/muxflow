@@ -2864,6 +2864,27 @@ async fn send_now_moves_what_the_turn_runs_to_the_background_then_hands_the_mess
         json!({"subtype": "interrupt", "send_now": true, "spare_background_tasks": true})
     );
 
+    // A command in the foreground returns once moved, and the turn takes
+    // the message in there: stopping it would tell the model the command
+    // was stopped.
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_started", "task_id": "b2",
+                "tool_use_id": "toolu_2", "is_backgrounded": false})
+        .to_string(),
+    );
+    replay.command(SessionCommand::SendNow).unwrap();
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@background_tasks", "response": {}}})
+        .to_string(),
+    );
+    assert_eq!(asked(&replay, "interrupt"), 1);
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "b2",
+                "status": "completed"})
+        .to_string(),
+    );
+
     // Taken in meanwhile, the message needs nothing more.
     replay.command(SessionCommand::SendNow).unwrap();
     replay.agent(

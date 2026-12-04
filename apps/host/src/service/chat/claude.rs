@@ -374,9 +374,12 @@ enum Asked {
     Usage,
     /// `stop_task`: a refusal is said in the chat.
     StopTask,
-    /// `background_tasks` for a message to be answered now: once what the
-    /// turn waits on is in the background, the message is handed over.
-    SendNow,
+    /// `background_tasks` for a message to be answered now. `moved` when a
+    /// task ran in the foreground: its tool call returns once it is in the
+    /// background, and the turn takes the message in there.
+    SendNow {
+        moved: bool,
+    },
     /// Answered with nothing the chat needs.
     Other,
 }
@@ -1839,7 +1842,7 @@ impl Claude {
                     self.notice(&text, out);
                 }
                 // Handed over now, it would end what the turn runs.
-                Asked::SendNow => self.notice(
+                Asked::SendNow { .. } => self.notice(
                     "The agent could not move its work to the background. It reads your message once its current step ends.",
                     out,
                 ),
@@ -1876,12 +1879,12 @@ impl Claude {
                 });
                 self.publish_state(out);
             }
-            // What the turn waited on runs on in the background, and has
-            // most likely let the turn take the message in already. If not,
-            // as while the model writes, the turn stops for it; an answer of
-            // `nothing_waiting` means it has been taken in.
-            Asked::SendNow => {
-                if self.unconfirmed.iter().any(|item| item.queued) {
+            // With nothing moved, as while the model writes, the turn stops
+            // for the message. `send_now` sent before a moved call has
+            // returned would stop the turn too, and tell the model its
+            // command was stopped (2.1.330).
+            Asked::SendNow { moved } => {
+                if !moved && self.unconfirmed.iter().any(|item| item.queued) {
                     let now = json!({
                         "subtype": "interrupt", "send_now": true, "spare_background_tasks": true,
                     });
@@ -2604,7 +2607,9 @@ impl Dialect for Claude {
                     return Err(not_ready());
                 }
                 if self.turn() != Turn::Idle && self.unconfirmed.iter().any(|item| item.queued) {
-                    self.request(json!({"subtype": "background_tasks"}), Asked::SendNow, out);
+                    let moved = self.tasks.values().any(|task| !task.listed);
+                    let asked = Asked::SendNow { moved };
+                    self.request(json!({"subtype": "background_tasks"}), asked, out);
                 }
                 Ok(())
             }
