@@ -1281,9 +1281,9 @@ export enum ChatAction {
    * Has the messages queued behind the running turn answered now, ending no
    * command or subagent: what the turn waits on goes to the background where
    * the agent can move it, and the turn is stopped only where nothing would
-   * end with it. Refused with `chat_turn_busy` when the agent cannot take
-   * them before its current step ends: they are answered then. Does nothing
-   * when no message waits.
+   * end with it. Where they can be taken only once the agent's current step
+   * ends, they are answered then, and the request is refused with
+   * `chat_turn_busy` or a notice says so. Does nothing when no message waits.
    *
    * @generated from enum value: CHAT_ACTION_SEND_NOW = 15;
    */

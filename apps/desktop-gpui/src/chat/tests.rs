@@ -1225,9 +1225,11 @@ fn escape_sends_a_queued_message_now_and_otherwise_stops_as_stop_does(cx: &mut T
     shell.press("escape");
     assert_eq!(shell.host.count(ChatAction::SendNow), 1);
     assert_eq!(shell.host.count(ChatAction::Interrupt), 0);
-    // Stop still stops.
+    // Stop still stops, and then Escape sends nothing more.
     shell.click("chat-send");
     assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::SendNow), 1);
 
     // Taken in, nothing waits: Escape is Stop, also while a command runs.
     shell.chat(event(13, ChatChange::State(state(ChatTurnState::Idle))));

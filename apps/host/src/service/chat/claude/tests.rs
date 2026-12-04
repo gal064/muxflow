@@ -2864,7 +2864,27 @@ async fn send_now_moves_what_the_turn_runs_to_the_background_then_hands_the_mess
         json!({"subtype": "interrupt", "send_now": true, "spare_background_tasks": true})
     );
 
+    // Taken in meanwhile, the message needs nothing more.
+    replay.command(SessionCommand::SendNow).unwrap();
+    replay.agent(
+        &json!({"type": "command_lifecycle", "state": "started",
+                "command_uuid": message_uuid("m6")})
+        .to_string(),
+    );
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@background_tasks", "response": {}}})
+        .to_string(),
+    );
+    assert_eq!(asked(&replay, "interrupt"), 1);
+
     // An agent that cannot move it ends nothing: the message waits.
+    replay.send("m7", "and the tests");
+    replay.agent(
+        &json!({"type": "command_lifecycle", "state": "queued",
+                "command_uuid": message_uuid("m7")})
+        .to_string(),
+    );
     replay.command(SessionCommand::SendNow).unwrap();
     replay.agent(
         &json!({"type": "control_response", "response": {

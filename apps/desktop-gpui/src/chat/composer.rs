@@ -240,7 +240,9 @@ impl ChatPane {
             return;
         }
         if self.stoppable() {
-            if self.escape_sends_now() {
+            if self.stopping.is_some() {
+                // Stop was pressed: nothing is left to send now.
+            } else if self.escape_sends_now() {
                 self.send_now(cx);
             } else {
                 // Once while it stops: a second press sends nothing more.

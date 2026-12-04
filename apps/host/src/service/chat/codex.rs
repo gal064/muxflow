@@ -346,6 +346,9 @@ pub(super) struct Codex {
     stop_wanted: bool,
     /// Stop was asked for the turn that runs.
     stopping: bool,
+    /// The messages Send now was asked for, by item id: sent again once the
+    /// turn it stops ends, also when the model has started a step since.
+    sending_now: BTreeSet<String>,
     /// The messages steered into the turn that runs, in the order sent. One
     /// Codex has put in the turn and the model has not read by the time a
     /// Stop ends it would go unanswered: it is sent again, to open the next.
@@ -1522,10 +1525,14 @@ impl Codex {
         // A message put in a turn that was stopped before the model read it
         // is sent again, ahead of what is held, as Stop is asked to.
         let stopped = std::mem::take(&mut self.stopping) && string(turn, "status") == "interrupted";
-        let queued = &self.queued;
+        let (queued, now) = (&self.queued, std::mem::take(&mut self.sending_now));
         let unread: Vec<Held> = std::mem::take(&mut self.steered)
             .into_iter()
-            .filter(|held| stopped && queued.get(&held.item_id).is_some_and(|(echoed, _)| *echoed))
+            .filter(|held| {
+                stopped
+                    && (now.contains(&held.item_id)
+                        || queued.get(&held.item_id).is_some_and(|(echoed, _)| *echoed))
+            })
             .collect();
         for held in unread.into_iter().rev() {
             self.held.push_front(held);
@@ -2294,6 +2301,7 @@ impl Dialect for Codex {
         self.rewind = None;
         self.stop_wanted = false;
         self.stopping = false;
+        self.sending_now.clear();
         self.steered.clear();
         // A request the agent waited on is not known to have been answered:
         // losing the link is no word that the agent stopped waiting.
@@ -2401,7 +2409,13 @@ impl Dialect for Codex {
                 if !self.ready {
                     return Err(not_ready());
                 }
-                if self.turn.is_none() || !self.queued.values().any(|(echoed, _)| *echoed) {
+                let waiting: BTreeSet<String> = self
+                    .queued
+                    .iter()
+                    .filter(|(_, (echoed, _))| *echoed)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if self.turn.is_none() || waiting.is_empty() {
                     return Ok(());
                 }
                 if self.runs_subagent() {
@@ -2410,6 +2424,7 @@ impl Dialect for Codex {
                         "The agent reads your message once its current step ends. Sending it now would end its subagent.",
                     ));
                 }
+                self.sending_now.extend(waiting);
                 self.interrupt(out);
                 Ok(())
             }
@@ -2551,6 +2566,7 @@ impl Dialect for Codex {
         self.starting = false;
         self.stop_wanted = false;
         self.stopping = false;
+        self.sending_now.clear();
         self.steered.clear();
         self.pending.clear();
         self.held.clear();

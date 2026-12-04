@@ -1881,7 +1881,7 @@ impl Claude {
             // as while the model writes, the turn stops for it; an answer of
             // `nothing_waiting` means it has been taken in.
             Asked::SendNow => {
-                if self.turn() != Turn::Idle {
+                if self.unconfirmed.iter().any(|item| item.queued) {
                     let now = json!({
                         "subtype": "interrupt", "send_now": true, "spare_background_tasks": true,
                     });

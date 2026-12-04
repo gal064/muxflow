@@ -2418,6 +2418,12 @@ async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent
     replay.agent(&ended.to_string());
     replay.command(SessionCommand::SendNow).unwrap();
     assert_eq!(interrupts(&replay), 1);
+    // The step ending before the stop lands is no answer to it.
+    replay.agent(&item_event(
+        "item/started",
+        json!({"type": "agentMessage", "id": "a1", "text": ""}),
+    ));
+    assert!(!replay.client.item("m2").unwrap().queued);
     let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
         "turn": {"id": "t1", "status": "interrupted"}}});
     replay.agent(&stopped.to_string());
