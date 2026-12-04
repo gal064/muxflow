@@ -59,6 +59,19 @@ export const typeScale = {
 } as const;
 
 /**
+ * The chat's reading surfaces: Material 3 Body Large (16 sp on a 24 line, 1.5×)
+ * for the conversation, and secondary lines no smaller than 13 sp.
+ */
+export const chatText = {
+  body: 16,
+  bodyLine: 24,
+  code: 14,
+  codeLine: 20,
+  secondary: 14,
+  meta: 13,
+} as const;
+
+/**
  * Text inside fixed-height chrome may follow Android's font scale up to 1.3×.
  * Beyond that, a 28–56 dp control cannot grow with its label, so React Native
  * clips or paints the label into the neighbouring row. Reading surfaces and
@@ -74,6 +87,7 @@ export const tokens = {
   metrics,
   radii,
   typeScale,
+  chatText,
   fixedChromeText,
 } as const;
 

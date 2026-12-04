@@ -2,7 +2,7 @@ import * as Clipboard from "expo-clipboard";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText } from "../../../ui/tokens";
 import { replyTime } from "../messageTime";
 import { CheckIcon, CopyIcon, ForkIcon } from "./MessageIcons";
 
@@ -81,5 +81,5 @@ const styles = StyleSheet.create({
   row: { alignItems: "center", flexDirection: "row", gap: 44 - WIDTH, marginLeft: -(WIDTH - ICON) / 2 },
   button: { alignItems: "center", height: HEIGHT, justifyContent: "center", width: WIDTH },
   pressed: { opacity: 0.6 },
-  time: { color: colors.chromeFaint, flexShrink: 1, fontSize: typeScale.meta, fontVariant: ["tabular-nums"] },
+  time: { color: colors.chromeDim, flexShrink: 1, fontSize: chatText.meta, fontVariant: ["tabular-nums"] },
 });

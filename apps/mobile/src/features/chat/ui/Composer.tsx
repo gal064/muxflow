@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInpu
 
 import type { ChatCommand } from "../../../protocol/gen/chat_pb";
 import { ArrowUpIcon } from "../../../ui/components/MediaIcons";
-import { colors, fixedChromeText, fonts, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, fonts, typeScale } from "../../../ui/tokens";
 import { FILES_WAITING, filesRefusal, type FilesState } from "../attach/attachState";
 import type { CommandGroup } from "../chatModel";
 import { PlusIcon } from "./AttachIcons";
@@ -188,7 +188,7 @@ const styles = StyleSheet.create({
   row: { alignItems: "flex-end", flexDirection: "row", gap: 8, paddingBottom: 7, paddingLeft: 12, paddingRight: 8, paddingTop: 7 },
   // The plus button sits as far from its edge as Send does from the other.
   rowAttach: { paddingLeft: 8 },
-  input: { color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.body, maxHeight: 140, minHeight: 34, paddingBottom: 6, paddingTop: 6 },
+  input: { color: colors.chromeInkStrong, flex: 1, fontSize: chatText.body, maxHeight: 140, minHeight: 34, paddingBottom: 6, paddingTop: 6 },
   mic: { alignItems: "center", borderColor: colors.chromeBorder, borderRadius: 17, borderWidth: 1, height: 34, justifyContent: "center", width: 34 },
   send: { alignItems: "center", backgroundColor: colors.accent, borderRadius: 9, height: 34, justifyContent: "center", width: 34 },
   sendEmpty: { backgroundColor: colors.chromeRaised },

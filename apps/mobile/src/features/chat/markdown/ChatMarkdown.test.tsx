@@ -219,8 +219,8 @@ describe("ChatMarkdown", () => {
 
   it("draws headings, a quote with a bar and dim text, a rule, and inline styles", () => {
     const view = render(<ChatMarkdown source={"# Title\n\n### Small\n\n> quoted **text**\n\n---\n\nplain **bold** *em* ~~gone~~ `code`"} />);
-    expect(StyleSheet.flatten(textElement(view, "Title").props.style)).toMatchObject({ fontSize: 20, fontWeight: "700" });
-    expect(StyleSheet.flatten(textElement(view, "Small").props.style)).toMatchObject({ fontSize: 14, fontWeight: "700" });
+    expect(StyleSheet.flatten(textElement(view, "Title").props.style)).toMatchObject({ fontSize: 22, fontWeight: "700" });
+    expect(StyleSheet.flatten(textElement(view, "Small").props.style)).toMatchObject({ fontSize: 16, fontWeight: "700" });
     const quoted = textElement(view, "quoted text");
     expect(StyleSheet.flatten(quoted.props.style).color).toBe("#a4abb6");
     const bars = view.root.findAll((node) => isHost(node, "View") && StyleSheet.flatten(node.props.style).borderLeftWidth === 2);
@@ -229,7 +229,7 @@ describe("ChatMarkdown", () => {
     expect(view.root.findAll((node) => isHost(node, "View") && StyleSheet.flatten(node.props.style).height === 1)).toHaveLength(1);
     const paragraph = textElement(view, "plain bold em gone code");
     expect(paragraph.props.selectable).toBe(true);
-    expect(StyleSheet.flatten(paragraph.props.style)).toMatchObject({ fontSize: 14, lineHeight: 20 });
+    expect(StyleSheet.flatten(paragraph.props.style)).toMatchObject({ fontSize: 16, lineHeight: 24 });
     const runs = paragraph.findAll((node) => isHost(node, "Text") && node !== paragraph).map((run) => [plain(run), StyleSheet.flatten(run.props.style)]);
     expect(runs).toEqual([
       ["bold", expect.objectContaining({ fontWeight: "700" })],
