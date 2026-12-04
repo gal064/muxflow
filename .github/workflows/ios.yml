@@ -27,8 +27,11 @@ on:
         description: What to Test (blank uses release/ios/what-to-test.txt)
         type: string
         default: ''
-  # No push, schedule or pull_request trigger: the simulator UI flows run as part
-  # of a release (release.yml calls this with testflight: false) or by hand.
+  # No push, schedule or pull_request trigger, and no release runs the simulator
+  # UI flows: they failed every release from 0.1.44 to 0.1.46 at the same step
+  # (the phone's SSH channel to the paramiko fixture dropped, and Files timed
+  # out reconnecting on a loaded runner), so they held a macOS runner for up to
+  # an hour without telling us anything. Run them by hand until that is fixed.
 
 permissions:
   contents: read
