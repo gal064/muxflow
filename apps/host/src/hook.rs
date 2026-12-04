@@ -75,6 +75,8 @@ enum HookField {
     Source,
     BackgroundTasks,
     Prompt,
+    IsTaskWakeup,
+    HasBackgroundWork,
     LastAssistantMessage,
     LastAssistantMessageCamel,
     Unknown,
@@ -124,6 +126,9 @@ impl Visitor<'_> for HookFieldVisitor {
             "source" => HookField::Source,
             "background_tasks" => HookField::BackgroundTasks,
             "prompt" => HookField::Prompt,
+            // OpenCode's muxflow plugin reports these two facts directly.
+            "is_task_wakeup" => HookField::IsTaskWakeup,
+            "has_background_work" => HookField::HasBackgroundWork,
             "last_assistant_message" => HookField::LastAssistantMessage,
             "lastAssistantMessage" => HookField::LastAssistantMessageCamel,
             _ => HookField::Unknown,
@@ -392,8 +397,19 @@ impl<'de> Visitor<'de> for VendorHookPayloadVisitor {
                     transcript_path_camel = map.next_value::<BoundedString>()?.0
                 }
                 HookField::Source => source = map.next_value::<BoundedString>()?.0,
-                HookField::BackgroundTasks => background_work = map.next_value()?,
-                HookField::Prompt => is_task_wakeup = map.next_value::<TaskWakeupPrompt>()?.0,
+                HookField::BackgroundTasks => {
+                    let tasks: BackgroundWork = map.next_value()?;
+                    background_work.subagent |= tasks.subagent;
+                    background_work.shell_or_monitor |= tasks.shell_or_monitor;
+                }
+                HookField::Prompt => is_task_wakeup |= map.next_value::<TaskWakeupPrompt>()?.0,
+                HookField::IsTaskWakeup => {
+                    is_task_wakeup |= map.next_value::<serde_json::Value>()?.as_bool() == Some(true)
+                }
+                HookField::HasBackgroundWork => {
+                    background_work.shell_or_monitor |=
+                        map.next_value::<serde_json::Value>()?.as_bool() == Some(true)
+                }
                 HookField::LastAssistantMessage => {
                     last_assistant_message = map.next_value::<OptionalTruncatedString>()?.0
                 }
@@ -1072,6 +1088,11 @@ fn build_event_from_payload(
     let codex_pre_tool = adapter == v1::AgentAdapterKind::Codex && event_name == "PreToolUse";
     let codex_child_event = adapter == v1::AgentAdapterKind::Codex && payload.agent_id.is_some();
     let claude_stop = adapter == v1::AgentAdapterKind::ClaudeCode && event_name == "Stop";
+    // The adapters the `quiet_wakeups` experiment covers.
+    let reports_wakeups = matches!(
+        adapter,
+        v1::AgentAdapterKind::ClaudeCode | v1::AgentAdapterKind::Opencode
+    );
     let event_name_is_turn_start = event_name == "UserPromptSubmit";
     // Both adapters send the final message on `Stop`; nothing else forwards
     // it, and `StopFailure` forwards nothing. The daemon hands it to voice mode
@@ -1119,18 +1140,15 @@ fn build_event_from_payload(
             payload.has_running_subagent.into(),
         );
     }
-    if claude_stop && payload.has_background_work {
+    if reports_wakeups && stop && payload.has_background_work {
         normalized.insert(
-            crate::service::agents::adapters::CLAUDE_HAS_BACKGROUND_WORK_FIELD.into(),
+            crate::service::agents::adapters::BACKGROUND_WORK_FIELD.into(),
             true.into(),
         );
     }
-    if adapter == v1::AgentAdapterKind::ClaudeCode
-        && event_name_is_turn_start
-        && payload.is_task_wakeup
-    {
+    if reports_wakeups && event_name_is_turn_start && payload.is_task_wakeup {
         normalized.insert(
-            crate::service::agents::adapters::CLAUDE_IS_TASK_WAKEUP_FIELD.into(),
+            crate::service::agents::adapters::TASK_WAKEUP_FIELD.into(),
             true.into(),
         );
     }
@@ -2248,7 +2266,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 normalized_claude_hook(raw)
-                    .get(crate::service::agents::adapters::CLAUDE_HAS_BACKGROUND_WORK_FIELD)
+                    .get(crate::service::agents::adapters::BACKGROUND_WORK_FIELD)
                     .is_some(),
                 expected,
                 "{tasks}"
@@ -2257,8 +2275,43 @@ mod tests {
     }
 
     #[test]
+    fn only_wakeup_adapters_pass_their_wakeup_booleans_through() {
+        let wakeup = crate::service::agents::adapters::TASK_WAKEUP_FIELD;
+        let work = crate::service::agents::adapters::BACKGROUND_WORK_FIELD;
+        let normalized = |adapter, raw: serde_json::Value| -> serde_json::Value {
+            let event = build_event(
+                adapter,
+                serde_json::to_vec(&raw).unwrap(),
+                "%12",
+                "tmux:server-a",
+                7,
+                None,
+            )
+            .unwrap();
+            serde_json::from_slice(&event.payload_json).unwrap()
+        };
+        let prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit", wakeup: true});
+        let stop = serde_json::json!({"hook_event_name": "Stop", work: true});
+        let opencode = v1::AgentAdapterKind::Opencode;
+        assert_eq!(normalized(opencode, prompt.clone())[wakeup], true);
+        assert_eq!(normalized(opencode, stop.clone())[work], true);
+        assert!(
+            normalized(
+                opencode,
+                serde_json::json!({"hook_event_name": "Stop", work: "yes"})
+            )
+            .get(work)
+            .is_none()
+        );
+        for other in [v1::AgentAdapterKind::Codex, v1::AgentAdapterKind::Pi] {
+            assert!(normalized(other, prompt.clone()).get(wakeup).is_none());
+            assert!(normalized(other, stop.clone()).get(work).is_none());
+        }
+    }
+
+    #[test]
     fn claude_wakeup_prompt_is_reduced_to_a_boolean() {
-        let field = crate::service::agents::adapters::CLAUDE_IS_TASK_WAKEUP_FIELD;
+        let field = crate::service::agents::adapters::TASK_WAKEUP_FIELD;
         let long_report = format!(
             "<task-notification>{}",
             "x".repeat(MAX_LIFECYCLE_FIELD_BYTES * 2)

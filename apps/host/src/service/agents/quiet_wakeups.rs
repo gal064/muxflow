@@ -2,9 +2,14 @@
 /// evaluating whether it works, so it may be changed or removed.
 ///
 /// Why this exists: Claude Code fires `Stop` at the end of every turn, including
-/// turns started by a background shell or Monitor reporting in. Treating each of
-/// those as finished sent a "done" notification on every wakeup, so one long job
-/// produced a stream of false ones.
+/// turns started by a background shell or Monitor reporting in. OpenCode does the
+/// same when a background shell finishes. Treating each of those as finished sent
+/// a "done" notification on every wakeup, so one long job produced a stream of
+/// false ones. Codex and pi do not wake on background work.
+///
+/// Both adapters report the same two facts: Claude Code in its own hook payload
+/// (reduced to booleans in `hook.rs`), OpenCode through muxflow's plugin
+/// (`adapters/opencode_tui.ts`). The rule below is shared.
 ///
 /// The rule: a turn the user started always notifies when it ends. A turn started
 /// by a background wakeup goes Idle when it ends, like any other turn, but sends
@@ -35,6 +40,13 @@
 /// read their inputs directly, so that this stays the only line to change.
 const ENABLED: bool = true;
 
+/// The adapters whose hooks say who started a turn and whether background work
+/// is left: Claude Code from its own hook payload, OpenCode from muxflow's
+/// plugin.
+pub(super) fn applies(adapter_id: &str) -> bool {
+    matches!(adapter_id, "claude-code" | "opencode")
+}
+
 pub(super) fn hold_completion(turn_started_by_wakeup: bool, background_work_left: bool) -> bool {
     ENABLED && turn_started_by_wakeup && background_work_left
 }
@@ -47,7 +59,7 @@ pub(super) fn ignore_idle_notice(turn_started_by_wakeup: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::hold_completion;
+    use super::{applies, hold_completion};
 
     #[test]
     fn only_a_wakeup_turn_with_work_left_holds_its_completion() {
@@ -55,5 +67,13 @@ mod tests {
         assert!(!hold_completion(true, false));
         assert!(!hold_completion(false, true));
         assert!(!hold_completion(false, false));
+    }
+
+    #[test]
+    fn only_adapters_that_wake_on_background_work_are_covered() {
+        assert!(applies("claude-code"));
+        assert!(applies("opencode"));
+        assert!(!applies("codex"));
+        assert!(!applies("pi"));
     }
 }

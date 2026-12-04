@@ -3,8 +3,10 @@
 // muxflow installs and updates this file and overwrites edits to it. Remove it
 // from muxflow, or with `muxflow-host hook uninstall --adapter opencode`.
 //
-// Only lifecycle names, the session id and the final assistant message of a run
-// are sent. Prompts, tool input and tool output never leave OpenCode.
+// Only lifecycle names, the session id, the final assistant message of a run
+// and two yes/no facts are sent: whether a background shell's result started
+// the run, and whether a background shell is still running when it ends.
+// Prompts, tool input and tool output never leave OpenCode.
 //
 // WHY A TUI PLUGIN AND NOT A SERVER PLUGIN
 // OpenCode runs one shared `opencode serve` process for every terminal, so a
@@ -57,7 +59,13 @@ const HANDLED = new Set([
   "form.cancelled",
 ]);
 
-type Report = { hook_event_name: string; session_id: string; last_assistant_message?: string };
+type Report = {
+  hook_event_name: string;
+  session_id: string;
+  last_assistant_message?: string;
+  is_task_wakeup?: boolean;
+  has_background_work?: boolean;
+};
 
 function send(report: Report): Promise<void> {
   return new Promise((resolve) => {
@@ -159,11 +167,65 @@ export default Plugin.define({
       return undefined;
     };
 
+    // A run a background shell's result started rather than the user: the
+    // newest prompt is OpenCode's synthetic `<background-result>` for a shell.
+    // A result delivered while a run is going joins that run and starts none.
+    const startedByShellResult = (root: string): boolean => {
+      try {
+        const messages: readonly any[] = data?.session?.message?.list?.(root) ?? [];
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const message = messages[index];
+          if (message?.type === "user") return false;
+          if (message?.type === "synthetic") return message?.metadata?.source === "shell";
+        }
+      } catch {
+        // Unknown reads as the user's run, which only notifies.
+      }
+      return false;
+    };
+
+    // The user typed into the run that just ended. A prompt sent while a run is
+    // going joins it instead of starting one, so the run became the user's.
+    // Runs are delimited by OpenCode's `idle` marker, which the ending run has
+    // already added. Unknown reads as yes, which only notifies.
+    const userSpokeThisRun = (root: string): boolean => {
+      try {
+        const messages: readonly any[] = data?.session?.message?.list?.(root) ?? [];
+        let index = messages.length - 1;
+        while (index >= 0 && messages[index]?.type === "idle") index -= 1;
+        for (; index >= 0; index -= 1) {
+          const type = messages[index]?.type;
+          if (type === "idle") return false;
+          if (type === "user") return true;
+        }
+        return false;
+      } catch {
+        return true;
+      }
+    };
+
+    // A background shell of this session still running, such as a server.
+    const shellRunning = (root: string): boolean => {
+      try {
+        return (data?.shell?.listBySession?.(root) ?? []).some(
+          (shell: any) => shell?.status === "running",
+        );
+      } catch {
+        return false;
+      }
+    };
+
     const report = (hook_event_name: string, root: string, withMessage = false) => {
       const body: Report = { hook_event_name, session_id: root };
       if (withMessage) {
         const message = lastAssistantText(root);
         if (message) body.last_assistant_message = message;
+      }
+      if (hook_event_name === "UserPromptSubmit" && startedByShellResult(root)) {
+        body.is_task_wakeup = true;
+      }
+      if (hook_event_name === "Stop" && shellRunning(root) && !userSpokeThisRun(root)) {
+        body.has_background_work = true;
       }
       queue = queue.then(() => send(body));
     };
