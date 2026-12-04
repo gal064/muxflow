@@ -301,12 +301,22 @@ fn read_chain(entries: &BTreeMap<String, Entry>, leaf: &str, rewound: &str) -> H
         ids.drain(..=dropped);
     }
     let mut reader = Reader::default();
+    // Subagents started side by side each record their start as an entry of
+    // its own, and only one of those is on the chain: what the others were
+    // asked to do is learnt from the entries beside it.
+    for entry in entries.values() {
+        reader.learn_launch(&entry.value);
+    }
     let mut items = Vec::new();
     for id in ids.iter().rev() {
         let entry = &entries[id].value;
         match string(entry, "type") {
-            "assistant" => items.extend(reader.assistant(entry)),
+            "assistant" => {
+                items.extend(reader.take_woken());
+                items.extend(reader.assistant(entry));
+            }
             "user" => {
+                reader.woke(entry);
                 for finished in reader.results(entry) {
                     // A tool's row stays where the tool was called.
                     match items.iter_mut().find(|item| item.id == finished.id) {
@@ -315,7 +325,10 @@ fn read_chain(entries: &BTreeMap<String, Entry>, leaf: &str, rewound: &str) -> H
                     }
                 }
                 let (kind, text, attachments) = match said(entry) {
-                    Said::User(text, attachments) => (Kind::User, text, attachments),
+                    Said::User(text, attachments) => {
+                        reader.drop_woken();
+                        (Kind::User, text, attachments)
+                    }
                     Said::Interrupted => (Kind::Notice, "Interrupted".to_owned(), Vec::new()),
                     Said::Nothing => continue,
                 };

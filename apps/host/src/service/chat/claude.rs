@@ -451,6 +451,14 @@ pub(super) struct Reader {
     thinking: Option<String>,
     /// Thinking items that ended with no text, to be taken back.
     silent: Vec<v1::ChatItem>,
+    /// What each subagent the agent started was asked to do, by its task id.
+    agents: BTreeMap<String, String>,
+    /// The subagents whose report a notice has already announced: the
+    /// notification of their end that follows it says nothing new.
+    reported: BTreeSet<String>,
+    /// Notices of what woke the agent, held until it answers: a report or a
+    /// notification it lets pass unanswered has no reply to set apart.
+    woken: Vec<v1::ChatItem>,
 }
 
 impl Reader {
@@ -536,6 +544,7 @@ impl Reader {
         let blocks = entry["message"]["content"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
+        self.learn_launch(entry);
         let mut finished = Vec::new();
         for block in blocks {
             if string(block, "type") != "tool_result" {
@@ -561,6 +570,106 @@ impl Reader {
             finished.push(item);
         }
         finished
+    }
+
+    /// Learns what a subagent was asked to do from the `user` entry whose
+    /// result says it started: its task id and description, in
+    /// `tool_use_result` on the stream and `toolUseResult` in the record
+    /// (2.1.326).
+    pub(super) fn learn_launch(&mut self, entry: &Value) {
+        let launched = match &entry["toolUseResult"] {
+            Value::Object(_) => &entry["toolUseResult"],
+            _ => &entry["tool_use_result"],
+        };
+        let task = string(launched, "agentId");
+        let description = string(launched, "description");
+        if task.is_empty() || description.is_empty() {
+            return;
+        }
+        if self.agents.len() >= MAX_TASKS && !self.agents.contains_key(task) {
+            self.agents.pop_first();
+        }
+        self.agents.insert(task.to_owned(), description.to_owned());
+    }
+
+    /// Holds a notice of what `entry` woke the agent with, when it is a
+    /// subagent's report, another session's message, or the notification of
+    /// a subagent's end. The agent's reply to it starts a reply of
+    /// its own, and the notice sets it apart from the one before (T3 Code
+    /// draws each such report as a row of the timeline too).
+    pub(super) fn woke(&mut self, entry: &Value) {
+        let uuid = string(entry, "uuid");
+        let origin = &entry["origin"];
+        if uuid.is_empty() {
+            return;
+        }
+        let text = match string(origin, "kind") {
+            "peer" if origin["handback"].as_bool() == Some(true) => {
+                let task = string(origin, "senderTaskId");
+                if !task.is_empty() {
+                    if self.reported.len() >= MAX_TASKS {
+                        self.reported.pop_first();
+                    }
+                    self.reported.insert(task.to_owned());
+                }
+                let name = match self.agents.get(task) {
+                    Some(description) => description.as_str(),
+                    None => match string(origin, "name") {
+                        "" => "A subagent",
+                        name => name,
+                    },
+                };
+                format!("{name} reported back")
+            }
+            "peer" => match string(origin, "name") {
+                "" => "Message from another session".to_owned(),
+                name => format!("Message from {name}"),
+            },
+            "task-notification" => {
+                let content = match &entry["message"]["content"] {
+                    Value::String(text) => text.as_str(),
+                    _ => "",
+                };
+                let task = between(content, "<task-id>", "</task-id>").unwrap_or_default();
+                if self.reported.remove(task) {
+                    return;
+                }
+                // "Agent "Audit: docs" finished", and after a colon past the
+                // quoted name why it failed, when it did. Only a subagent's:
+                // a command the agent ran in the background mostly ends
+                // while it still works, and a notice would cut its turn.
+                let summary = between(content, "<summary>", "</summary>").unwrap_or_default();
+                if !self.agents.contains_key(task) && !summary.starts_with("Agent \"") {
+                    return;
+                }
+                let named = summary
+                    .match_indices('"')
+                    .nth(1)
+                    .map_or(0, |(at, _)| at + 1);
+                let summary = match summary[named..].find(": ") {
+                    Some(at) => &summary[..named + at],
+                    None => summary,
+                };
+                match summary.trim() {
+                    "" => "A subagent ended".to_owned(),
+                    summary => summary.to_owned(),
+                }
+            }
+            _ => return,
+        };
+        let mut item = items::text(format!("woke-{uuid}"), Kind::Notice, text);
+        item.at_unix_millis = items::unix_millis(string(entry, "timestamp"));
+        self.woken.push(item);
+    }
+
+    /// The notices of what woke the agent, now that it answers.
+    pub(super) fn take_woken(&mut self) -> Vec<v1::ChatItem> {
+        std::mem::take(&mut self.woken)
+    }
+
+    /// The user spoke before the agent answered what woke it.
+    pub(super) fn drop_woken(&mut self) {
+        self.woken.clear();
     }
 
     /// Something is still streaming or running.
@@ -1525,8 +1634,16 @@ impl Claude {
         }
         let uuid = string(message, "uuid");
         let at = items::unix_millis(string(message, "timestamp"));
+        // Only what wakes an idle agent starts a reply of its own. One that
+        // comes while it works is taken into its turn, and the session's
+        // record keeps it as an attachment, not a message, so the history
+        // read back has no notice of it either.
+        if !self.busy {
+            self.reader.woke(message);
+        }
         match said(message) {
             Said::User(text, read) if message["isReplay"].as_bool() == Some(true) => {
+                self.reader.drop_woken();
                 let sent = self.sent.iter().find(|(sent, _)| sent == uuid);
                 let id = sent.map_or(uuid, |(_, id)| id.as_str()).to_owned();
                 // A message sent from here keeps the files as they were sent:
@@ -2328,6 +2445,9 @@ impl Dialect for Claude {
         // so.
         if !nested && matches!(string(&message, "type"), "stream_event" | "assistant") {
             self.turn_begun(out);
+            for item in self.reader.take_woken() {
+                out.publish(Change::Item(item));
+            }
         }
         match string(&message, "type") {
             "stream_event" if !nested => self.stream_event(&message, out),

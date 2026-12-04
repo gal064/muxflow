@@ -1937,16 +1937,19 @@ impl ChatPane {
     }
 
     /// Copies a message: the user's text, or the whole reply an agent's
-    /// text ends, as its Markdown. Its Copy shows a check for a second.
+    /// text ends, as its Markdown: since the user's message or the notice
+    /// that started it, as the timeline lays replies out. Its Copy shows a
+    /// check for a second.
     pub(super) fn copy_message(&mut self, index: usize, cx: &mut Context<Self>) {
         let items = &self.chat.items;
         let Some(item) = items.get(index) else {
             return;
         };
         let text = if item.kind == i32::from(ChatItemKind::Assistant) {
+            let starts = [ChatItemKind::User, ChatItemKind::Notice].map(i32::from);
             let start = items[..index]
                 .iter()
-                .rposition(|item| item.kind == i32::from(ChatItemKind::User))
+                .rposition(|item| starts.contains(&item.kind))
                 .map_or(0, |at| at + 1);
             items[start..=index]
                 .iter()

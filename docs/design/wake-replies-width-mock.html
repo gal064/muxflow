@@ -1,0 +1,453 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Muxflow Chat — wake replies, and a wider column</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a review document, in the format of subagents-visible-mock.html. Palette and metrics are Muxflow's. */
+:root{
+  --page:#eeeef1;--bg:#fafafa;--raised:#f4f4f5;--hair:#e4e4e7;--border:#d4d4d8;--hover:#ececee;--sel:#ffffff;
+  --ink-strong:#18181b;--ink:#27272a;--dim:#71717b;--faint:#85858e;
+  --accent:#2f6fe0;--wash:#2f6fe01f;--ok:#16a34a;--warn:#b45309;--danger:#dc2626;--working:#d97706;
+  --shadow:0 14px 34px #18181b24;
+  --ui:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --page:#1f2329;--bg:#282c34;--raised:#2c313a;--hair:#313640;--border:#3e4451;--hover:#2f343e;--sel:#353b45;
+  --ink-strong:#ffffff;--ink:#c4c8c6;--dim:#a4abb6;--faint:#7f8794;
+  --accent:#7aa6da;--wash:#7aa6da24;--ok:#28c840;--warn:#febc2e;--danger:#cc6566;--working:#f0c674;--shadow:0 18px 44px #00000070;color-scheme:dark}}
+:root[data-theme="dark"]{
+  --page:#1f2329;--bg:#282c34;--raised:#2c313a;--hair:#313640;--border:#3e4451;--hover:#2f343e;--sel:#353b45;
+  --ink-strong:#ffffff;--ink:#c4c8c6;--dim:#a4abb6;--faint:#7f8794;
+  --accent:#7aa6da;--wash:#7aa6da24;--ok:#28c840;--warn:#febc2e;--danger:#cc6566;--working:#f0c674;--shadow:0 18px 44px #00000070;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--ink);font-family:var(--ui);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;margin:0}
+.wrap{max-width:1180px;margin:0 auto;padding-block:36px 64px;padding-inline:max(16px,env(safe-area-inset-left,0px)) max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:44px}
+h1{font-size:28px;font-weight:600;letter-spacing:-.5px;color:var(--ink-strong);margin:0}
+h2{font-size:19px;font-weight:600;letter-spacing:-.2px;color:var(--ink-strong);margin:0}
+h3{font-size:13px;font-weight:600;color:var(--ink-strong);margin:0}
+p{margin:0;max-width:68ch}
+.lede{color:var(--dim);font-size:15px}
+.kicker{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);font-weight:600}
+section{display:flex;flex-direction:column;gap:14px}
+.brief{display:flex;flex-direction:column;gap:8px}
+ul.pts{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px;max-width:78ch}
+ul.pts b,p b{color:var(--ink-strong);font-weight:600}
+code{font-family:var(--mono);font-size:12px;background:var(--raised);border:1px solid var(--hair);border-radius:4px;padding:0 4px}
+.cap{font-size:12.5px;color:var(--dim);max-width:80ch}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+@media(max-width:860px){.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+.tile{display:flex;flex-direction:column;gap:8px;min-width:0}
+.tag{display:inline-block;font-size:10.5px;font-weight:600;letter-spacing:.04em;border-radius:4px;padding:0 6px;border:1px solid var(--border);white-space:nowrap;line-height:1.6;margin-right:7px;vertical-align:1px}
+.tag.t{color:var(--dim)}.tag.p{color:var(--accent);border-color:var(--accent)}.tag.alt{color:var(--warn);border-color:var(--warn)}
+.callout{border-left:3px solid var(--accent);padding:6px 12px;background:var(--wash);border-radius:0 8px 8px 0;font-size:13px;max-width:86ch}
+.callout b{color:var(--ink-strong)}
+.ic{width:14px;height:14px;flex:none;display:inline-block;vertical-align:-2px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ic.s12{width:12px;height:12px}
+
+/* ---- mock window ---- */
+.win{border:1px solid var(--border);border-radius:10px;background:var(--bg);overflow:hidden;font-size:13.5px;line-height:1.45;color:var(--ink);min-width:0}
+.win .hdr{height:30px;display:flex;align-items:center;gap:7px;padding:0 10px;border-bottom:1px solid var(--hair);font-size:12px;color:var(--ink-strong);background:var(--sel);white-space:nowrap}
+.win .hdr .sp{flex:1}.win .hdr small{color:var(--faint);font-size:11px}
+.cv{display:flex;flex-direction:column;gap:14px;padding:16px;min-width:0}
+.cut{max-height:860px;overflow:hidden;position:relative}
+.cut::after{content:"";position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,var(--bg))}
+
+/* ---- chat ---- */
+.u{align-self:flex-end;max-width:82%;background:var(--raised);border:1px solid var(--hair);border-radius:12px 12px 3px 12px;padding:8px 12px;color:var(--ink-strong)}
+.a{color:var(--ink);max-width:100%;min-width:0}
+.a p{max-width:none}.a>*+*{margin-top:8px}
+.a b{color:var(--ink-strong);font-weight:600}
+.a ul,.a ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:3px}
+.a ul ul{margin-top:3px}
+.a .h{color:var(--ink-strong);font-weight:600}
+.a table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;border:1px solid var(--hair);border-radius:7px;overflow:hidden;background:var(--bg)}
+.a th,.a td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--hair);vertical-align:top}
+.a th{background:var(--raised);color:var(--ink-strong);font-weight:600}
+.a tr:last-child td{border-bottom:0}
+.gh{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--dim);min-width:0}
+.gh .n{color:var(--ink);font-weight:500;white-space:nowrap}
+.gh .sum{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--faint)}
+.gh>.ic{color:var(--faint)}
+.ntc{display:flex;justify-content:center;align-items:center;gap:6px;font-size:12.5px;color:var(--dim);text-align:center}
+.ntc .ic{color:var(--faint)}
+.ntc .tm{color:var(--faint);font-variant-numeric:tabular-nums}
+/* notice variants */
+.ntc.rule{gap:10px}
+.ntc.rule::before,.ntc.rule::after{content:"";flex:1;height:1px;background:var(--hair)}
+.ntc.row{justify-content:flex-start;padding:0 1px}
+.ntc.row .ic.ok{color:var(--ok)}
+.ntc.row .d{color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ntc.row .f{color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+/* message buttons */
+.msg{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mrow{display:flex;gap:2px;height:24px;opacity:0;margin-top:-8px}
+.msg:hover .mrow,.mrow.show{opacity:1}
+.mb{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--faint);border:0;background:none;padding:0}
+.mb:hover{color:var(--ink-strong);background:var(--hover)}
+.note{font-size:11.5px;color:var(--warn);border:1px dashed var(--warn);border-radius:7px;padding:4px 9px;align-self:flex-start}
+.elide{font-size:11.5px;color:var(--faint);font-style:italic}
+
+/* ---- width demo ---- */
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;font-size:12.5px;color:var(--dim)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg)}
+.seg button{font:500 12px var(--ui);padding:4px 11px;border:0;background:none;color:var(--dim);cursor:pointer;border-right:1px solid var(--hair)}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--wash);color:var(--accent)}
+.seg button small{font-weight:400;color:var(--faint);margin-left:4px}
+.seg button.on small{color:var(--accent)}
+.read{font-variant-numeric:tabular-nums;color:var(--ink)}
+.read b{color:var(--ink-strong)}
+.pane{margin:0 auto;border-left:1px dashed var(--border);border-right:1px dashed var(--border);transition:width .2s}
+.pane .cv{padding:16px 0}
+.col{width:min(var(--col,640px),calc(100% - 32px));margin:0 auto;display:flex;flex-direction:column;gap:14px;transition:width .2s}
+.scrollx{overflow-x:auto;border-radius:10px}
+.thm{position:fixed;top:12px;right:12px;z-index:10;display:inline-flex;align-items:center;gap:6px;font:500 12px var(--ui);color:var(--ink);background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:4px 10px;cursor:pointer}
+.thm:hover{border-color:var(--accent);color:var(--accent)}
+/* ---- composer and its edge ---- */
+.comp{border:1px solid var(--border);border-radius:11px;background:var(--bg);position:relative;margin-top:8px}
+.comp .ta{padding:15px 12px 4px;min-height:44px;color:var(--faint)}
+.comp .bar{display:flex;align-items:center;gap:6px;padding:6px 8px 8px}
+.comp .bar .sp{flex:1}
+.mpill{font-size:11.5px;border:1px solid var(--border);border-radius:999px;padding:2px 9px;display:inline-flex;align-items:center;gap:4px;color:var(--ink);white-space:nowrap}
+.mpill .ic{width:12px;height:12px;color:var(--dim)}
+.send{width:26px;height:26px;border-radius:7px;background:var(--accent);color:var(--bg);display:grid;place-items:center;flex:none}
+.send .ic{width:15px;height:15px;stroke-width:2.4}
+.edge{position:absolute;top:-11px;left:10px;right:10px;display:flex;gap:6px;min-width:0}
+.ep{font-size:11px;padding:1px 8px;border:1px solid var(--border);border-radius:999px;background:var(--bg);display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-width:0;color:var(--ink);flex:none}
+.ep.agt{border-color:var(--accent);color:var(--ink-strong);max-width:280px;flex-shrink:1}
+.ep .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ep .t{color:var(--faint);flex:none;font-variant-numeric:tabular-nums}
+.ep .ic{width:12px;height:12px;color:var(--dim)}
+.ep.agt .ic{color:var(--accent)}
+.ep .wk{width:8px;height:8px;fill:currentColor;stroke:none;color:var(--working)}
+.pop{border:1px solid var(--border);border-radius:9px;background:var(--raised);box-shadow:var(--shadow);font-size:12.5px;width:300px;padding:3px 0}
+.pop .bt{display:flex;align-items:center;gap:8px;padding:5px 10px;height:30px;min-width:0}
+.pop .bt>.ic{color:var(--faint)}
+.pop .bt .d{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink-strong)}
+.pop .bt .tm{flex:none;font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.pop .bt .x{color:var(--faint)}
+/* named rows at the bottom of the chat */
+.subs{display:flex;flex-direction:column;gap:8px;min-width:0}
+.sub{display:flex;gap:8px;min-width:0;font-size:12.5px}
+.sub .mk{width:14px;height:18px;flex:none;display:grid;place-items:center;color:var(--accent)}
+.sub .sb{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.sub .l1{display:flex;gap:7px;min-width:0;white-space:nowrap}
+.sub .ty{flex:none;color:var(--ink-strong);font-weight:500}
+.sub .ds{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--ink);flex:1}
+.sub .tm{flex:none;color:var(--faint);font-variant-numeric:tabular-nums}
+.sub .l2{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.stl{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--dim)}
+.stl .wk{width:10px;height:10px;fill:currentColor;stroke:none;color:var(--working)}
+.stl .lbl{color:var(--ink)}
+.stl .tm{color:var(--faint);font-variant-numeric:tabular-nums}
+/* ---- the whole chat ---- */
+.tool{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);border:1px solid var(--hair);border-radius:7px;padding:5px 9px;background:var(--bg);min-width:0}
+.tool>.ic{color:var(--faint)}
+.tool .w{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.tool .w .f{color:var(--dim)}
+.tool .r{flex:none;font-size:12px;display:inline-flex;align-items:center}
+.tool .r .wk{width:10px;height:10px;fill:currentColor;stroke:none;color:var(--working)}
+.okc{color:var(--ok)}
+.stl .esc{color:var(--faint)}
+.sub .mk .wk{width:10px;height:10px;fill:currentColor;stroke:none;color:var(--working)}
+.frame .cv{min-height:520px;justify-content:flex-end}
+.step{font:600 11px var(--ui);color:var(--accent);border:1px solid var(--accent);border-radius:999px;width:20px;height:20px;display:inline-grid;place-items:center;margin-right:8px;vertical-align:1px}
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<!-- Lucide icons, as in subagents-visible-mock.html. -->
+<symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8" /><rect width="16" height="12" x="4" y="8" rx="2" /><path d="M2 14h2" /><path d="M20 14h2" /><path d="M15 13v2" /><path d="M9 13v2" /></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></symbol>
+<symbol id="i-git-fork" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><circle cx="18" cy="6" r="3" /><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9" /><path d="M12 12v3" /></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
+<symbol id="i-square-terminal" viewBox="0 0 24 24"><path d="m7 11 2-2-2-2" /><path d="M11 13h4" /><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /></symbol>
+<symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7" /><path d="M12 19V5" /></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
+<symbol id="i-working" viewBox="0 0 10 10"><rect x="1" y="3" width="2" height="4" rx="1"/><rect x="4" y="1" width="2" height="8" rx="1"/><rect x="7" y="2" width="2" height="6" rx="1"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></symbol>
+</defs></svg>
+
+<template id="copy"><div class="mrow"><button class="mb" type="button" title="Copy"><svg class="ic"><use href="#i-copy"/></svg></button></div></template>
+<template id="btns"><div class="mrow"><button class="mb" type="button" title="Copy"><svg class="ic"><use href="#i-copy"/></svg></button><button class="mb" type="button" title="Fork from here"><svg class="ic"><use href="#i-git-fork"/></svg></button></div></template>
+
+<button class="thm" type="button" id="thm" title="Switch light and dark"><svg class="ic"><use href="#i-moon"/></svg>Theme</button>
+
+<div class="wrap">
+
+<header class="brief">
+  <span class="kicker">Muxflow · Chat · mock</span>
+  <h1>Wake replies, and a wider column</h1>
+  <p class="lede">Two separate changes, drawn with the real text of the session "Next Career Path: Startup vs Corporate". After you wrote <i>proceed</i>, the agent replied 7 times, once to close your turn and once each time a background research agent reported back. The chat shows all 7 as one long message.</p>
+</header>
+
+<!-- ============ 1: WAKE REPLIES ============ -->
+<section>
+  <div class="brief">
+    <h2>1 · One reply per wake</h2>
+    <ul class="pts">
+      <li><b>Why it merges.</b> Each wake turn is set off by a subagent's hand-back and its <code>&lt;task-notification&gt;</code>. The host drops both (<code>claude.rs:713</code>), so the desktop gets 7 assistant texts in a row, 14px apart, with nothing between them.</li>
+      <li><b>The buttons break too.</b> Copy and Fork only go on the last text before your next message (<code>timeline.rs</code>, <code>end_reply</code>). So Copy on that apparent single message copies only the 7th reply, and the first 6 can't be forked.</li>
+      <li><b>Proposed.</b> A notice before each wake reply, naming the agent that reported back. A notice ends the reply before it, so each reply gets its own Copy and Fork.</li>
+      <li><b>T3 Code</b> does the same thing in its own style: each subagent completion is a row in the timeline, linking to the subagent's thread.</li>
+    </ul>
+    <p class="callout"><b>No wire change.</b> The notice is the existing <code>Notice</code> item, the one "Context compacted" uses, and the phone app already draws it. The host gets the name from the <code>task_started</code> description it already keeps, keyed by task id. Both the live stream and history replay need the change.</p>
+  </div>
+
+  <div class="grid2">
+    <div class="tile">
+      <h3><span class="tag t">Today</span>Seven replies, one message</h3>
+      <div class="win"><div class="hdr">Next Career Path: Startup vs Corporate<span class="sp"></span><small>Opus 5.5</small></div>
+        <div class="cv cut" id="today"></div></div>
+      <p class="cap">There's no way to tell where one reply ends and the next starts, short of reading for "Two of six tracks are in". The buttons only come after the 7th reply, several screens down.</p>
+    </div>
+    <div class="tile">
+      <h3><span class="tag p">Proposed</span>A notice before each wake reply</h3>
+      <div class="win"><div class="hdr">Next Career Path: Startup vs Corporate<span class="sp"></span><small>Opus 5.5</small></div>
+        <div class="cv cut" id="proposed"></div></div>
+      <p class="cap">The notice uses the compaction notice's style, with the <code>bot</code> icon. Hover over a reply to see its buttons; the first is shown open. Each reply gets Copy. Only the last before your next message gets Fork: a fork is cut at that message, so forking an earlier reply would take the later ones too.</p>
+    </div>
+  </div>
+
+  <div class="brief" style="margin-top:8px"><h3>How the notice could look</h3></div>
+  <div class="grid3">
+    <div class="tile">
+      <h3><span class="tag p">Recommended</span>A · Centred notice</h3>
+      <div class="win"><div class="cv">
+        <div class="a"><p>…I'll bring the revised plan once they're all in.</p></div>
+        <div class="ntc"><svg class="ic s12"><use href="#i-bot"/></svg>Inference optimization technical curriculum reported back</div>
+        <div class="a"><p>Two of six tracks are in now (specialized harnesses, and the inference technical path)…</p></div>
+      </div></div>
+      <p class="cap">Matches "Context compacted". Quiet, and needs no new styling.</p>
+    </div>
+    <div class="tile">
+      <h3><span class="tag alt">Alternative</span>B · Divider with label</h3>
+      <div class="win"><div class="cv">
+        <div class="a"><p>…I'll bring the revised plan once they're all in.</p></div>
+        <div class="ntc rule"><svg class="ic s12"><use href="#i-bot"/></svg>Inference optimization technical curriculum</div>
+        <div class="a"><p>Two of six tracks are in now (specialized harnesses, and the inference technical path)…</p></div>
+      </div></div>
+      <p class="cap">A stronger break. Easier to find when scrolling fast, but a rule usually means a new day or session.</p>
+    </div>
+    <div class="tile">
+      <h3><span class="tag alt">Alternative</span>C · Row with the agent's figures</h3>
+      <div class="win"><div class="cv">
+        <div class="a"><p>…I'll bring the revised plan once they're all in.</p></div>
+        <div class="ntc row"><svg class="ic s12 ok"><use href="#i-check"/></svg><span class="d">Inference optimization technical curriculum</span><span class="f">· 18m 40s · 64 tools</span></div>
+        <div class="a"><p>Two of six tracks are in now (specialized harnesses, and the inference technical path)…</p></div>
+      </div></div>
+      <p class="cap">Closest to T3 Code. Uses the figures <code>task_notification</code> already carries (the ones shown are made up). The most informative, and the busiest.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2: WIDTH ============ -->
+<section>
+  <div class="brief">
+    <h2>2 · Column width</h2>
+    <ul class="pts">
+      <li><b>Today</b> the column is a fixed 640px (<code>COLUMN</code> in <code>chat/view.rs</code>). At the chat's 13.5px, that is already about 100 characters a line (the readout below measures it).</li>
+      <li><b>T3 Code</b> defaults to 46rem (736px), with a Chat width setting: Comfortable 46rem, Wide 72rem, Full 100%.</li>
+      <li><b>The tradeoff.</b> Tables and code gain from width. Prose gets harder to read past about 100 characters. Try the widths below on the 6th reply, which has both.</li>
+      <li><b>If we widen, 736px</b>, one constant. Prose goes to about 117 characters a line, so look at the paragraphs, not only the table, before choosing. The details card's breakpoint (<code>DETAILS_ROOM</code>) moves up by the same 96px, so the card still fits beside the column.</li>
+    </ul>
+  </div>
+  <div class="ctl">
+    <span>Column <span class="seg" id="colseg">
+      <button type="button" data-w="640">640<small>today</small></button>
+      <button type="button" data-w="736" class="on">736<small>T3 default</small></button>
+      <button type="button" data-w="820">820</button>
+      <button type="button" data-w="1152">1152<small>T3 Wide</small></button>
+    </span></span>
+    <span>Pane <span class="seg" id="paneseg">
+      <button type="button" data-p="1146" class="on">1146</button>
+      <button type="button" data-p="900">900</button>
+      <button type="button" data-p="700">700</button>
+    </span></span>
+    <span class="read" id="read"></span>
+  </div>
+  <div class="scrollx">
+    <div class="win pane" id="pane" style="width:1146px"><div class="hdr">Next Career Path: Startup vs Corporate<span class="sp"></span><small id="panew"></small></div>
+      <div class="cv"><div class="col" id="col"></div></div>
+    </div>
+  </div>
+  <p class="cap">The dashed lines are the pane's edges. A pane narrower than the column plus 16px on each side uses the full pane, as today.</p>
+</section>
+
+<!-- ============ 3: AGENT PILL ============ -->
+<section>
+  <div class="brief">
+    <h2>3 · One pill for the agents</h2>
+    <ul class="pts">
+      <li><b>Before:</b> the first agent got a named pill with the orange working bars, and the rest a separate "+1 agent" pill with the bot icon. Two equal agents were drawn two different ways.</li>
+      <li><b>Now:</b> one pill for every background agent, always the bot icon. One agent is named; two or more read "2 agents". The time is the oldest agent's.</li>
+      <li><b>Unchanged:</b> commands and other background tasks keep their own chip. Clicking either opens the list, with each agent named and a stop button.</li>
+    </ul>
+  </div>
+  <div class="grid3" id="pills"></div>
+
+  <div class="brief" style="margin-top:8px">
+    <h3>Open question: where the agents are named while the chat is idle</h3>
+    <p class="cap">While a turn works, each agent already has a named row at the bottom of the chat, under the working line. While idle, the names are only in the pill's list. B would keep the rows at the bottom when idle too.</p>
+  </div>
+  <div class="grid2" id="idle"></div>
+</section>
+
+<!-- ============ 4: THE WHOLE CHAT ============ -->
+<section>
+  <div class="brief">
+    <h2>4 · The whole chat, from start to finish</h2>
+    <ul class="pts">
+      <li>This session, from the moment you asked for agents to the moment both reported back, with everything on this page applied: one agent pill, a notice for each report, Copy on every reply, Fork on the last.</li>
+      <li><b>Where an agent appears:</b> its row in the conversation, where it was started (bot icon, its type and task, its figures, the working mark while it runs). While a turn works it is also named under the working line. The pill on the composer's edge says that agents still run.</li>
+      <li>Frame 2 shows the open question from section 3 side by side.</li>
+    </ul>
+  </div>
+  <div class="grid3" id="flow"></div>
+  <div class="grid2" id="flow2" style="margin-top:6px"></div>
+</section>
+
+</div>
+
+<script>
+// The seven replies, verbatim from the transcript. `agent` is the subagent whose hand-back set the reply off.
+const R = [
+ {agent:null, html:`<p>All six research tracks hit the usage limit before finishing, so nothing came back from the second round. I've resumed all six from where they stopped; their earlier work was saved.</p><p>I'll bring the revised plan here for discussion once they report, and Joplin stays untouched until you agree.</p>`},
+ {agent:"Specialized domain harness case studies", html:`<p>The first of the six resumed tracks is back (specialized domain harnesses); the other five are still running. I'll bring the revised plan once they're all in.</p><p>Early signal from this one: the strongest write-ups are in security, testing and verification, which is close to your own background. Examples include the 151-page report from the team that won DARPA's AI Cyber Challenge, Cloudflare's vulnerability pipeline, Meta's tests that are generated to fail on a risky diff, and Antithesis's agent that checks formal models against real code.</p>`},
+ {agent:"Inference optimization technical curriculum", html:`<p>Two of six tracks are in now (specialized harnesses, and the inference technical path); four are still running.</p><p>On your Zero to Hero question for inference: no single course matches it. The closest composite is three Stanford CS336 lectures and one assignment, two small engines to read and modify (nano-vllm and mini-sglang), and MIT's quantization lectures, with three build exercises. I'll show you the full sequence with the rest.</p>`},
+ {agent:"RL by building, environment engineering", html:`<p>Three of six tracks are in now; the remaining three are harness internals, hands-on fine-tuning, and inference companies with AMD.</p><p>One finding from the reinforcement learning track bears directly on your "simulation for RL" idea and the Checksum data. The research found papers that replay recorded network traffic to build training environments, and papers that reconstruct environments from traces. It found nobody training agents inside environments rebuilt from recorded user sessions with DOM snapshots, network activity and a…</p>`},
+ {agent:"Hands-on fine-tuning curriculum research", html:`<p>Four of six tracks are in; harness internals and inference companies with AMD are still running.</p><p>The fine-tuning track came back with a concrete plan for this week's Checksum run, which I'll lay out with the rest. Two things from it are worth knowing now:</p><ul><li><b>There is a close precedent for your situation.</b> ScribeAgent (CMU with Scribe) fine-tuned open models on proprietary real-user workflow data from business web apps, using the DOM only, and showed about 2 points of accuracy per doubling of data. Its training code is public.</li><li><b>The first run should compare datasets, not only models.</b> The proposal is the same base model and budget trained on public data, on your data, and on both, then scored on business apps held out entirely from training. The caveat is that buyers' current recipes are screenshot-based, so a DOM-only result shows the data carries signal but doesn't settle its value to a lab training a visual agent.</li></ul>`},
+ {agent:"Harness engineering advanced deep-dive", html:`<p>Five of six tracks are in, so here is the revised plan to react to. The one still running is inference companies and AMD against Nvidia; I'll add it when it lands.</p>
+<p><b>Does a "Zero to Hero" exist for each topic?</b> No, in all four. The closest substitutes:</p>
+<table><tr><th>Topic</th><th>Closest thing</th><th>What it lacks</th></tr>
+<tr><td>Fine-tuning</td><td>Raschka's "Build a Reasoning Model (From Scratch)": book, repo, 11 hours of code-along video</td><td>Nothing on fine-tuning with your own data</td></tr>
+<tr><td>Reinforcement learning</td><td>Three assignments with starter code and tests: Berkeley's policy gradients homework, a from-scratch PPO, Stanford's 2026 GRPO assignment</td><td>Three authors, not one</td></tr>
+<tr><td>Harness engineering</td><td>CMU's 2026 agents course by the OpenHands builder: build a harness, build evals, train the agent</td><td>Starts from basics; only four lectures are advanced</td></tr>
+<tr><td>Inference</td><td>Three Stanford lectures, two small engines to modify, MIT's quantization lectures</td><td>The one build-a-serving-engine book is Apple-only and unfinished</td></tr></table>
+<p class="h">1. LLMs and fine-tuning (about 13 hours plus the Checksum run)</p>
+<ul><li>Karpathy: the two lessons you have left, then the GPT-2 reproduction.</li>
+<li>Fine-tuning on your own data, from sources that disclose the method: Hugging Face's worked example of training on agent traces, Karpathy's fine-tuning script, Schulman on LoRA settings, ScribeAgent, and Ai2's MolmoWeb2 report with its data filtering, hyperparameters, compute and failures.</li>
+<li>Build: the Checksum run. The proposal is a small open Qwen model on the DOM as text, comparing public data, your data, and both, scored on apps held out of training, for under about $100. That budget is extrapolated, not measured.</li></ul>
+<p class="h">3. Harness engineering (about 25 hours)</p>
+<ul><li>Internals from the builders: the three Codex posts (loop, app server, sandbox), the Claude Code team on cache-first prompt layout and the auto-approve classifier, Cursor on A/B testing a harness, Replit on permissions and microVM sandboxes.</li>
+<li>Specific mechanisms: an edit format that tags each line with a content hash so stale edits get rejected, compaction trained into the model, and harnesses that optimize themselves.</li></ul>
+<p class="elide">Sections 2 and 4 and the rest of 3 are left out of this mock.</p>
+<p>Two things for you to decide:</p>
+<ol><li><b>Size.</b> This is about 72 hours, which is the whole month at 2.5 hours a day with no slack. I'd keep all four topics and mark a core of about 50 hours, so a tight week costs you depth, not a topic. The alternative is to let it run into January.</li>
+<li><b>Harness build.</b> Either CMU's three assignments, or your own harness on Terminal-Bench. I'd pick your own harness, because the assignments start from basics you already know.</li></ol>`},
+ {agent:"Inference companies and AMD stack", html:`<p>The last track is in, so the inference topic is now complete. The company you meant is Zyphra: an AMD-first inference provider with its own engine and five technical AMD posts since May.</p><p class="elide">The rest of this reply is left out of this mock.</p>`},
+];
+const BTNS = document.getElementById('btns').innerHTML;
+const COPY = document.getElementById('copy').innerHTML;
+const head = `<div class="u">proceed</div><div class="gh"><svg class="ic s12"><use href="#i-chevron-right"/></svg><span class="n">6 steps</span><span class="sum">Resumed 6 agents</span></div>`;
+const notice = a => `<div class="ntc"><svg class="ic s12"><use href="#i-bot"/></svg>${a} reported back</div>`;
+
+// Today: the texts back to back, buttons on the last only.
+document.getElementById('today').innerHTML = head + R.map((r,i)=>
+  `<div class="msg"><div class="a">${r.html}</div>${i===R.length-1?BTNS:''}</div>`).join('');
+// Proposed: a notice before each wake reply, buttons on each.
+document.getElementById('proposed').innerHTML = head + R.map((r,i)=>
+  (r.agent?notice(r.agent):'') + `<div class="msg"><div class="a">${r.html}</div>${(i===R.length-1?BTNS:COPY).replace('class="mrow"', i===0||i===R.length-1?'class="mrow show"':'class="mrow"')}</div>`).join('');
+
+// Width demo: the 5th to 7th replies, as proposed.
+const col = document.getElementById('col');
+col.innerHTML = R.slice(4).map(r=> notice(r.agent) + `<div class="msg"><div class="a">${r.html}</div>${BTNS}</div>`).join('');
+const pane = document.getElementById('pane');
+function measure(){
+  // Characters per line: the column's text width over the body font's mean glyph width.
+  const p = col.querySelector('.a p');
+  const cs = getComputedStyle(p), c = document.createElement('canvas').getContext('2d');
+  c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  const sample = p.textContent;
+  const per = c.measureText(sample).width / sample.length;
+  const w = col.getBoundingClientRect().width;
+  document.getElementById('read').innerHTML = `Column <b>${Math.round(w)}px</b> · about <b>${Math.round(w/per)}</b> characters a line`;
+  document.getElementById('panew').textContent = `pane ${Math.round(pane.getBoundingClientRect().width)}px`;
+}
+function pick(seg, attr, apply){
+  seg.addEventListener('click', e=>{
+    const b = e.target.closest('button'); if(!b) return;
+    seg.querySelectorAll('button').forEach(x=>x.classList.toggle('on', x===b));
+    apply(b.dataset[attr]); setTimeout(measure, 220);
+  });
+}
+pick(document.getElementById('colseg'), 'w', w=> col.style.setProperty('--col', w+'px'));
+pick(document.getElementById('paneseg'), 'p', p=> pane.style.width = p+'px');
+col.style.setProperty('--col','736px');
+document.fonts.ready.then(measure);
+
+// Section 3: the composer's edge, before and after.
+const I = (id, cls='') => `<svg class="ic ${cls}"><use href="#i-${id}"/></svg>`;
+const composer = edge => `<div class="comp"><div class="edge">${edge}</div><div class="ta">Reply, or type / for commands and $ for skills</div><div class="bar"><span class="mpill">Opus 5.5 (default)${I('chevron-down')}</span><span class="sp"></span><span class="send">${I('arrow-up')}</span></div></div>`;
+const agentPill = (name, t, old) => `<span class="ep agt">${old?'<svg class="wk"><use href="#i-working"/></svg>':I('bot')}<span class="nm">${name}</span><span class="t">${t}</span></span>`;
+const countOld = n => `<span class="ep agt" style="flex:none">${I('bot')}+${n} agent${n>1?'s':''}</span>`;
+const cmd = `<span class="ep">${I('square-terminal')}1 command</span>`;
+const tile = (tag, title, edge, cap, above='') => `<div class="tile"><h3>${tag}${title}</h3><div class="win"><div class="cv"><div class="a"><p>I've started two agents: one reviews the diff, one checks the phone app.</p></div>${above}${composer(edge)}</div></div><p class="cap">${cap}</p></div>`;
+const T = '<span class="tag t">Before</span>', P = '<span class="tag p">Now</span>';
+document.getElementById('pills').innerHTML =
+  tile(T, 'Two agents and a command', agentPill('Review wake-replies diff', '23s', true) + countOld(1) + cmd,
+    'Your screenshot: one agent named with the working bars, the other a count with the bot icon.') +
+  tile(P, 'One agent and a command', agentPill('Review wake-replies diff', '2m 10s') + cmd,
+    'One agent is named, with how long it has run.') +
+  tile(P, 'Two agents and a command', agentPill('2 agents', '4m 12s') + cmd,
+    'Two or more are a count, timed from the oldest. Clicking the pill lists them by name.');
+
+const list = `<div class="pop" style="margin:0 0 -6px 0"><div class="bt">${I('bot')}<span class="d">Review wake-replies diff</span><span class="tm">4m 12s</span>${I('x','x')}</div><div class="bt">${I('bot')}<span class="d">Check mobile notice handling</span><span class="tm">31s</span>${I('x','x')}</div><div class="bt">${I('square-terminal')}<span class="d">Serve the design mocks</span><span class="tm">1h 2m</span>${I('x','x')}</div></div>`;
+const rows = `<div class="subs">
+  <div class="sub"><span class="mk">${I('bot')}</span><span class="sb"><span class="l1"><span class="ty">general-purpose</span><span class="ds">Review wake-replies diff</span><span class="tm">4m 12s</span></span><span class="l2">Reading claude.rs · 14 tools · 61.2k tokens</span></span></div>
+  <div class="sub"><span class="mk">${I('bot')}</span><span class="sb"><span class="l1"><span class="ty">general-purpose</span><span class="ds">Check mobile notice handling</span><span class="tm">31s</span></span><span class="l2">Reading ChatTimeline.tsx · 3 tools · 18.4k tokens</span></span></div>
+</div>`;
+document.getElementById('idle').innerHTML =
+  tile('<span class="tag p">As built</span>', 'A · Pill only; names in its list', agentPill('2 agents', '4m 12s') + cmd,
+    'The chat ends at the agent\'s message. The names, times and stop buttons are one click away.', list) +
+  tile('<span class="tag alt">Option</span>', 'B · Named rows at the bottom, idle too', agentPill('2 agents', '4m 12s') + cmd,
+    'Each agent stays named at the bottom of the chat, with what it does now, as while a turn works. More to see without a click; more height while idle.', rows);
+
+// Section 4: the whole chat.
+const wk = '<svg class="wk"><use href="#i-working"/></svg>';
+const agentRow = (task, figs, done) => `<div class="tool">${I('bot')}<span class="w">general-purpose: ${task} <span class="f">· ${figs}</span></span><span class="r">${done?'<span class="okc">done</span>':wk}</span></div>`;
+const you = t => `<div class="u">${t}</div>`;
+const says = (t, btns) => `<div class="msg"><div class="a"><p>${t}</p></div>${btns||''}</div>`;
+const ntc = t => `<div class="ntc"><svg class="ic s12"><use href="#i-bot"/></svg>${t}</div>`;
+const COPY1 = COPY.replace('class="mrow"','class="mrow show"'), BOTH = BTNS.replace('class="mrow"','class="mrow show"');
+const working = (label, t, subs) => `<div class="stl">${wk}<span class="lbl">${label}</span><span class="tm">${t}</span><span class="esc">· Esc to stop</span></div><div class="subs" style="padding-left:22px;margin-top:-6px">${subs}</div>`;
+const subRow = (task, line) => `<div class="sub"><span class="mk">${wk}</span><span class="sb"><span class="l1"><span class="ty">general-purpose</span><span class="ds">${task}</span></span><span class="l2">${line}</span></span></div>`;
+const R1 = 'Review wake-replies diff', R2 = 'Check mobile notice handling';
+const started = you('Can you fire a background agent?') + agentRow(R1, '2 tools · 9.8k tokens') ;
+const frame = (n, title, body, edge, cap, tag='') => `<div class="tile frame"><h3><span class="step">${n}</span>${tag}${title}</h3><div class="win"><div class="hdr">Chat message rendering and width<span class="sp"></span><small>Opus 5.5</small></div><div class="cv">${body}${composer(edge)}</div></div><p class="cap">${cap}</p></div>`;
+const both = you('Can you fire a background agent?') + agentRow(R1, '6 tools · 31.0k tokens') + says('A background agent is running in this pane. It reviews the branch\'s diff and won\'t build or edit anything.', COPY1) + you('Now run another one') + agentRow(R2, '3 tools · 18.4k tokens');
+document.getElementById('flow').innerHTML =
+  frame(1, 'The turn starts the second agent',
+    you('Can you fire a background agent?') + says('A background agent is running in this pane…', COPY1) + you('Now run another one') +
+    working('Waiting on 2 subagents…', '4s', subRow(R1, 'Reading claude.rs · 6 tools · 31.0k tokens · 1m 40s') + subRow(R2, 'Starting · 4s')),
+    agentPill('2 agents', '1m 40s') + cmd,
+    'While a turn works, a running agent\'s row leaves the conversation: both are named under the working line instead, and the pill counts them. Unchanged from today.') +
+  frame(2, 'Idle, both agents run on',
+    both + says('A second background agent is running. It\'s checking how the phone app shows the new notices.', BOTH),
+    agentPill('2 agents', '2m 05s') + cmd,
+    'A: each agent is its row in the conversation, with the working mark; the pill counts them. Their names, times and stop buttons are in the pill\'s list.', '<span class="tag p">A, as built</span>') +
+  frame('2', 'Idle, both agents run on',
+    both + says('A second background agent is running. It\'s checking how the phone app shows the new notices.', BOTH) +
+    `<div class="subs">${subRow(R1, 'Reading claude.rs · 14 tools · 61.2k tokens · 2m 05s')}${subRow(R2, 'Reading ChatTimeline.tsx · 3 tools · 18.4k tokens · 25s')}</div>`,
+    agentPill('2 agents', '2m 05s') + cmd,
+    'B: the same, and each agent also keeps a named row at the bottom of the chat, as under the working line. More height while idle.', '<span class="tag alt">B, option</span>') +'';
+document.getElementById('flow2').innerHTML =
+  frame(3, 'One reports back',
+    you('Now run another one') + agentRow(R2, '7 tools · 35.6k tokens', true) + says('A second background agent is running…', COPY1) +
+    ntc(`${R2} reported back`) + says('The phone-app agent reports that mobile needs no changes. It also flagged one thing on the desktop: the Fork button under earlier replies…', BOTH),
+    agentPill(R1, '4m 12s') + cmd,
+    'A notice starts the reply to the report, and the reply before it keeps its Copy. One agent is left, so the pill names it.') +
+  frame(4, 'Both are back',
+    agentRow(R2, '7 tools · 35.6k tokens', true) + ntc(`${R2} reported back`) + says('The phone-app agent reports that mobile needs no changes…', COPY1) +
+    ntc(`${R1} reported back`) + says('The review is back. (Its findings are made up for this mock.)…', BOTH),
+    cmd,
+    'No agent is left, so the agent pill goes. The earlier reply keeps Copy only; Fork is on the last, since a fork is cut at your next message.');
+
+document.getElementById('thm').onclick = ()=>{
+  const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme==='dark' : matchMedia('(prefers-color-scheme:dark)').matches;
+  r.dataset.theme = dark ? 'light' : 'dark';
+};
+</script>

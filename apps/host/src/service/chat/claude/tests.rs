@@ -1182,6 +1182,142 @@ fn a_session_that_cannot_be_read_says_so_and_one_with_no_file_is_empty() {
     );
 }
 
+/// Each reply the agent starts by itself, on a subagent's report or a
+/// background task's end, follows a notice of what woke it, so the replies
+/// read apart. Shapes as Claude Code 2.1.326 records them.
+#[test]
+fn a_reply_to_what_woke_the_agent_follows_a_notice_of_it() {
+    let docs_report = "a0000000-0000-4000-8000-0000000000e1";
+    let notification = |task: &str, status: &str, summary: &str| {
+        let content = format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n\
+             <summary>{summary}</summary>\n</task-notification>"
+        );
+        json!({"type": "user", "origin": {"kind": "task-notification"},
+            "message": {"role": "user", "content": content}})
+    };
+    let says = |id: &str, text: &str| {
+        json!({"type": "assistant", "message": {"id": id, "role": "assistant",
+            "content": [{"type": "text", "text": text}]}})
+    };
+    let user =
+        |content: Value| json!({"type": "user", "message": {"role": "user", "content": content}});
+    let mut launched = user(json!([{"type": "tool_result", "tool_use_id": "toolu_docs",
+        "content": "Async agent launched successfully.\nagentId: t-docs"}]));
+    launched["toolUseResult"] = json!({"isAsync": true, "status": "async_launched",
+        "agentId": "t-docs", "description": "Audit the docs"});
+    let mut report = user(json!("Another Claude session sent a message: ..."));
+    report["isMeta"] = json!(true);
+    report["origin"] = json!({"kind": "peer", "from": "t-docs", "senderTaskId": "t-docs",
+        "name": "Explore", "handback": true});
+    // Started beside the docs agent: its start is recorded off the chain.
+    let mut api_launched = user(json!([{"type": "tool_result", "tool_use_id": "toolu_api",
+        "content": "Async agent launched successfully.\nagentId: t-api"}]));
+    api_launched["toolUseResult"] = json!({"isAsync": true, "status": "async_launched",
+        "agentId": "t-api", "description": "Audit the API"});
+    api_launched["uuid"] = json!("e3b");
+    api_launched["parentUuid"] = json!("e2");
+    let mut api_report = user(json!("Another Claude session sent a message: ..."));
+    api_report["isMeta"] = json!(true);
+    api_report["origin"] = json!({"kind": "peer", "from": "t-api", "senderTaskId": "t-api",
+        "name": "general-purpose", "handback": true});
+    let entries = [
+        (M1, user(json!("Audit the docs and the tests."))),
+        (
+            "e2",
+            json!({"type": "assistant", "message": {"id": "msg_1", "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_docs", "name": "Agent",
+                "input": {"description": "Audit the docs", "subagent_type": "Explore"}}]}}),
+        ),
+        ("e3", launched),
+        ("e4", says("msg_2", "Both agents are running.")),
+        (docs_report, report),
+        ("e6", says("msg_3", "The docs agent is back.")),
+        ("e6b", api_report),
+        ("e6c", says("msg_3b", "The API agent is back.")),
+        (
+            "e7",
+            notification("t-docs", "completed", "Agent \"Audit the docs\" finished"),
+        ),
+        (
+            "e8",
+            notification(
+                "t-tests",
+                "failed",
+                "Agent \"Audit: tests\" failed: You've hit your limit",
+            ),
+        ),
+        // A command's end sets nothing apart: it mostly comes mid-turn.
+        (
+            "e8b",
+            notification(
+                "t-build",
+                "completed",
+                "Background command \"cargo build\" completed (exit code 0)",
+            ),
+        ),
+        ("e9", says("msg_4", "The tests agent failed.")),
+        (
+            "e10",
+            notification("t-lint", "completed", "Agent \"Lint the docs\" finished"),
+        ),
+        (M2, user(json!("Thanks."))),
+        ("e12", says("msg_5", "You're welcome.")),
+    ];
+    let mut file = String::new();
+    let mut parent = Value::Null;
+    for (at, (uuid, mut entry)) in entries.into_iter().enumerate() {
+        entry["uuid"] = json!(uuid);
+        entry["parentUuid"] = parent;
+        entry["timestamp"] = json!(format!("2026-01-01T10:00:{at:02}.000Z"));
+        parent = json!(uuid);
+        file.push_str(&format!("{entry}\n"));
+        if uuid == "e3" {
+            file.push_str(&format!("{api_launched}\n"));
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), file).unwrap();
+
+    let history = history::load(home.path(), SESSION, "");
+    let read: Vec<(Kind, &str)> = history
+        .items
+        .iter()
+        .filter(|item| item.tool.is_none())
+        .map(|item| (Kind::try_from(item.kind).unwrap(), item.text.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (Kind::User, "Audit the docs and the tests."),
+            (Kind::Assistant, "Both agents are running."),
+            // Named for what it was asked to do, not for its type.
+            (Kind::Notice, "Audit the docs reported back"),
+            (Kind::Assistant, "The docs agent is back."),
+            // One started beside it is named too, though its start is off
+            // the chain.
+            (Kind::Notice, "Audit the API reported back"),
+            (Kind::Assistant, "The API agent is back."),
+            // Its end, told after its report, sets nothing apart. Another's
+            // keeps the name it was given, not why it failed.
+            (Kind::Notice, "Agent \"Audit: tests\" failed"),
+            (Kind::Assistant, "The tests agent failed."),
+            // The user spoke before the agent answered the last agent's end.
+            (Kind::User, "Thanks."),
+            (Kind::Assistant, "You're welcome."),
+        ]
+    );
+    let notice = history
+        .items
+        .iter()
+        .find(|item| item.kind == i32::from(Kind::Notice))
+        .unwrap();
+    assert_eq!(notice.id, format!("woke-{docs_report}"));
+    assert!(notice.at_unix_millis > 0);
+}
+
 #[test]
 fn a_rewound_session_ends_where_it_was_rewound_to_until_a_message_follows() {
     let home = home();
@@ -1921,11 +2057,31 @@ async fn a_background_subagent_runs_on_with_its_figures_and_its_report_is_no_use
     replay.play(&mut lines, report);
     assert!(replay.client.item(report).is_none());
 
-    // The agent starts a turn of its own on it.
+    // The agent starts a turn of its own on it, after a notice of the report
+    // that sets it apart from the reply before.
     replay.play(&mut lines, "message_start");
     assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    let woke = format!("woke-{report}");
+    let notice = replay.client.item(&woke).unwrap();
+    assert_eq!(
+        (notice.kind, notice.text.as_str()),
+        (
+            i32::from(Kind::Notice),
+            "Find file containing needle reported back"
+        )
+    );
     replay.play(&mut lines, "\"type\":\"result\"");
     assert!(lines.next().is_none());
+    // The notification of its end that came after its report sets nothing
+    // apart again.
+    let notices: Vec<&str> = replay
+        .client
+        .items
+        .iter()
+        .filter(|item| item.kind == i32::from(Kind::Notice))
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(notices, [woke.as_str()]);
     replay.client.assert_settled();
     assert!(replay.client.state.background.is_empty());
     assert_eq!(tool_of(&replay, agent), &finished);
@@ -1946,6 +2102,31 @@ async fn a_background_subagent_runs_on_with_its_figures_and_its_report_is_no_use
             .text
             .starts_with("The file that contains \"needle\" is **`haystack.txt`**")
     );
+}
+
+/// A report that comes while the agent works is taken into its turn, and the
+/// session's record keeps it as an attachment: no notice sets it apart, live
+/// or read back.
+#[tokio::test]
+async fn a_report_taken_into_a_working_turn_sets_nothing_apart() {
+    let mut replay = ready();
+    let says = |id: &str, text: &str| {
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+            "id": id, "role": "assistant", "content": [{"type": "text", "text": text}]}})
+        .to_string()
+    };
+    replay.agent(&says("msg_w1", "Working on it."));
+    replay.agent(
+        &json!({"type": "user", "parent_tool_use_id": null, "uuid": "r1",
+            "isSynthetic": true, "isReplay": true,
+            "origin": {"kind": "peer", "senderTaskId": "t1", "name": "Explore",
+                "handback": true},
+            "message": {"role": "user", "content": "Another Claude session sent a message: ..."}})
+        .to_string(),
+    );
+    replay.agent(&says("msg_w2", "The agent is back."));
+    assert!(replay.client.item("woke-r1").is_none());
+    assert!(replay.client.item("msg_w2:0").is_some());
 }
 
 /// A background subagent whose end goes unsaid does not run for ever.
