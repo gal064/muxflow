@@ -10,14 +10,15 @@ tests, committed generated code, and the voice sidecar contracts.
 
 `.github/workflows/ci-full.yml` holds the Rust tests on macOS, too slow and too
 exposed to hosted macOS capacity for the gate. A release runs it after the
-macOS package and reports it, but the draft does not wait for it; run it by
-hand from the Actions tab before tagging if a change touches macOS-only code.
+macOS package and the draft waits for it; run it by hand from the Actions tab
+before tagging if a change touches macOS-only code.
 The release builds every package beside the CI gate, opens the installed Linux
 x86-64 package in an X window and launches the signed Mac app from its bundle,
-and drafts the release once the gate and the packages pass. When GitHub cancels
-a release job because no macOS runner was free, `rerun-on-capacity.yml` reruns
-the failed jobs, at most twice. The iOS simulator UI flows (`ios.yml`) run only
-by hand until their SSH fixture is reliable.
+and drafts the release once the gate, the macOS tests, the iOS simulator UI
+flows (`ios.yml`) and the packages pass. Every check a release runs holds it
+back; a check that cannot pass reliably is fixed or deleted, not reported and
+ignored. When GitHub cancels a release job because no macOS runner was free,
+`rerun-on-capacity.yml` reruns the failed jobs, at most twice.
 
 The Docker SSH suites, the transfer and scale matrices, performance, and
 packaged desktop journeys are in neither; they are the manual release-candidate
@@ -36,8 +37,8 @@ tag ending in `-ios` or `-ios-internal` uploads iOS, so it requires a fresh buil
 Ordinary tags skip iOS and can leave its build number unchanged. Reuse the exact existing artifact when retrying an upload. iOS
 marketing versions follow the shared version, but installed phones update
 independently through TestFlight. The unsigned simulator workflow proves
-neither signing nor availability to testers. It runs only by hand, from the
-Actions tab, until its SSH fixture is reliable.
+neither signing nor availability to testers. It runs inside `release.yml` (or
+by hand), and both the desktop draft and the TestFlight upload wait for it.
 
 Before publishing a release that bumps the protocol major, verify that its
 matching iOS build is actually available in the selected Apple distribution

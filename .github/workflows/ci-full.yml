@@ -1,6 +1,6 @@
 # The macOS tests, too slow and too exposed to hosted macOS capacity for the
 # merge gate in ci.yml. They run with a release (release.yml calls this after
-# its macOS package, and does not wait for them) or by hand from the Actions
+# its macOS package, and publishing waits for them) or by hand from the Actions
 # tab. The packages' launch smokes run in release.yml, on the packages
 # themselves.
 name: ci-full

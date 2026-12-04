@@ -60,16 +60,23 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  # The macOS tests the merge gate leaves out. Reported on the release run, but
-  # nothing waits for them. They start after the macOS package so they never
-  # take the macOS runner it needs; hosted macOS capacity is what stalls
-  # releases.
+  # Every check here holds back the release: a check nothing waits for is one
+  # nobody reads. The macOS tests the merge gate leaves out start after the
+  # macOS package, so they never take the macOS runner it needs; hosted macOS
+  # capacity is what stalls releases.
   ci-full:
     needs: [version, macos]
     uses: ./.github/workflows/ci-full.yml
 
+  # The unsigned simulator UI flows: the phone app against a real host over SSH.
+  ios-simulator:
+    needs: version
+    uses: ./.github/workflows/ios.yml
+    with:
+      testflight: false
+
   ios:
-    needs: [ci, version]
+    needs: [ci, version, ios-simulator]
     if: needs.version.outputs.ios_audience != 'none'
     uses: ./.github/workflows/ios.yml
     with:
@@ -311,7 +318,7 @@ jobs:
   publish:
     # Apple upload/processing is independent. Recover post-upload failures with
     # the retained IPA or distribution action without blocking the desktop draft.
-    needs: [version, ci, linux, macos, android]
+    needs: [version, ci, ci-full, ios-simulator, linux, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
