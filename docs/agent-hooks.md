@@ -316,10 +316,13 @@ restarts, so Claude's routine idle notification cannot misreport a long-running
 subagent as blocked.
 
 An experiment, being evaluated, holds notifications on Claude turns started by
-a background task: such a turn stays Working while a shell or monitor is still
-running, and the turn that ends with none left sends the completion. Turns the
-user started notify as usual. `UserPromptSubmit` retains only a boolean saying
-whether the prompt was Claude's background-task report, and never the prompt.
+a background task: such a turn goes Idle when it ends but sends no completion
+while a shell or monitor is still running, and the turn that ends with none left
+sends it. Turns the user started notify as usual. `UserPromptSubmit` retains
+only a boolean saying whether the prompt was Claude's background-task report,
+and never the prompt. Only the prompt that opens a turn decides who started it:
+Claude delivers a task's report into a turn that is still running as one more
+prompt, and that cannot turn the user's turn into a wakeup turn.
 Claude's routine idle notice does not read as blocked during such a turn.
 Each held turn is recorded in the diagnostics as `quiet_wakeup_held`. The
 reasoning, known costs and off switch are in

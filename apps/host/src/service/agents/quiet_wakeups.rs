@@ -7,9 +7,13 @@
 /// produced a stream of false ones.
 ///
 /// The rule: a turn the user started always notifies when it ends. A turn started
-/// by a background wakeup stays Working, with no notification, while background
-/// work is still running. The wakeup turn that ends with nothing left running
-/// sends the real "done".
+/// by a background wakeup goes Idle when it ends, like any other turn, but sends
+/// no notification while background work is still running. The wakeup turn that
+/// ends with nothing left running sends the real "done".
+///
+/// Only the prompt that opens a turn decides who started it. Claude delivers a
+/// background task's report into a turn that is still running as one more
+/// prompt, and that must not turn the user's turn into a wakeup turn.
 ///
 /// Why it looks at who started the turn: a running background shell can be a job
 /// the agent is waiting for or a dev server it forgot to stop, and Claude's hook
@@ -19,8 +23,8 @@
 /// Known costs to weigh while evaluating:
 /// - A turn that launches long work notifies once early, then again at the real
 ///   end.
-/// - If the last wakeup turn leaves only a forgotten server running, nothing
-///   notifies and the agent shows Working until the 24-hour stale limit.
+/// - If the last wakeup turn leaves only a forgotten server running, its "done"
+///   never comes. The agent still shows Idle.
 ///
 /// How to evaluate: every notification held back is recorded in the lifecycle
 /// diagnostics with the reason `quiet_wakeup_held`. Compare those against real
@@ -31,7 +35,7 @@
 /// read their inputs directly, so that this stays the only line to change.
 const ENABLED: bool = true;
 
-pub(super) fn stay_working(turn_started_by_wakeup: bool, background_work_left: bool) -> bool {
+pub(super) fn hold_completion(turn_started_by_wakeup: bool, background_work_left: bool) -> bool {
     ENABLED && turn_started_by_wakeup && background_work_left
 }
 
@@ -43,13 +47,13 @@ pub(super) fn ignore_idle_notice(turn_started_by_wakeup: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::stay_working;
+    use super::hold_completion;
 
     #[test]
-    fn only_a_wakeup_turn_with_work_left_stays_working() {
-        assert!(stay_working(true, true));
-        assert!(!stay_working(true, false));
-        assert!(!stay_working(false, true));
-        assert!(!stay_working(false, false));
+    fn only_a_wakeup_turn_with_work_left_holds_its_completion() {
+        assert!(hold_completion(true, true));
+        assert!(!hold_completion(true, false));
+        assert!(!hold_completion(false, true));
+        assert!(!hold_completion(false, false));
     }
 }

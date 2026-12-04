@@ -128,6 +128,10 @@ pub(super) struct StoredAgent {
     /// Used only by the `quiet_wakeups` experiment.
     #[serde(default)]
     pub claude_wakeup_turn: bool,
+    /// A Claude turn has started and its `Stop` has not arrived yet. A prompt
+    /// that arrives while it is open joins that turn instead of starting one.
+    #[serde(default)]
+    pub claude_turn_open: bool,
     /// Claude's parent raised the current block itself (a question or its own
     /// permission prompt). Its subagents keep firing tool hooks while it waits,
     /// so only the parent's own next event may resolve the block.
@@ -884,6 +888,7 @@ mod tests {
                 codex_terminal_subagent_turns: VecDeque::new(),
                 claude_has_running_subagent: false,
                 claude_wakeup_turn: false,
+                claude_turn_open: false,
                 claude_parent_blocked: false,
                 codex_running_subagents: BTreeMap::new(),
                 codex_subagent_capacity_exceeded: false,
