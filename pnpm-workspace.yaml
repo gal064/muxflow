@@ -16,4 +16,3 @@ allowBuilds:
 # Drop it if a later xterm release fixes this upstream.
 patchedDependencies:
   '@xterm/xterm@6.0.0': patches/@xterm__xterm@6.0.0.patch
-  react-native-reanimated@4.7.1: patches/react-native-reanimated@4.7.1.patch

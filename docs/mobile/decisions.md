@@ -45,7 +45,7 @@ towards the smallest change and written down here.
 | Android minSdk | 26 | **26** | Pinned through `expo-build-properties`; the RN 0.86 default is 24. |
 | Kotlin | bundled with the SDK's template | **2.2.20** | Expo SDK 57 default; not overridden. |
 
-**Upgraded 2026-11-21 to Expo SDK 58.0.26.** The upgrade brings React Native 0.88.1, React 19.3.0, react-native-webview 14.0.1, reanimated 4.7.1, gesture-handler 3.3.0, TypeScript 7.0.2, vitest 5.1.1, @bufbuild 2.17.0 / buf 1.75.0 and Android compileSdk 37. SDK 58 fixes the `expo-modules-jsi` Xcode 26 annotation upstream, so that patch is gone. The reanimated keyboard patch was ported to 4.7.1. `apps/mobile/package.json` is the source of truth; the table above records the original choice.
+**Upgraded 2026-11-21 to Expo SDK 58.0.26.** The upgrade brings React Native 0.88.1, React 19.3.0, react-native-webview 14.0.1, reanimated 4.7.1, gesture-handler 3.3.0, TypeScript 7.0.2, vitest 5.1.1, @bufbuild 2.17.0 / buf 1.75.0 and Android compileSdk 37. SDK 58 fixes the `expo-modules-jsi` Xcode 26 annotation upstream, so that patch is gone. The reanimated keyboard patch was ported to 4.7.1, then dropped on 2026-12-04: the chat and terminal take the keyboard from **react-native-keyboard-controller 1.25.0**, the version SDK 58 pins in `bundledNativeModules.json`, instead of Reanimated's `useAnimatedKeyboard`, which Reanimated deprecates in its favour. Reanimated's keyboard state could stay at an old height, leaving the chat's reply field floating mid-screen over a keyboard-sized gap. `apps/mobile/package.json` is the source of truth; the table above records the original choice.
 
 Every runtime dependency is pinned exactly (no `~`, no `^`) so that a fresh
 `pnpm install` on another machine resolves to the same tree.
@@ -245,6 +245,10 @@ release-gate item for M7, not a shipping path today.
   navigation-bar inset. `react-native-keyboard-controller` was tried first
   and segfaulted intermittently in Fabric's `MountingCoordinator` at
   startup; reanimated reads the same IME inset without a new native module.
+  *Superseded 2026-12-04:* Reanimated's keyboard state went stale (see the
+  SDK 58 note under M0), and Reanimated deprecates `useAnimatedKeyboard` for
+  keyboard-controller. The app moved to keyboard-controller 1.22.7 on RN 0.88,
+  the SDK 58 pin, after repeated emulator cold starts showed no crash.
 - **The Terminal screen owns one `TerminalController` per focus.**
   `useFocusEffect` starts it (init → size → select → resize → attach) and
   stops it on blur (focus cleared, then hide), so Terminal → Files → back is

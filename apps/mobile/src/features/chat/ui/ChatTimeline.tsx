@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { FlatList, Keyboard, PixelRatio, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ListRenderItemInfo, type NativeScrollEvent, type NativeSyntheticEvent, type ViewInstance } from "react-native";
 
 import { ChatItemKind, type ChatItem } from "../../../protocol/gen/chat_pb";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, typeScale } from "../../../ui/tokens";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { isStep } from "../steps";
 import { latestMark, type OlderState, type TimelineRow } from "../timelineRows";
@@ -445,15 +445,15 @@ const styles = StyleSheet.create({
   // The list is drawn turned over, and on Android mirrored too, so its own
   // padding stays the same on both sides and each cell carries the rest.
   content: { paddingVertical: 6 },
-  cell: { paddingHorizontal: 12, paddingVertical: 6 },
+  cell: { paddingHorizontal: 16, paddingVertical: 6 },
   // What sending the edit in progress removes.
-  cellDimmed: { opacity: 0.45, paddingHorizontal: 12, paddingVertical: 6 },
+  cellDimmed: { opacity: 0.45, paddingHorizontal: 16, paddingVertical: 6 },
   pressed: { opacity: 0.75 },
-  notice: { alignSelf: "center", color: colors.chromeFaint, fontSize: typeScale.meta, textAlign: "center" },
+  notice: { alignSelf: "center", color: colors.chromeDim, fontSize: chatText.meta, textAlign: "center" },
   olderFailed: { alignItems: "center", flexDirection: "row", justifyContent: "center", paddingVertical: 0 },
   // A touch outside the row goes to its neighbours, so the button itself is the full target.
   retryButton: { justifyContent: "center", minHeight: 44, paddingHorizontal: 8 },
-  retry: { color: colors.accent, fontSize: typeScale.meta, fontWeight: "600" },
+  retry: { color: colors.accent, fontSize: chatText.meta, fontWeight: "600" },
   latest: {
     alignItems: "center",
     backgroundColor: colors.chromeRaised,
@@ -492,8 +492,8 @@ const styles = StyleSheet.create({
   userPending: { opacity: 0.6 },
   // The message being edited, or the one whose sheet is open.
   userMarked: { backgroundColor: colors.accentWash, borderColor: colors.accent },
-  userText: { color: colors.chromeInkStrong, fontSize: typeScale.body, lineHeight: 20 },
+  userText: { color: colors.chromeInkStrong, fontSize: chatText.body, lineHeight: chatText.bodyLine },
   reply: { alignSelf: "stretch", gap: 2 },
   assistant: { alignSelf: "stretch" },
-  faint: { color: colors.chromeFaint, fontSize: typeScale.body },
+  faint: { color: colors.chromeDim, fontSize: chatText.body },
 });

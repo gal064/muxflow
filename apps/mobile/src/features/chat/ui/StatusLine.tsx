@@ -31,6 +31,6 @@ const styles = StyleSheet.create({
   line: { alignItems: "center", flexDirection: "row", gap: 8, minHeight: 30, paddingHorizontal: 14, paddingVertical: 4 },
   // The label gives way first: the time and the count stay whole.
   label: { color: colors.chromeDim, flexShrink: 1, fontSize: typeScale.rowSecondary, minWidth: 0 },
-  time: { color: colors.chromeFaint, flexShrink: 0, fontSize: typeScale.rowSecondary, fontVariant: ["tabular-nums"] },
-  steps: { color: colors.chromeFaint, flexShrink: 0, fontSize: typeScale.rowSecondary },
+  time: { color: colors.chromeDim, flexShrink: 0, fontSize: typeScale.rowSecondary, fontVariant: ["tabular-nums"] },
+  steps: { color: colors.chromeDim, flexShrink: 0, fontSize: typeScale.rowSecondary },
 });

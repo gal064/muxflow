@@ -10,6 +10,7 @@ describe("tokens", () => {
 
   it("exposes every token group through the default export", () => {
     expect(Object.keys(tokens).sort()).toEqual([
+      "chatText",
       "colors",
       "fixedChromeText",
       "fonts",
