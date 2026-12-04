@@ -1379,8 +1379,15 @@ impl Codex {
         if !finished && !matches!(string(source, "type"), "userMessage" | "contextCompaction") {
             self.release(false, out);
         }
-        // What the model says next answers the messages put in before it.
-        if !finished && string(source, "type") == "agentMessage" {
+        // What the model says or does next answers the messages put in
+        // before it: a stop then stops that, and sends nothing again. Its
+        // reasoning alone does not.
+        if !finished
+            && !matches!(
+                string(source, "type"),
+                "userMessage" | "contextCompaction" | "reasoning"
+            )
+        {
             self.steered.retain(|steered| !steered.echoed);
         }
         match (string(source, "type"), string(source, "tool")) {
@@ -1547,7 +1554,10 @@ impl Codex {
         // A message steered into a turn that was stopped before the model
         // answered it is sent again, ahead of what is held, as Stop is asked
         // to.
-        let stopped = std::mem::take(&mut self.stopping) && string(turn, "status") == "interrupted";
+        // A rewind goes back past them.
+        let stopped = std::mem::take(&mut self.stopping)
+            && string(turn, "status") == "interrupted"
+            && self.rewind.is_none();
         let unread: Vec<Held> = std::mem::take(&mut self.steered)
             .into_iter()
             .filter(|steered| stopped && steered.taken)
@@ -2437,9 +2447,9 @@ impl Dialect for Codex {
                 if !self.ready {
                     return Err(not_ready());
                 }
-                if self.turn.is_none() || !self.steered.iter().any(|steered| steered.taken) {
-                    return Ok(());
-                }
+                // A message held behind a built-in or a turn about to start
+                // is sent once the turn ends, and one being steered in is
+                // sent again: a stop is what has them answered now.
                 if self.runs_subagent() {
                     return Err(ChatError::new(
                         "chat_turn_busy",

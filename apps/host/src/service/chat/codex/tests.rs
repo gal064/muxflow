@@ -2388,10 +2388,6 @@ async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent
             .filter(|written| written["method"] == "turn/interrupt")
             .count()
     };
-    // Nothing waits: nothing is stopped.
-    replay.command(SessionCommand::SendNow).unwrap();
-    assert_eq!(interrupts(&replay), 0);
-
     let spawn = |status: &str, state: &str| {
         json!({"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
                "status": status, "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
@@ -2503,4 +2499,54 @@ async fn a_message_taken_or_only_reasoned_over_is_sent_again_after_a_stop() {
             "echoed: {echo}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_message_the_model_has_acted_on_is_not_sent_again_after_a_stop() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.send("m2", "also run the tests");
+    replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
+    let echoed = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
+                        "content": [{"type": "text", "text": "also run the tests"}]});
+    replay.agent(&item_event("item/completed", echoed));
+    // It runs them, with no word first: the stop stops that.
+    let tests = json!({"type": "commandExecution", "id": "c2", "status": "inProgress",
+                       "command": "cargo test"});
+    replay.agent(&item_event("item/started", tests));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "interrupted"}}});
+    replay.agent(&stopped.to_string());
+    let starts = replay
+        .written
+        .iter()
+        .filter(|written| written["method"] == "turn/start")
+        .count();
+    assert_eq!(starts, 1);
+}
+
+#[tokio::test]
+async fn send_now_stops_a_compaction_a_message_waits_behind() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("c1", "/compact");
+    replay.agent(&json!({"id": "@thread/compact/start", "result": {}}).to_string());
+    let started = json!({"method": "turn/started", "params": {"threadId": THREAD,
+        "turn": {"id": "k1", "rootTurnId": "k1"}}});
+    replay.agent(&started.to_string());
+    replay.send("m2", "and banana");
+    assert!(replay.client.item("m2").unwrap().queued);
+    replay.command(SessionCommand::SendNow).unwrap();
+    assert_eq!(
+        replay.last_asked("turn/interrupt")["params"],
+        json!({"threadId": THREAD, "turnId": "k1"})
+    );
+    let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "k1", "status": "interrupted"}}});
+    replay.agent(&stopped.to_string());
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "m2"
+    );
 }

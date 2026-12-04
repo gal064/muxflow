@@ -1283,7 +1283,7 @@ export enum ChatAction {
    * the agent can move it, and the turn is stopped only where nothing would
    * end with it. Where they can be taken only once the agent's current step
    * ends, they are answered then, and the request is refused with
-   * `chat_turn_busy` or a notice says so. Does nothing when no message waits.
+   * `chat_turn_busy` or a notice says so. Sent only while a message waits.
    *
    * @generated from enum value: CHAT_ACTION_SEND_NOW = 15;
    */
