@@ -2291,3 +2291,176 @@ async fn a_steered_message_is_queued_until_the_model_starts_its_next_item() {
     replay.agent(&item("item/started", says));
     assert!(!replay.client.item("m2").unwrap().queued);
 }
+
+/// Seen on 0.173.0: a message steered into a turn that is then stopped stays
+/// in it, unanswered, and one sent again under the same
+/// `clientUserMessageId` opens the next turn.
+#[tokio::test]
+async fn a_message_a_stop_cut_off_unread_is_sent_again_to_open_the_next_turn() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("m1", "run sleep 15");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    let exec = json!({"type": "commandExecution", "id": "exec", "status": "inProgress",
+                      "command": "sleep 15"});
+    replay.agent(&item_event("item/started", exec));
+    replay.send("m2", "and banana");
+    replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
+    let echoed = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
+                        "content": [{"type": "text", "text": "and banana"}]});
+    replay.agent(&item_event("item/started", echoed.clone()));
+    replay.agent(&item_event("item/completed", echoed));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    assert_eq!(
+        replay.last_asked("turn/interrupt")["params"],
+        json!({"threadId": THREAD, "turnId": "t1"})
+    );
+    let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "interrupted"}}});
+    replay.agent(&stopped.to_string());
+    let again = &replay.last_asked("turn/start")["params"];
+    assert_eq!(again["clientUserMessageId"], "m2");
+    assert_eq!(
+        again["input"],
+        json!([{"type": "text", "text": "and banana"}])
+    );
+    // Shown once, as the message the next turn answers.
+    assert_eq!(
+        replay
+            .client
+            .items
+            .iter()
+            .filter(|item| item.id == "m2")
+            .count(),
+        1
+    );
+    assert!(!replay.client.item("m2").unwrap().queued);
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t2"}}}).to_string());
+    let opened = json!({"method": "item/started", "params": {"threadId": THREAD, "turnId": "t2",
+        "item": {"type": "userMessage", "id": "u3", "clientId": "m2",
+                 "content": [{"type": "text", "text": "and banana"}]}}});
+    replay.agent(&opened.to_string());
+    let shown: Vec<&v1::ChatItem> = replay
+        .client
+        .items
+        .iter()
+        .filter(|item| item.id == "m2")
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].rewindable);
+}
+
+#[tokio::test]
+async fn a_message_read_before_the_stop_is_not_sent_again() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.send("m2", "and banana");
+    replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
+    let echoed = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
+                        "content": [{"type": "text", "text": "and banana"}]});
+    replay.agent(&item_event("item/completed", echoed));
+    // The model has gone on since: it read it.
+    replay.agent(&item_event(
+        "item/started",
+        json!({"type": "agentMessage", "id": "a1", "text": ""}),
+    ));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "interrupted"}}});
+    replay.agent(&stopped.to_string());
+    let starts = replay
+        .written
+        .iter()
+        .filter(|written| written["method"] == "turn/start")
+        .count();
+    assert_eq!(starts, 1);
+}
+
+#[tokio::test]
+async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    let interrupts = |replay: &Replay<Codex>| {
+        replay
+            .written
+            .iter()
+            .filter(|written| written["method"] == "turn/interrupt")
+            .count()
+    };
+    // Nothing waits: nothing is stopped.
+    replay.command(SessionCommand::SendNow).unwrap();
+    assert_eq!(interrupts(&replay), 0);
+
+    let spawn = |status: &str, state: &str| {
+        json!({"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
+               "status": status, "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
+               "prompt": "Look around", "agentsStates": {"sub-1": {"status": state}}})
+    };
+    replay.agent(&item_event(
+        "item/started",
+        spawn("inProgress", "pendingInit"),
+    ));
+    replay.agent(&item_event("item/completed", spawn("completed", "running")));
+    replay.send("m2", "and banana");
+    replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
+    let echoed = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
+                        "content": [{"type": "text", "text": "and banana"}]});
+    replay.agent(&item_event("item/completed", echoed));
+    let refused = replay.command(SessionCommand::SendNow).unwrap_err();
+    assert_eq!(refused.code, "chat_turn_busy");
+    assert_eq!(interrupts(&replay), 0);
+
+    // Its subagent done, the turn is stopped for the message, which is sent
+    // again.
+    let ended = json!({"method": "turn/completed", "params": {"threadId": "sub-1",
+        "turn": {"id": "s1", "status": "completed"}}});
+    replay.agent(&ended.to_string());
+    replay.command(SessionCommand::SendNow).unwrap();
+    assert_eq!(interrupts(&replay), 1);
+    let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "interrupted"}}});
+    replay.agent(&stopped.to_string());
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "m2"
+    );
+}
+
+#[tokio::test]
+async fn a_message_sent_again_after_a_stop_is_read_back_once() {
+    let mut replay = replay();
+    replay.connect(&tag(THREAD, Launch::default()));
+    initialized(&mut replay);
+    let user = |id: &str, client: &str, text: &str| {
+        json!({"type": "userMessage", "id": id, "clientId": client,
+               "content": [{"type": "text", "text": text}]})
+    };
+    let turns = json!([
+        {"id": "t1", "rootTurnId": "t1", "status": "interrupted", "items": [
+            user("u1", "m1", "go"), user("u2", "m2", "and banana"),
+        ]},
+        {"id": "t2", "rootTurnId": "t2", "status": "completed", "items": [
+            user("u3", "m2", "and banana"),
+            {"type": "agentMessage", "id": "a", "text": "Banana."},
+        ]},
+    ]);
+    replay.agent(
+        &json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
+        .to_string(),
+    );
+    let ids: Vec<&str> = replay
+        .client
+        .items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["m1", "t1-interrupted", "m2", "a"],
+        "{:#?}",
+        replay.client.outline()
+    );
+    assert!(replay.client.item("m2").unwrap().rewindable);
+}

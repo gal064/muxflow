@@ -285,6 +285,7 @@ fn dispatch(
             attachments,
         }),
         Action::Interrupt => command(SessionCommand::Interrupt),
+        Action::SendNow => command(SessionCommand::SendNow),
         // A missing answer is not a denial.
         Action::Answer => command(SessionCommand::Answer {
             request_id: request.request_id,

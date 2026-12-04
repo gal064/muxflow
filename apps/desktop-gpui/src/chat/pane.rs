@@ -1796,6 +1796,22 @@ impl ChatPane {
         cx.notify();
     }
 
+    /// Asks for the messages waiting behind the turn to be answered now,
+    /// ending nothing the agent runs. The turn may go on, taking them in, so
+    /// Stop stays Stop.
+    pub(super) fn send_now(&mut self, cx: &mut Context<Self>) {
+        let now = ChatRequest {
+            action: ChatAction::SendNow.into(),
+            ..Default::default()
+        };
+        self.notice = None;
+        self.send(now, cx, |this, result, cx| {
+            if let Err(error) = result {
+                this.refused(&error, cx);
+            }
+        });
+    }
+
     /// Asks the host to end the agent. The pane becomes a terminal, and this
     /// chat goes once the topology says so.
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {

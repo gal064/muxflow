@@ -1110,7 +1110,13 @@ impl ChatPane {
             timeline::doing(&self.chat.items)
         };
         let label: SharedString = doing.label.into();
-        let escape = self.escape_stops() && self.stopping.is_none();
+        let escape = (self.stoppable() && self.stopping.is_none()).then(|| {
+            if self.escape_sends_now() {
+                "Esc to send now"
+            } else {
+                "Esc to stop"
+            }
+        });
         let time = timeline::elapsed(self.elapsed(cx));
         v_flex()
             .id("chat-working")
@@ -1153,14 +1159,15 @@ impl ChatPane {
                                 .child(time),
                         )
                     })
-                    .when(escape, |line| {
+                    .when_some(escape, |line, escape| {
                         line.child(
                             div()
                                 .id("chat-working-escape")
                                 .test_support()
                                 .flex_none()
                                 .text_color(palette.chrome_faint)
-                                .child("· Esc to stop"),
+                                .aria_label(escape)
+                                .child(format!("· {escape}")),
                         )
                     }),
             )

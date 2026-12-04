@@ -1211,36 +1211,37 @@ fn escape_stops_the_agent_while_it_works(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn escape_leaves_a_running_command_to_stop_and_a_queued_message_says_it_waits(
-    cx: &mut TestAppContext,
-) {
-    let mut shell = shell(cx);
+fn escape_sends_a_queued_message_now_and_otherwise_stops_as_stop_does(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));
+    assert_eq!(shell.label("chat-working-escape"), "Esc to stop");
+    // A message sent behind the turn: Escape has it answered now, and stops
+    // nothing.
     let mut queued = item("u2", ChatItemKind::User, "Also the fixture.");
     queued.queued = true;
-    shell.chat(snapshot_in(
-        10,
-        state(ChatTurnState::Working),
-        vec![
-            item("u1", ChatItemKind::User, "Scrape the subreddits."),
-            with_status(
-                tool("c1", ChatToolKind::Command, "run", "bu root_reddit_r7"),
-                ChatToolStatus::Running,
-            ),
-            queued,
-        ],
-        "",
-    ));
-    // The message sent behind it leaves the working line saying what runs.
-    assert_eq!(shell.label("chat-working"), "Running bu root_reddit_r7…");
+    shell.chat(event(12, ChatChange::Item(queued.clone())));
     assert!(shell.shows("chat-queued-u2"));
-    assert!(!shell.shows("chat-queued-u1"));
-    // Escape does not stop the command, nor says it would.
-    assert!(!shell.shows("chat-working-escape"));
+    assert_eq!(shell.label("chat-working-escape"), "Esc to send now");
     shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::SendNow), 1);
     assert_eq!(shell.host.count(ChatAction::Interrupt), 0);
-    // Stop still does.
+    // Stop still stops.
     shell.click("chat-send");
     assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+
+    // Taken in, nothing waits: Escape is Stop, also while a command runs.
+    shell.chat(event(13, ChatChange::State(state(ChatTurnState::Idle))));
+    shell.chat(event(14, ChatChange::State(state(ChatTurnState::Working))));
+    queued.queued = false;
+    shell.chat(event(15, ChatChange::Updated(queued)));
+    let command = with_status(
+        tool("c1", ChatToolKind::Command, "run", "bu root_reddit_r7"),
+        ChatToolStatus::Running,
+    );
+    shell.chat(event(16, ChatChange::Item(command)));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 2);
+    assert_eq!(shell.host.count(ChatAction::SendNow), 1);
 }
 
 #[gpui_kit::test]
@@ -1286,7 +1287,6 @@ const AGAIN: &str = "Press Ctrl+C again to return to the terminal";
 fn ctrl_c_stops_the_agent_and_a_second_press_returns_to_the_terminal(cx: &mut TestAppContext) {
     let mut shell = open(cx);
     shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));
-    // Even while a command runs, which Escape leaves alone.
     shell.press("ctrl-c");
     assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
     assert!(shell.named(AGAIN));

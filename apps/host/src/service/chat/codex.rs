@@ -264,6 +264,7 @@ struct Rewind {
     reverting: bool,
 }
 
+#[derive(Clone)]
 struct Held {
     text: String,
     item_id: String,
@@ -343,6 +344,12 @@ pub(super) struct Codex {
     speed_chosen: bool,
     /// Stop was asked for a turn that has no id yet.
     stop_wanted: bool,
+    /// Stop was asked for the turn that runs.
+    stopping: bool,
+    /// The messages steered into the turn that runs, in the order sent. One
+    /// Codex has put in the turn and the model has not read by the time a
+    /// Stop ends it would go unanswered: it is sent again, to open the next.
+    steered: Vec<Held>,
     /// The user messages shown as queued, by item id, as last shown. True once
     /// Codex has put one in the turn: the model reads it when it next starts
     /// an item.
@@ -1115,6 +1122,12 @@ impl Codex {
                     }
                 }
                 let entered = string(source, "type") == "enteredReviewMode";
+                // A message a Stop cut off before the model read it was sent
+                // again, under the same id, to open the next turn: it is
+                // shown once, where it was answered.
+                if item.kind == i32::from(Kind::User) {
+                    timeline.retain(|held| held.id != item.id);
+                }
                 if inner {
                     reviews.entry(root).or_default().push(item);
                 } else {
@@ -1305,6 +1318,7 @@ impl Codex {
                 "threadId": self.thread, "expectedTurnId": turn, "input": input,
                 "clientUserMessageId": held.item_id,
             });
+            self.steered.push(held.clone());
             return self.request("turn/steer", params, Asked::Steer(held), out);
         }
         let options = self.state.options.clone().unwrap_or_default();
@@ -1505,6 +1519,17 @@ impl Codex {
         self.pending.clear();
         self.state.compacting = false;
         self.state.turns_ended += 1;
+        // A message put in a turn that was stopped before the model read it
+        // is sent again, ahead of what is held, as Stop is asked to.
+        let stopped = std::mem::take(&mut self.stopping) && string(turn, "status") == "interrupted";
+        let queued = &self.queued;
+        let unread: Vec<Held> = std::mem::take(&mut self.steered)
+            .into_iter()
+            .filter(|held| stopped && queued.get(&held.item_id).is_some_and(|(echoed, _)| *echoed))
+            .collect();
+        for held in unread.into_iter().rev() {
+            self.held.push_front(held);
+        }
         // What the turn took in, it read or never will. What is still held
         // waits on for the next turn.
         self.release(false, out);
@@ -1890,6 +1915,8 @@ impl Codex {
             // Nothing is steered into a built-in's turn: a refusal that comes
             // during one is about the turn before.
             Asked::Steer(held) if failed && (self.turn.is_none() || self.command_turn) => {
+                self.steered
+                    .retain(|steered| steered.item_id != held.item_id);
                 if self.starting || self.command_turn {
                     self.held.push_front(held);
                 } else {
@@ -1897,6 +1924,8 @@ impl Codex {
                 }
             }
             Asked::Steer(held) if failed => {
+                self.steered
+                    .retain(|steered| steered.item_id != held.item_id);
                 self.unqueue(&held.item_id, out);
                 let text = "The message could not join the turn that is running.";
                 self.notice(format!("request-{id}-failed"), text, out);
@@ -1920,11 +1949,37 @@ impl Codex {
         }
     }
 
+    /// Stops the turn that runs, or the one about to, once the agent has
+    /// named it.
+    fn interrupt(&mut self, out: &mut Output) {
+        if let Some(turn) = self.turn.clone() {
+            self.stopping = true;
+            let params = json!({"threadId": self.thread, "turnId": turn});
+            self.request("turn/interrupt", params, Asked::Other, out);
+        } else if self.starting {
+            self.stop_wanted = true;
+        }
+    }
+
+    /// A subagent the turn that runs spawned still runs: stopping the turn
+    /// would end it.
+    fn runs_subagent(&self) -> bool {
+        let turns = [self.turn.as_deref(), self.root.as_deref()];
+        self.agents.iter().any(|(thread, row)| {
+            items::is_running(row)
+                && self
+                    .spawned_in
+                    .get(thread)
+                    .is_some_and(|turn| turns.contains(&Some(turn.as_str())))
+        })
+    }
+
     /// Sends the stop that was asked for before the turn had an id.
     fn stop_if_wanted(&mut self, out: &mut Output) {
         if std::mem::take(&mut self.stop_wanted)
             && let Some(turn) = self.turn.clone()
         {
+            self.stopping = true;
             let params = json!({"threadId": self.thread, "turnId": turn});
             self.request("turn/interrupt", params, Asked::Other, out);
         }
@@ -2238,6 +2293,8 @@ impl Dialect for Codex {
         // thread says where it stands when it is opened again.
         self.rewind = None;
         self.stop_wanted = false;
+        self.stopping = false;
+        self.steered.clear();
         // A request the agent waited on is not known to have been answered:
         // losing the link is no word that the agent stopped waiting.
         self.reported_blocked = false;
@@ -2333,13 +2390,27 @@ impl Dialect for Codex {
                 if !self.ready {
                     return Err(not_ready());
                 }
-                if let Some(turn) = self.turn.clone() {
-                    let params = json!({"threadId": self.thread, "turnId": turn});
-                    self.request("turn/interrupt", params, Asked::Other, out);
-                } else if self.starting {
-                    // A turn can be stopped once the agent has named it.
-                    self.stop_wanted = true;
+                self.interrupt(out);
+                Ok(())
+            }
+            // A message steered into the turn is read when the model's
+            // current step ends. Stopping the turn has it answered at once,
+            // and is sent again: a command runs on past a stopped turn, in
+            // the background, but a subagent the turn spawned ends with it.
+            SessionCommand::SendNow => {
+                if !self.ready {
+                    return Err(not_ready());
                 }
+                if self.turn.is_none() || !self.queued.values().any(|(echoed, _)| *echoed) {
+                    return Ok(());
+                }
+                if self.runs_subagent() {
+                    return Err(ChatError::new(
+                        "chat_turn_busy",
+                        "The agent reads your message once its current step ends. Sending it now would end its subagent.",
+                    ));
+                }
+                self.interrupt(out);
                 Ok(())
             }
             SessionCommand::Answer { request_id, answer } => self.answer(&request_id, &answer, out),
@@ -2479,6 +2550,8 @@ impl Dialect for Codex {
         self.command_turn = false;
         self.starting = false;
         self.stop_wanted = false;
+        self.stopping = false;
+        self.steered.clear();
         self.pending.clear();
         self.held.clear();
         // Nothing waits on an agent that has ended.
