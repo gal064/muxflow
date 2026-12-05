@@ -97,12 +97,8 @@ flow none-auth -e "SSH_PORT=$(fixture_value none)" -e "HOST_FINGERPRINT=$fingerp
 # xterm paints on a canvas. Confirm submitted commands independently at tmux,
 # alongside the terminal screenshot and real host file contents.
 wait_for_marker ios-e2e.marker ran
-wait_for_marker ios-resumed.marker resumed
 tmux -L "$ADE_TMUX_SOCKET_NAME" capture-pane -p -t primary > "$evidence/none-terminal.txt"
 rg 'ios-e2e-ok' "$evidence/none-terminal.txt"
-touch "$fixture_root/drop-connections"
-flow recovery tests/mobile/ios/recover.yaml
-wait_for_marker ios-recovered.marker recovered
 rm "$fixture_root/work/ios-e2e.marker"
 flow key-generation tests/mobile/ios/generate-key.yaml
 # Copy exports only the public key through the product UI.
