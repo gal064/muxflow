@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use super::{
     FONT_SIZE, LINE_HEIGHT, LiveStyle, LiveView, caret_bounds, cell_ring, heading_padding,
-    heading_scale, paint_task, task_box, wide,
+    heading_scale, paint_task, painted_caret, task_box, wide,
 };
 use crate::edit::Segment;
 use crate::find;
@@ -835,6 +835,7 @@ impl Element for Viewport {
                 let mask = frame
                     .clip_at(rect.center().y)
                     .map(|bounds| ContentMask { bounds });
+                let rect = painted_caret(rect, window.scale_factor());
                 window.with_content_mask(mask, |window| {
                     window.paint_quad(fill(rect, self.style.ink_strong))
                 });
