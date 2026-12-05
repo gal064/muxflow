@@ -173,6 +173,7 @@ impl Held {
         item.attachments = self.attachments.iter().map(Attached::wire).collect();
         item.at_unix_millis = super::now_unix_millis();
         item.queued = queued;
+        item.rewindable = !queued;
         item
     }
 }
@@ -220,6 +221,8 @@ pub(super) struct OpenCode {
     reasoning: Option<String>,
     /// The plan item, as the agent's plan updates replace it.
     plan: Option<String>,
+    /// Tools still running and text still streaming, by item id.
+    open: BTreeMap<String, v1::ChatItem>,
     next_item: u64,
     agents: BTreeMap<String, AgentRow>,
 }
@@ -372,8 +375,7 @@ impl Dialect for OpenCode {
     fn disconnected(&mut self, out: &mut Out<Job>) {
         self.ready = false;
         self.turn = None;
-        self.assistant = None;
-        self.reasoning = None;
+        self.finalize_open(out);
         self.reported_blocked = false;
         self.state.connection = Connection::Connecting.into();
         self.publish_state(out);
@@ -432,6 +434,7 @@ impl OpenCode {
                 }
                 Asked::Prompt => {
                     self.turn = None;
+                    self.finalize_open(out);
                     self.notice(out, message);
                     self.after_turn(false, out);
                 }
@@ -696,11 +699,10 @@ impl OpenCode {
         self.turn = None;
         let stopped = self.stop_wanted;
         self.stop_wanted = false;
-        self.assistant = None;
-        self.reasoning = None;
+        self.finalize_open(out);
         self.state.turns_ended += 1;
         if result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
-            self.notice(out, "Interrupted.");
+            self.notice(out, "Interrupted");
         }
         self.after_turn(stopped, out);
     }
@@ -867,10 +869,7 @@ impl OpenCode {
                     return;
                 }
                 let id = self.assistant_item(out);
-                out.publish(Change::Delta(v1::ChatItemDelta {
-                    item_id: id,
-                    text_append: text.to_owned(),
-                }));
+                self.stream_delta(&id, text, out);
             }
             "thought_chunk" => {
                 let text = update
@@ -881,10 +880,7 @@ impl OpenCode {
                     return;
                 }
                 let id = self.reasoning_item(out);
-                out.publish(Change::Delta(v1::ChatItemDelta {
-                    item_id: id,
-                    text_append: text.to_owned(),
-                }));
+                self.stream_delta(&id, text, out);
             }
             "tool_call" => self.tool_call(update, out),
             "tool_call_update" => self.tool_call_update(update, out),
@@ -928,28 +924,36 @@ impl OpenCode {
         if let Some(id) = &self.assistant {
             return id.clone();
         }
-        self.next_item += 1;
-        let id = format!("oc-a{}", self.next_item);
-        let mut item = items::text(id.clone(), Kind::Assistant, String::new());
-        item.streaming = true;
-        item.at_unix_millis = super::now_unix_millis();
-        out.publish(Change::Item(item));
-        self.assistant = Some(id.clone());
-        id
+        self.streaming_item(Kind::Assistant, "oc-a", out)
     }
 
     fn reasoning_item(&mut self, out: &mut Out<Job>) -> String {
         if let Some(id) = &self.reasoning {
             return id.clone();
         }
+        self.streaming_item(Kind::Reasoning, "oc-r", out)
+    }
+
+    fn streaming_item(&mut self, kind: Kind, prefix: &str, out: &mut Out<Job>) -> String {
         self.next_item += 1;
-        let id = format!("oc-r{}", self.next_item);
-        let mut item = items::text(id.clone(), Kind::Reasoning, String::new());
+        let id = format!("{prefix}{}", self.next_item);
+        let mut item = items::text(id.clone(), kind, String::new());
         item.streaming = true;
         item.at_unix_millis = super::now_unix_millis();
+        self.open.insert(id.clone(), item.clone());
         out.publish(Change::Item(item));
-        self.reasoning = Some(id.clone());
         id
+    }
+
+    /// One streamed text delta, kept in the open copy so the turn can end it.
+    fn stream_delta(&mut self, id: &str, text: &str, out: &mut Out<Job>) {
+        if let Some(item) = self.open.get_mut(id) {
+            item.text.push_str(text);
+        }
+        out.publish(Change::Delta(v1::ChatItemDelta {
+            item_id: id.to_owned(),
+            text_append: text.to_owned(),
+        }));
     }
 
     /// A tool call the agent starts: one row, as ACP names it.
@@ -978,19 +982,17 @@ impl OpenCode {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         );
+        self.track(&item);
         out.publish(Change::Item(item));
     }
 
-    /// A tool call the agent moves on: its row changes.
+    /// A tool call the agent moves on: its row changes, whole.
     fn tool_call_update(&mut self, update: &Value, out: &mut Out<Job>) {
         let Some(tool_call_id) = update.get("toolCallId").and_then(Value::as_str) else {
             return;
         };
-        let mut item = v1::ChatItem {
-            id: tool_call_id.to_owned(),
-            kind: Kind::Tool.into(),
-            tool: Some(v1::ChatTool::default()),
-            ..Default::default()
+        let Some(mut item) = self.open.get(tool_call_id).cloned() else {
+            return;
         };
         let mut changed = false;
         if let Some(status) = update.get("status").and_then(Value::as_str) {
@@ -1017,6 +1019,7 @@ impl OpenCode {
             changed = true;
         }
         if changed {
+            self.track(&item);
             out.publish(Change::Updated(item));
         }
     }
@@ -1040,15 +1043,21 @@ impl OpenCode {
         if text.is_empty() {
             return;
         }
-        let id = self.plan.take();
-        let id = id.unwrap_or_else(|| {
-            self.next_item += 1;
-            format!("oc-p{}", self.next_item)
-        });
-        self.plan = Some(id.clone());
+        let fresh = self.plan.is_none();
+        let id = self
+            .plan
+            .get_or_insert_with(|| {
+                self.next_item += 1;
+                format!("oc-p{}", self.next_item)
+            })
+            .clone();
         let mut item = items::text(id, Kind::Assistant, text);
         item.at_unix_millis = super::now_unix_millis();
-        out.publish(Change::Item(item));
+        if fresh {
+            out.publish(Change::Item(item));
+        } else {
+            out.publish(Change::Updated(item));
+        }
     }
 
     /// One child-session update: the subagent rows.
@@ -1071,13 +1080,18 @@ impl OpenCode {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let ended = matches!(status, "completed" | "failed" | "interrupted");
+                let fresh = !self.agents.contains_key(child);
                 let row = self.agents.entry(child.to_owned()).or_default();
                 if ended {
                     row.ended = true;
                 }
                 let mut item = agent_row(child, title, ended, row.tool_uses);
                 item.at_unix_millis = super::now_unix_millis();
-                out.publish(Change::Updated(item));
+                if fresh {
+                    out.publish(Change::Item(item));
+                } else {
+                    out.publish(Change::Updated(item));
+                }
                 self.sync_agents(out);
             }
             "update" => {
@@ -1115,6 +1129,26 @@ impl OpenCode {
             .collect();
         self.state.background = running;
         self.publish_state(out);
+    }
+
+    /// Keeps `item` among the open ones while it streams or runs.
+    fn track(&mut self, item: &v1::ChatItem) {
+        if item.streaming || items::is_running(item) {
+            self.open.insert(item.id.clone(), item.clone());
+        } else {
+            self.open.remove(&item.id);
+        }
+    }
+
+    /// Ends everything still streaming or running: the turn is over.
+    fn finalize_open(&mut self, out: &mut Out<Job>) {
+        let open = std::mem::take(&mut self.open);
+        for (_, mut item) in open {
+            items::stop(&mut item);
+            out.publish(Change::Updated(item));
+        }
+        self.assistant = None;
+        self.reasoning = None;
     }
 
     fn notice(&mut self, out: &mut Out<Job>, text: &str) {

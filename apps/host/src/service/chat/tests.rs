@@ -1743,8 +1743,14 @@ fn tests_get_the_scripted_provider_alone_and_a_real_build_gets_it_by_its_switch(
             .collect();
         ids
     };
-    assert_eq!(registered(false, None), ["claude-code", "codex", "opencode"]);
-    assert_eq!(registered(false, Some("0")), ["claude-code", "codex", "opencode"]);
+    assert_eq!(
+        registered(false, None),
+        ["claude-code", "codex", "opencode"]
+    );
+    assert_eq!(
+        registered(false, Some("0")),
+        ["claude-code", "codex", "opencode"]
+    );
     assert_eq!(
         registered(false, Some("1")),
         ["claude-code", "codex", "opencode", "scripted"]
