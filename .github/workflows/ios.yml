@@ -28,7 +28,8 @@ on:
         type: string
         default: ''
   # No push, schedule or pull_request trigger: the simulator UI flows run as part
-  # of a release (release.yml calls this with testflight: false) or by hand.
+  # of a release (release.yml calls this with testflight: false, and both the
+  # draft and the TestFlight upload wait for them) or by hand.
 
 permissions:
   contents: read

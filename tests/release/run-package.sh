@@ -4,7 +4,7 @@ set -euo pipefail
 # Builds the package twice and exercises install, upgrade and uninstall.
 # Run it on the release baseline (Ubuntu 24.04): verify-package.sh refuses a
 # desktop that needs a newer glibc, so it stops at once on a newer
-# distribution. CI's `linux-package` job covers that check;
+# distribution. The release's Linux x86_64 job covers that check;
 # release/linux/build-and-install.sh is the local build for a newer machine.
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
