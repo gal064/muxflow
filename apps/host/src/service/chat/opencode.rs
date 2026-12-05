@@ -90,13 +90,13 @@ impl ChatProvider for OpenCodeProvider {
 
     fn launch(&self, arguments: &[String], _resumed: Option<&str>) -> Option<Launch> {
         let read = Arguments::read(arguments, OPTIONS)?;
-        let mut words = read.positional.iter().map(String::as_str);
-        if words.any(|word| SUBCOMMANDS.contains(&word)) {
+        let positional: Vec<&str> = read.positional.iter().map(String::as_str).collect();
+        if positional.iter().any(|word| SUBCOMMANDS.contains(word)) {
             return None;
         }
         // A project directory as the first word is the terminal's own; the
         // chat reads no positionals.
-        if words.next().is_some() {
+        if !positional.is_empty() {
             return None;
         }
         let resume = match read.value("--session") {
@@ -967,13 +967,15 @@ impl OpenCode {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         );
-        let title = update
-            .get("title")
-            .and_then(Value::as_str)
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| tool_verb(kind));
-        let detail = tool_detail(update);
-        let mut item = items::tool(tool_call_id, kind, title, detail);
+        let title = tool_verb(kind);
+        let detail = tool_detail(update).or_else(|| {
+            update
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned)
+        });
+        let mut item = items::tool(tool_call_id, kind, title, detail.unwrap_or_default());
         item.at_unix_millis = super::now_unix_millis();
         apply_status(
             &mut item,
@@ -997,14 +999,6 @@ impl OpenCode {
         let mut changed = false;
         if let Some(status) = update.get("status").and_then(Value::as_str) {
             apply_status(&mut item, status);
-            changed = true;
-        }
-        if let Some(title) = update
-            .get("title")
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-        {
-            item.tool.as_mut().expect("set").title = title.to_owned();
             changed = true;
         }
         if let Some(output) = update
@@ -1249,7 +1243,7 @@ fn tool_verb(kind: ToolKind) -> &'static str {
 }
 
 /// What the row acted on: the call's input, in a line.
-fn tool_detail(update: &Value) -> String {
+fn tool_detail(update: &Value) -> Option<String> {
     for field in ["rawInput", "input"] {
         if let Some(value) = update.get(field) {
             let text = match value {
@@ -1258,11 +1252,11 @@ fn tool_detail(update: &Value) -> String {
             };
             let one_line = text.lines().next().unwrap_or_default().trim().to_owned();
             if !one_line.is_empty() {
-                return one_line.chars().take(200).collect();
+                return Some(one_line.chars().take(200).collect());
             }
         }
     }
-    String::new()
+    None
 }
 
 fn apply_status(item: &mut v1::ChatItem, status: &str) {
@@ -1360,3 +1354,6 @@ fn pending_request(pending: &Pending) -> v1::ChatPendingRequest {
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests;
