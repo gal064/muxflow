@@ -584,7 +584,6 @@ impl OpenCode {
             capabilities: Some(self.provider_capabilities()),
             models: self.models.clone(),
             commands: self.commands.clone(),
-            ..Default::default()
         }));
     }
 
@@ -909,10 +908,10 @@ impl OpenCode {
                 self.publish_catalog(out);
             }
             "session_info_update" => {
-                if let Some(title) = update.get("title").and_then(Value::as_str) {
-                    if !title.is_empty() {
-                        out.name(title);
-                    }
+                if let Some(title) = update.get("title").and_then(Value::as_str)
+                    && !title.is_empty()
+                {
+                    out.name(title);
                 }
             }
             _ => {}
@@ -1094,10 +1093,10 @@ impl OpenCode {
                 let Some(row) = self.agents.get_mut(child) else {
                     return;
                 };
-                if let Some(inner) = params.get("update") {
-                    if inner.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call") {
-                        row.tool_uses += 1;
-                    }
+                if let Some(inner) = params.get("update")
+                    && inner.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")
+                {
+                    row.tool_uses += 1;
                 }
                 let mut item = agent_row(child, title, row.ended, row.tool_uses);
                 item.at_unix_millis = super::now_unix_millis();
@@ -1161,7 +1160,7 @@ impl OpenCode {
             Turn::Idle
         };
         self.state.turn = turn.into();
-        self.state.pending = self.pending.front().map(|pending| pending_request(pending));
+        self.state.pending = self.pending.front().map(pending_request);
         self.state.native_session_id.clone_from(&self.session);
         self.state.pane_id = out.pane_id().to_owned();
         self.state.adapter_id = ADAPTER_ID.to_owned();
@@ -1338,7 +1337,6 @@ fn pending_request(pending: &Pending) -> v1::ChatPendingRequest {
                 options,
                 multi_select: property.get("type").and_then(Value::as_str) == Some("array"),
                 allow_other: true,
-                ..Default::default()
             });
         }
     }
