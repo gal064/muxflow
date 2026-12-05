@@ -34,6 +34,7 @@ mod codex;
 mod convert;
 mod items;
 mod naming;
+mod opencode;
 mod pane;
 mod processes;
 mod provider;
@@ -1242,6 +1243,7 @@ fn registered_providers(
     if !test_build {
         providers.push(Arc::new(claude::ClaudeProvider));
         providers.push(Arc::new(codex::CodexProvider));
+        providers.push(Arc::new(opencode::OpenCodeProvider));
     }
     if test_build || scripted::enabled(scripted_switch) {
         providers.push(Arc::new(scripted::ScriptedProvider::new(step)));
