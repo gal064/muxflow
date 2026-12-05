@@ -280,21 +280,15 @@ fn each_item_of_a_thread_is_drawn_as_the_row_of_its_kind() {
             "done"
         )
     );
+    // A subagent's start is its row, named by the last part of its path.
     assert_eq!(
-        row(
-            json!({"type": "collabAgentToolCall", "id": "a", "tool": "spawnAgent",
-                   "prompt": "Find the callers", "status": "completed"}),
-            true
-        ),
-        expect(
-            ToolKind::Subagent,
-            "agent",
-            "Find the callers",
-            Status::Ok,
-            "done"
-        )
+        row(sub_agent("a", "started", "sub-1"), true),
+        expect(ToolKind::Subagent, "agent", "t777", Status::Running, "")
     );
-    // Waiting on a subagent is no row of its own.
+    // What follows its start is no row of its own, nor is a collab call.
+    for kind in ["interacted", "interrupted", "completed"] {
+        assert!(thread_item(&sub_agent("b", kind, "sub-1"), true).is_none());
+    }
     assert!(
         thread_item(
             &json!({"type": "collabAgentToolCall", "id": "w", "tool": "wait",
@@ -1126,6 +1120,13 @@ fn item_event(method: &str, item: Value) -> String {
         .to_string()
 }
 
+/// A `subAgentActivity` item of `kind` for the subagent on `thread`, as
+/// 0.174.0 sends one: an id of its own, and the subagent's path.
+fn sub_agent(id: &str, kind: &str, thread: &str) -> Value {
+    json!({"type": "subAgentActivity", "id": id, "kind": kind, "agentThreadId": thread,
+           "agentPath": "/root/t777", "model": null, "reasoningEffort": null})
+}
+
 #[tokio::test]
 async fn compacting_is_said_while_it_runs_and_its_notice_comes_when_it_has() {
     let (mut replay, _lines) = opened(Launch::default());
@@ -1159,31 +1160,18 @@ async fn compacting_is_said_while_it_runs_and_its_notice_comes_when_it_has() {
 }
 
 #[tokio::test]
-async fn a_subagent_is_its_spawns_row_and_the_calls_after_it_say_how_it_is() {
+async fn a_subagent_is_its_starts_row_and_the_activities_after_it_say_how_it_is() {
     let (mut replay, _lines) = opened(Launch::default());
     replay.send("m1", "go");
     replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
-    let call = |id: &str, tool: &str, status: &str, state: &str| {
-        json!({"type": "collabAgentToolCall", "id": id, "tool": tool, "status": status,
-               "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
-               "prompt": if tool == "spawnAgent" { "Find where uploads are staged\nand list each caller" } else { "" },
-               "agentsStates": {"sub-1": {"status": state}}})
-    };
     replay.agent(&item_event(
         "item/started",
-        call("spawn", "spawnAgent", "inProgress", "pendingInit"),
-    ));
-    replay.agent(&item_event(
-        "item/completed",
-        call("spawn", "spawnAgent", "completed", "running"),
+        sub_agent("spawn", "started", "sub-1"),
     ));
     let row = |replay: &Replay<Codex>| replay.client.item("spawn").unwrap().tool.clone().unwrap();
     let spawned = row(&replay);
     assert_eq!(spawned.kind, i32::from(ToolKind::Subagent));
-    assert_eq!(
-        spawned.detail,
-        "Find where uploads are staged\nand list each caller"
-    );
+    assert_eq!(spawned.detail, "t777");
     // Codex names no type and counts nothing: the line under it is its state.
     assert_eq!(
         (
@@ -1191,35 +1179,64 @@ async fn a_subagent_is_its_spawns_row_and_the_calls_after_it_say_how_it_is() {
             spawned.activity.as_str(),
             spawned.agent_type.as_str()
         ),
-        (i32::from(Status::Running), "running", "")
+        (i32::from(Status::Running), "starting", "")
     );
     assert_eq!((spawned.tool_uses, spawned.tokens), (0, 0));
 
-    // Waiting on it is no row; its end is the spawn's.
-    replay.agent(&item_event(
-        "item/started",
-        call("wait-1", "wait", "inProgress", "running"),
-    ));
-    assert!(replay.client.item("wait-1").is_none());
+    // Its start seen again, as it ends, does not undo what its thread said.
+    let theirs = json!({"method": "turn/started", "params": {"threadId": "sub-1",
+        "turn": {"id": "s1"}}});
+    replay.agent(&theirs.to_string());
     replay.agent(&item_event(
         "item/completed",
-        call("wait-1", "wait", "completed", "completed"),
+        sub_agent("spawn", "started", "sub-1"),
     ));
-    assert!(replay.client.item("wait-1").is_none());
-    let done = row(&replay);
+    assert_eq!(row(&replay).activity, "running");
+
+    // Each activity after it is no row, and says how it is now.
+    let state = |replay: &Replay<Codex>| {
+        let tool = row(replay);
+        (tool.status, tool.result_summary, tool.activity)
+    };
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("done-1", "completed", "sub-1"),
+    ));
+    assert!(replay.client.item("done-1").is_none());
     assert_eq!(
-        (
-            done.status,
-            done.result_summary.as_str(),
-            done.activity.as_str()
-        ),
-        (i32::from(Status::Ok), "done", "")
+        state(&replay),
+        (i32::from(Status::Ok), "done".into(), String::new())
     );
-    // A call about a subagent this chat never saw spawned changes nothing.
-    let stranger = json!({"type": "collabAgentToolCall", "id": "w2", "tool": "wait",
-        "status": "completed", "receiverThreadIds": ["sub-9"],
-        "agentsStates": {"sub-9": {"status": "errored"}}});
-    replay.agent(&item_event("item/completed", stranger));
+    // Written to once it ended, it need not wake: its own thread says so.
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("talk-1", "interacted", "sub-1"),
+    ));
+    assert_eq!(
+        state(&replay),
+        (i32::from(Status::Ok), "done".into(), String::new())
+    );
+    let woke = json!({"method": "turn/started", "params": {"threadId": "sub-1",
+        "turn": {"id": "s2"}}});
+    replay.agent(&woke.to_string());
+    assert_eq!(
+        state(&replay),
+        (i32::from(Status::Running), String::new(), "running".into())
+    );
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("stop-1", "interrupted", "sub-1"),
+    ));
+    assert_eq!(
+        state(&replay),
+        (i32::from(Status::Failed), "stopped".into(), String::new())
+    );
+
+    // An activity of a subagent this chat never saw start changes nothing.
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("w2", "completed", "sub-9"),
+    ));
     assert!(replay.client.item("w2").is_none());
     let completed = json!({"method": "turn/completed", "params": {
         "threadId": THREAD, "turn": {"id": "t1", "status": "completed"}}});
@@ -1244,9 +1261,7 @@ async fn a_subagents_own_thread_says_what_it_does_and_when_it_ends() {
     let (mut replay, _lines) = opened(Launch::default());
     replay.send("m1", "go");
     replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
-    let spawn = json!({"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
-        "status": "completed", "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
-        "prompt": "List the files", "agentsStates": {"sub-1": {"status": "pendingInit"}}});
+    let spawn = sub_agent("spawn", "started", "sub-1");
     replay.agent(&item_event("item/completed", spawn));
     let tasks = |replay: &Replay<Codex>| {
         replay
@@ -1267,7 +1282,7 @@ async fn a_subagents_own_thread_says_what_it_does_and_when_it_ends() {
     let listed = vec![(
         "spawn".to_owned(),
         i32::from(v1::ChatTaskKind::Subagent),
-        "List the files".to_owned(),
+        "t777".to_owned(),
         false,
     )];
     assert_eq!(tasks(&replay), listed);
@@ -1551,9 +1566,7 @@ async fn a_rewind_past_a_subagents_turn_forgets_it() {
     let echoed = json!({"type": "userMessage", "id": "server", "clientId": "m1",
         "content": [{"type": "text", "text": "go"}]});
     replay.agent(&item_event("item/completed", echoed));
-    let spawn = json!({"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
-        "status": "completed", "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
-        "prompt": "Look around", "agentsStates": {"sub-1": {"status": "running"}}});
+    let spawn = sub_agent("spawn", "started", "sub-1");
     replay.agent(&item_event("item/completed", spawn));
     let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD,
         "turn": {"id": "t1", "status": "completed"}}});
@@ -1578,21 +1591,20 @@ async fn a_rewind_past_a_subagents_turn_forgets_it() {
     assert!(replay.client.item("spawn").is_none());
 }
 
-/// Stopping the turn stops its subagents: their rows and pills end with it.
+/// Stopping the turn leaves its subagents working, as 0.173.0 does: their
+/// rows and pills end when they do.
 #[tokio::test]
-async fn an_interrupted_turn_ends_its_subagents_rows() {
+async fn an_interrupted_turn_leaves_its_subagents_running() {
     let (mut replay, _lines) = opened(Launch::default());
     replay.send("m1", "go");
     replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
-    let spawn = json!({"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
-        "status": "completed", "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
-        "prompt": "Look around\nthen report", "agentsStates": {"sub-1": {"status": "running"}}});
+    let spawn = sub_agent("spawn", "started", "sub-1");
     replay.agent(&item_event("item/completed", spawn));
-    assert_eq!(replay.client.state.background[0].description, "Look around");
+    assert_eq!(replay.client.state.background[0].description, "t777");
     let interrupted = json!({"method": "turn/completed", "params": {"threadId": THREAD,
         "turn": {"id": "t1", "status": "interrupted"}}});
     replay.agent(&interrupted.to_string());
-    assert!(replay.client.state.background.is_empty());
+    assert_eq!(replay.client.state.background.len(), 1);
     let status = |replay: &Replay<Codex>| {
         replay
             .client
@@ -1603,12 +1615,14 @@ async fn an_interrupted_turn_ends_its_subagents_rows() {
             .unwrap()
             .status
     };
-    assert_ne!(status(&replay), i32::from(Status::Running));
-    // What its thread says after that changes nothing here.
-    let late = json!({"method": "turn/completed", "params": {"threadId": "sub-1",
-        "turn": {"id": "s1", "status": "completed"}}});
-    replay.agent(&late.to_string());
-    assert_ne!(status(&replay), i32::from(Status::Ok));
+    assert_eq!(status(&replay), i32::from(Status::Running));
+    // Its end comes as an activity of the stopped turn.
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("done", "completed", "sub-1"),
+    ));
+    assert_eq!(status(&replay), i32::from(Status::Ok));
+    assert!(replay.client.state.background.is_empty());
 }
 
 /// Warnings are shown once each; a model switched mid-turn and a retry are
@@ -2181,6 +2195,51 @@ async fn a_review_never_entered_keeps_its_steps_where_it_ran() {
     assert_eq!(ids, ["c", "m", "u"], "{:#?}", replay.client.outline());
 }
 
+/// Read back, a subagent of a turn that is over is stopped unless an
+/// activity after it says it ended: one that died has no end written. One
+/// still working says its end on its own thread.
+#[tokio::test]
+async fn a_subagent_read_back_ends_as_its_activities_or_its_thread_say() {
+    let mut replay = replay();
+    replay.connect(&tag(THREAD, Launch::default()));
+    initialized(&mut replay);
+    let turns = json!([
+        {"id": "t1", "status": "completed", "items": [
+            sub_agent("a", "started", "sub-a"),
+            sub_agent("b", "started", "sub-b"),
+        ]},
+        {"id": "t2", "status": "completed", "items": [
+            sub_agent("a-done", "completed", "sub-a"),
+        ]},
+    ]);
+    replay.agent(
+        &json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
+        .to_string(),
+    );
+    let ids: Vec<&str> = replay
+        .client
+        .items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "b"], "{:#?}", replay.client.outline());
+    let status = |replay: &Replay<Codex>, id: &str| {
+        replay.client.item(id).unwrap().tool.clone().unwrap().status
+    };
+    assert_eq!(
+        ["a", "b"].map(|id| status(&replay, id)),
+        [Status::Ok, Status::Failed].map(i32::from)
+    );
+    assert!(replay.client.state.background.is_empty());
+
+    // Its own thread's end reaches it.
+    let ended = json!({"method": "turn/completed", "params": {"threadId": "sub-b",
+        "turn": {"id": "s1", "status": "completed"}}});
+    replay.agent(&ended.to_string());
+    assert_eq!(status(&replay, "b"), i32::from(Status::Ok));
+}
+
 #[tokio::test]
 async fn a_message_too_late_for_its_turn_waits_for_a_command_starting_meanwhile() {
     let (mut replay, _lines) = opened(Launch::default());
@@ -2430,7 +2489,7 @@ async fn a_message_read_before_the_stop_is_not_sent_again() {
 }
 
 #[tokio::test]
-async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent() {
+async fn send_now_stops_the_turn_for_a_steered_message_and_its_subagent_works_on() {
     let (mut replay, _lines) = opened(Launch::default());
     replay.send("m1", "go");
     replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
@@ -2441,30 +2500,19 @@ async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent
             .filter(|written| written["method"] == "turn/interrupt")
             .count()
     };
-    let spawn = |status: &str, state: &str| {
-        json!({"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
-               "status": status, "senderThreadId": THREAD, "receiverThreadIds": ["sub-1"],
-               "prompt": "Look around", "agentsStates": {"sub-1": {"status": state}}})
-    };
+    let spawn = sub_agent("spawn", "started", "sub-1");
+    replay.agent(&item_event("item/started", spawn.clone()));
+    replay.agent(&item_event("item/completed", spawn));
     replay.agent(&item_event(
-        "item/started",
-        spawn("inProgress", "pendingInit"),
+        "item/completed",
+        sub_agent("spawn-2", "started", "sub-2"),
     ));
-    replay.agent(&item_event("item/completed", spawn("completed", "running")));
     replay.send("m2", "and banana");
     replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
     let echoed = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
                         "content": [{"type": "text", "text": "and banana"}]});
     replay.agent(&item_event("item/completed", echoed));
-    let refused = replay.command(SessionCommand::SendNow).unwrap_err();
-    assert_eq!(refused.code, "chat_turn_busy");
-    assert_eq!(interrupts(&replay), 0);
-
-    // Its subagent done, the turn is stopped for the message, which is sent
-    // again.
-    let ended = json!({"method": "turn/completed", "params": {"threadId": "sub-1",
-        "turn": {"id": "s1", "status": "completed"}}});
-    replay.agent(&ended.to_string());
+    // A running subagent does not hold the stop back: it outlives the turn.
     replay.command(SessionCommand::SendNow).unwrap();
     assert_eq!(interrupts(&replay), 1);
     // A step the model starts before the stop lands is no answer to it.
@@ -2473,6 +2521,13 @@ async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent
         json!({"type": "reasoning", "id": "r1", "summary": [], "content": []}),
     ));
     assert!(!replay.client.item("m2").unwrap().queued);
+    // Nor is a subagent's end, which Codex starts as an item of the turn.
+    let ended = sub_agent("subagent-completed-s2", "completed", "sub-2");
+    replay.agent(&item_event("item/started", ended));
+    let status = |replay: &Replay<Codex>, id: &str| {
+        replay.client.item(id).unwrap().tool.clone().unwrap().status
+    };
+    assert_eq!(status(&replay, "spawn-2"), i32::from(Status::Ok));
     let stopped = json!({"method": "turn/completed", "params": {"threadId": THREAD,
         "turn": {"id": "t1", "status": "interrupted"}}});
     replay.agent(&stopped.to_string());
@@ -2480,6 +2535,7 @@ async fn send_now_stops_the_turn_for_a_steered_message_but_never_ends_a_subagent
         replay.last_asked("turn/start")["params"]["clientUserMessageId"],
         "m2"
     );
+    assert_eq!(status(&replay, "spawn"), i32::from(Status::Running));
 }
 
 #[tokio::test]

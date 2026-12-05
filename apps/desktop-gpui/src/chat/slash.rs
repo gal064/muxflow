@@ -128,7 +128,11 @@ pub fn suggestions<'a>(catalog: &'a ChatCatalog, query: &Query) -> Vec<&'a ChatC
         .filter_map(|command| Some((section(command), rank(command, query)?, command)))
         .collect();
     ranked.sort_by_key(|(section, (tier, score), _)| {
-        (*section == Section::Skills, *tier, std::cmp::Reverse(*score))
+        (
+            *section == Section::Skills,
+            *tier,
+            std::cmp::Reverse(*score),
+        )
     });
     ranked.into_iter().map(|(_, _, command)| command).collect()
 }
