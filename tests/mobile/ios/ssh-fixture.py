@@ -18,6 +18,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--directory", required=True)
 parser.add_argument("--host-binary")
 args = parser.parse_args()
+trace_lock = threading.Lock()
+
+
+def trace(message):
+    stamp = time.strftime("%H:%M:%S", time.gmtime()) + f".{int(time.time() * 1000) % 1000:03d}"
+    with trace_lock:
+        print(f"{stamp} {message}", flush=True)
 directory = Path(args.directory)
 directory.mkdir(parents=True, exist_ok=True)
 host_key = paramiko.RSAKey.generate(2048)
@@ -60,33 +67,43 @@ class Server(paramiko.ServerInterface):
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
     def check_channel_exec_request(self, channel, command):
+        trace(f"exec chan={channel.get_id()} {command[:60]!r}")
         if self.mode == "silent":
             self.silent = True
         def execute():
             if args.host_binary and command == b"$HOME/.local/bin/muxflow-host bridge --stdio":
                 process = subprocess.Popen([args.host_binary, "bridge", "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=os.environ.copy())
+                # Every chunk relayed, timestamped, so a request the phone says
+                # it sent can be placed on one side of this fixture or the other.
+                lane = f"bridge pid={process.pid} chan={channel.get_id()}"
+                trace(f"{lane} started")
                 def input_bytes():
                     try:
                         while data := channel.recv(65536):
+                            trace(f"{lane} phone->bridge {len(data)}")
                             process.stdin.write(data)
                             process.stdin.flush()
                     finally:
+                        trace(f"{lane} phone->bridge eof")
                         process.stdin.close()
-                def output_bytes(stream, send):
+                def output_bytes(stream, send, name):
                     try:
                         while data := stream.read1(65536):
                             send(data)
-                    except (OSError, EOFError):
-                        pass
+                            trace(f"{lane} {name} {len(data)}")
+                    except (OSError, EOFError) as error:
+                        trace(f"{lane} {name} failed {error!r}")
+                    trace(f"{lane} {name} eof")
                 threading.Thread(target=input_bytes, daemon=True).start()
-                output = threading.Thread(target=output_bytes, args=(process.stdout, channel.sendall), daemon=True)
-                diagnostic = threading.Thread(target=output_bytes, args=(process.stderr, channel.sendall_stderr), daemon=True)
+                output = threading.Thread(target=output_bytes, args=(process.stdout, channel.sendall, "bridge->phone"), daemon=True)
+                diagnostic = threading.Thread(target=output_bytes, args=(process.stderr, channel.sendall_stderr, "bridge-stderr->phone"), daemon=True)
                 output.start(); diagnostic.start()
                 try:
                     status = process.wait(timeout=300)
                 except subprocess.TimeoutExpired:
                     process.kill(); status = process.wait()
                 output.join(timeout=5); diagnostic.join(timeout=5)
+                trace(f"{lane} exited {status}")
                 if not channel.closed:
                     channel.send_exit_status(status)
             elif command in [b"rekey-same", b"rekey-changed"]:
@@ -139,6 +156,7 @@ for mode in ["none", "publickey", "delayed-none", "silent", "delayed-open"]:
                             threading.Timer(20, lambda: super(FixtureTransport, self)._send_message(message)).start()
                             return
                     super()._send_message(message)
+            trace(f"{mode} session from {client.getpeername()}")
             transport = FixtureTransport(client)
             transport.add_server_key(host_key)
             with transport_lock:
@@ -152,6 +170,7 @@ for mode in ["none", "publickey", "delayed-none", "silent", "delayed-open"]:
                         channels.append(channel)
                     channels = [item for item in channels if not item.closed]
             finally:
+                trace(f"{mode} session ended active={transport.is_active()}")
                 transport.close()
                 with transport_lock:
                     active_transports.discard(transport)
