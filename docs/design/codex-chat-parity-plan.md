@@ -131,8 +131,8 @@ root, otherwise a review would leave it working for good.
 
 **Design.** Everything goes onto existing wire fields.
 
-- `subagents: BTreeMap<thread_id, item_id>`, filled from the spawn's
-  `receiverThreadIds[0]` (as `remember_agent` does today).
+- `subagents: BTreeMap<thread_id, item_id>`, filled from the
+  `subAgentActivity` item of kind `started` and its `agentThreadId`.
 - Notifications for a known subagent thread are routed to `subagent_event`
   instead of being dropped:
   - `item/started` → `activity` ("Running `cargo test`", "Editing a.rs",
@@ -143,9 +143,10 @@ root, otherwise a review would leave it working for good.
 - A running subagent goes into `state.background` as a `SUBAGENT` task
   (description = the row's title, `stoppable: false`). The desktop's
   existing accent pill and list then work unchanged.
-- `turn_completed` no longer stops rows of subagents that are still running.
-  They end by their own `turn/completed`, a collab call that says they have
-  ended, or when the agent process ends.
+- `turn_completed` no longer stops rows of subagents that are still running,
+  also when the turn was stopped. They end by their own `turn/completed`, a
+  `subAgentActivity` of kind `completed` or `interrupted`, or when the agent
+  process ends.
 - Republishing goes through the existing 50 ms window, so a busy subagent
   does not flood the link.
 - Stop: `collab interruptAgent` is a tool of the model's, not a client
@@ -156,6 +157,15 @@ root, otherwise a review would leave it working for good.
 the same connection, under the subagent's thread. It sends no `thread/started`
 for it and no `subAgentActivity` item, so there is no agent type to show: the
 row reads as the prompt it was given.
+
+**Multi-agent v2 (seen on 0.167 to 0.174).** It sends no
+`collabAgentToolCall` for a spawn. The parent's thread carries a
+`subAgentActivity` item per start, message, interrupt and end, each with an
+id of its own, the subagent's `agentThreadId` and its `agentPath`. The row
+is made from the start and named by the last part of the path, as the item
+holds no prompt. A message does not wake a subagent; its own `turn/started`
+does. A subagent works on past a parent turn that was stopped. Read back,
+a subagent of an ended turn with no end written is shown stopped.
 
 **Tests.** Composed from the recorded shapes (the recording holds local
 paths and is not checked in). The row gets activity and rising figures,
