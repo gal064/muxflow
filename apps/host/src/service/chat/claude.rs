@@ -2535,21 +2535,29 @@ impl Dialect for Claude {
                 if waits && self.held.len() >= MAX_HELD {
                     return Err(not_ready());
                 }
-                // A skill named with `$` at the start is one the agent takes
-                // with a slash. Which of its commands are skills it says only
-                // in its first turn: until then any of them counts. Elsewhere in a
-                // message it has no way to be handed one, and reads the name
-                // as text.
+                // The agent takes a skill only as a slash at the start: one
+                // named there with `$` is sent with a slash, and the first one
+                // named with `$` elsewhere goes in front of the whole message,
+                // which it then reads as the skill's arguments. Which of its
+                // commands are skills it says only in its first turn: until
+                // then any of them counts at the start, and none elsewhere,
+                // where a built-in's name, as `$context` in code, is too
+                // likely a word of the message.
                 let is_skill = |name: &str| match self.skills.is_empty() {
                     true => self.commands.iter().any(|command| command.name == name),
                     false => self.skills.contains(name),
                 };
-                let text = match text.strip_prefix('$') {
-                    Some(rest)
+                let named = super::dollar_names(&text)
+                    .find(|name| self.skills.contains(*name))
+                    .map(str::to_owned);
+                let text = match (text.strip_prefix('$'), named) {
+                    (Some(rest), _)
                         if is_skill(rest.split(char::is_whitespace).next().unwrap_or(rest)) =>
                     {
                         format!("/{rest}")
                     }
+                    // A message that is a command already takes no other.
+                    (_, Some(name)) if !text.starts_with('/') => format!("/{name} {text}"),
                     _ => text,
                 };
                 let uuid = message_uuid(&item_id);

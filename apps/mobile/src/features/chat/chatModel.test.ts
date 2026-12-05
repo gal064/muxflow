@@ -179,6 +179,18 @@ describe("the slash list", () => {
     expect(slashMatches(unmarked, "$c").flatMap((group) => group.commands.map((command) => command.name))).toEqual(["clear", "compact"]);
   });
 
+  it("finds a command by its description, after every name match", () => {
+    const names = (draft: string) => slashMatches(catalog(), draft).flatMap((group) => group.commands.map((command) => command.name));
+    expect(names("/fork")).toEqual(["btw", "side"]);
+    expect(names("/side")).toEqual(["side", "btw"]);
+    expect(names("see $bugs")).toEqual(["code-review"]);
+    expect(names("$program")).toEqual(["diagnose-crash"]);
+    // A description is not searched for a short query or a number.
+    expect(names("$co")).toEqual(["code-review"]);
+    expect(names("costs $100")).toEqual([]);
+    expect(names("on my $BUGS")).toEqual([]);
+  });
+
   it("lists nothing for a dollar when the agent takes no `$`, and the slash list still has the skills", () => {
     expect(slashMatches(catalog(), "look at this with $c", false)).toEqual([]);
     expect(slashMatches(catalog(), "$", false)).toEqual([]);

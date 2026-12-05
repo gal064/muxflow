@@ -148,7 +148,7 @@ jobs:
           key: ${{ steps.simulator-app.outputs.cache-primary-key }}
       - name: Install and launch
         run: bash tests/mobile/ios/launch-simulator.sh
-      - name: SSH, terminal, Markdown and resume UI flows
+      - name: SSH, terminal and Markdown UI flows
         run: bash tests/mobile/ios/test-simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()

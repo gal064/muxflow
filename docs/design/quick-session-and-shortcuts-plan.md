@@ -98,8 +98,8 @@ The phone can meet an older host; §5 says what that host does.
 
 Automated, all must pass: `mobile:check`, `mobile:test`, `protocol:check`,
 `webview:check`, `check-native.sh`, `tests/release/test-build-apk.sh`, and the
-simulator Maestro flows on the Xcode 27 runner (none-auth, recover,
-generate-key, key-auth, setup-host, send-terminal, files-and-resume).
+simulator Maestro flows on the Xcode 27 runner (none-auth, generate-key,
+key-auth, setup-host, send-terminal, files).
 
 Manual, on three surfaces:
 

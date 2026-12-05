@@ -34,7 +34,9 @@ and read and message it as a terminal pane.
 Its transcript is the reliable source in both modes.
 
 - Claude Code: `~/.claude/projects/*/<session-id>.jsonl`
-- Codex: `find ~/.codex/sessions -name "*<session-id>.jsonl"`
+- Codex: `ls -tr $(find ~/.codex/sessions -name "*<session-id>*.jsonl")`.
+  A long session continues in `…_<segment-id>.jsonl` files, each holding only
+  what came after the one before: the last one listed has the latest turns.
 - pi: `ls ~/.pi/agent/sessions/*/*_<session-id>.jsonl`
 - OpenCode: `opencode session export <session-id>` prints the session as JSON
   (`.messages`); its store is a database, not files.

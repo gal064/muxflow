@@ -76,8 +76,38 @@ pub fn query(text: &str, cursor: usize) -> Option<Query<'_>> {
     })
 }
 
-/// What the query offers: commands, then skills, each best match first and in
-/// the catalog's order where equal.
+/// The shortest word looked for in descriptions too, which must also start
+/// with a letter and not be all capitals: a shorter one, a price or a shell
+/// variable (`$USER`) is in too many of them, and Enter takes the list's first
+/// entry.
+const MIN_DESCRIBED_WORD: usize = 3;
+
+/// How `command` matches the query, best first: by its name, then by its
+/// description. Equal ranks are ordered by score, highest first.
+fn rank(command: &ChatCommand, query: &Query) -> Option<(u8, i64)> {
+    let word = query.word.to_lowercase();
+    if query.skill {
+        // A `$` is in ordinary text too (`$PATH`, a price): the name must hold
+        // the word as typed, not just its letters in order.
+        let name = command.name.to_lowercase();
+        if name.starts_with(&word) {
+            return Some((0, 0));
+        }
+        if name.contains(&word) {
+            return Some((1, 0));
+        }
+    } else if let Some(found) = fuzzy_match(&command.name, query.word) {
+        return Some((0, found.score));
+    }
+    let described = word.chars().count() >= MIN_DESCRIBED_WORD
+        && word.starts_with(char::is_alphabetic)
+        && query.word.chars().any(char::is_lowercase)
+        && command.description.to_lowercase().contains(&word);
+    described.then_some((2, 0))
+}
+
+/// What the query offers: commands, then skills, each matched by name before
+/// description, best match first and in the catalog's order where equal.
 pub fn suggestions<'a>(catalog: &'a ChatCatalog, query: &Query) -> Vec<&'a ChatCommand> {
     // An agent that has not said yet which of its commands are skills is
     // asked for any of them.
@@ -91,24 +121,18 @@ pub fn suggestions<'a>(catalog: &'a ChatCatalog, query: &Query) -> Vec<&'a ChatC
         ChatCommandKind::Muxflow => false,
         _ => !marked,
     };
-    let mut ranked: Vec<(Section, i64, &ChatCommand)> = catalog
+    let mut ranked: Vec<(Section, (u8, i64), &ChatCommand)> = catalog
         .commands
         .iter()
         .filter(offered)
-        .filter_map(|command| {
-            // A `$` is in ordinary text too (`$PATH`, a price): only a name
-            // that starts as it does is offered for one.
-            let score = if query.skill {
-                let name = command.name.to_lowercase();
-                name.starts_with(&query.word.to_lowercase()).then_some(0)?
-            } else {
-                fuzzy_match(&command.name, query.word)?.score
-            };
-            Some((section(command), score, command))
-        })
+        .filter_map(|command| Some((section(command), rank(command, query)?, command)))
         .collect();
-    ranked.sort_by_key(|(section, score, _)| {
-        (*section == Section::Skills, std::cmp::Reverse(*score))
+    ranked.sort_by_key(|(section, (tier, score), _)| {
+        (
+            *section == Section::Skills,
+            *tier,
+            std::cmp::Reverse(*score),
+        )
     });
     ranked.into_iter().map(|(_, _, command)| command).collect()
 }
@@ -133,18 +157,32 @@ mod tests {
     use super::*;
 
     fn catalog() -> ChatCatalog {
-        let command = |name: &str, kind: ChatCommandKind| ChatCommand {
+        let command = |name: &str, kind: ChatCommandKind, description: &str| ChatCommand {
             name: name.into(),
             kind: kind.into(),
+            description: description.into(),
             ..Default::default()
         };
         ChatCatalog {
             commands: vec![
-                command("code-review", ChatCommandKind::Skill),
-                command("compact", ChatCommandKind::Command),
-                command("clear", ChatCommandKind::Command),
-                command("btw", ChatCommandKind::Muxflow),
-                command("diagnose-crash", ChatCommandKind::Skill),
+                command(
+                    "code-review",
+                    ChatCommandKind::Skill,
+                    "Review the diff and triage findings",
+                ),
+                command("compact", ChatCommandKind::Command, "Free up context"),
+                command("clear", ChatCommandKind::Command, ""),
+                command("btw", ChatCommandKind::Muxflow, "Ask a side question"),
+                command(
+                    "diagnose-crash",
+                    ChatCommandKind::Skill,
+                    "Read a core dump in 100 ms",
+                ),
+                command(
+                    "email-triage",
+                    ChatCommandKind::Skill,
+                    "Clean up the Gmail inbox",
+                ),
             ],
             ..Default::default()
         }
@@ -193,8 +231,23 @@ mod tests {
             .into_iter()
             .map(|command| command.name.as_str())
             .collect();
-        assert_eq!(names, ["code-review"]);
-        assert!(suggestions(&marked, &query("my $rev", 7).unwrap()).is_empty());
+        assert_eq!(names, ["code-review", "diagnose-crash"]);
+        let named = |text: &str| -> Vec<String> {
+            suggestions(&marked, &query(text, text.len()).unwrap())
+                .into_iter()
+                .map(|command| command.name.clone())
+                .collect()
+        };
+        // Inside the name, or in the description; a name ranks first.
+        assert_eq!(named("my $rev"), ["code-review"]);
+        assert_eq!(named("see $inbox"), ["email-triage"]);
+        assert_eq!(named("$rea"), ["diagnose-crash"]);
+        assert_eq!(named("$tri"), ["email-triage", "code-review"]);
+        // A description is not searched for a short word or a number.
+        assert_eq!(named("$co"), ["code-review"]);
+        assert!(named("costs $100").is_empty());
+        assert!(named("on my $INBOX").is_empty());
+        assert!(named("$xyz").is_empty());
 
         // No skill is marked: the agent's own commands stand in.
         let mut unmarked = catalog();
@@ -212,7 +265,14 @@ mod tests {
     fn commands_come_before_skills_in_the_catalogs_order() {
         assert_eq!(
             names(""),
-            ["compact", "clear", "btw", "code-review", "diagnose-crash"]
+            [
+                "compact",
+                "clear",
+                "btw",
+                "code-review",
+                "diagnose-crash",
+                "email-triage"
+            ]
         );
     }
 
@@ -221,6 +281,15 @@ mod tests {
         assert_eq!(names("co"), ["compact", "code-review"]);
         assert_eq!(names("cr"), ["clear", "code-review", "diagnose-crash"]);
         assert!(names("zz").is_empty());
+    }
+
+    #[test]
+    fn a_description_matches_after_every_name() {
+        assert_eq!(names("inbox"), ["email-triage"]);
+        assert_eq!(names("context"), ["compact"]);
+        assert_eq!(names("side"), ["btw"]);
+        assert_eq!(names("tri"), ["email-triage", "code-review"]);
+        assert_eq!(names("revi"), ["code-review"]);
     }
 
     #[test]

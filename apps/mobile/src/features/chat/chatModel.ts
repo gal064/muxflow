@@ -322,11 +322,32 @@ export const SLASH_LIST_LIMIT = 30;
 const SKILL_WORD = /(?:^|\s)\$(\S*)$/;
 
 /**
+ * The shortest query looked for in descriptions too, which must also start
+ * with a letter and not be all capitals: a shorter one, a price or a shell
+ * variable (`$USER`) is in too many of them.
+ */
+const MIN_DESCRIBED_QUERY = 3;
+
+/** How `command` matches what was typed, best first: name prefix, inside the name, then description. */
+function matchRank(command: ChatCommand, typed: string): number | null {
+  const query = typed.toLowerCase();
+  const at = command.name.toLowerCase().indexOf(query);
+  if (at >= 0) return at === 0 ? 0 : 1;
+  const described =
+    query.length >= MIN_DESCRIBED_QUERY &&
+    /^\p{L}/u.test(query) &&
+    /\p{Ll}/u.test(typed) &&
+    command.description.toLowerCase().includes(query);
+  return described ? 2 : null;
+}
+
+/**
  * The composer's list for `draft`. A slash followed by a name and nothing
  * after it lists the commands and skills; a `$` in the last word, anywhere in
  * the message, lists the skills. Prefix matches rank before matches inside
- * the name. Muxflow's entries need a provider that can fork. Without
- * `dollarSkills` (a terminal's agent that has no `$` of its own) a `$` lists nothing.
+ * the name, and those before matches in the description. Muxflow's entries
+ * need a provider that can fork. Without `dollarSkills` (a terminal's agent
+ * that has no `$` of its own) a `$` lists nothing.
  */
 export function slashMatches(catalog: ChatCatalog | undefined, draft: string, dollarSkills = true): CommandGroup[] {
   if (!catalog) return [];
@@ -335,7 +356,7 @@ export function slashMatches(catalog: ChatCatalog | undefined, draft: string, do
   const match = slash ?? skill;
   if (!match) return [];
   const sigil = skill ? "$" : "/";
-  const query = match[1]!.toLowerCase();
+  const typed = match[1]!;
   const canFork = catalog.capabilities?.fork === true;
   // An agent that has not said yet which of its commands are skills is asked
   // for any of them.
@@ -346,9 +367,9 @@ export function slashMatches(catalog: ChatCatalog | undefined, draft: string, do
   };
   const ranked = catalog.commands
     .filter(offered)
-    .map((command) => ({ command, at: command.name.toLowerCase().indexOf(query) }))
-    .filter((entry) => entry.at >= 0)
-    .sort((a, b) => Number(a.at !== 0) - Number(b.at !== 0) || a.command.name.localeCompare(b.command.name))
+    .map((command) => ({ command, rank: matchRank(command, typed) }))
+    .filter((entry): entry is { command: ChatCommand; rank: number } => entry.rank !== null)
+    .sort((a, b) => a.rank - b.rank || a.command.name.localeCompare(b.command.name))
     .slice(0, SLASH_LIST_LIMIT)
     .map((entry) => entry.command);
   const groups: CommandGroup[] = [];
