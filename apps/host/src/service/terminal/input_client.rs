@@ -217,10 +217,14 @@ impl PersistentInputClient {
             .ok_or_else(|| anyhow::anyhow!("terminal input fence timed out during admission"))?;
         match receiver.recv_timeout(remaining) {
             Ok(result) => result.map_err(anyhow::Error::msg),
-            Err(_) => {
-                self.failed.store(true, Ordering::Release);
-                bail!("terminal input fence timed out")
-            }
+            // Only the operation waiting on the fence fails. A slow tmux is not
+            // a dead client: the queued input still commits, in order, and the
+            // dispatcher answers an abandoned barrier harmlessly. Marking the
+            // client failed here refused every later keystroke until the pane
+            // was attached again, so one busy moment lost a typed Enter. A
+            // client that really died is caught by its reader and process
+            // watchers.
+            Err(_) => bail!("terminal input fence timed out"),
         }
     }
 
@@ -819,6 +823,48 @@ mod tests {
         let _ = output_one.wait();
         let _ = output_two.kill();
         let _ = output_two.wait();
+    }
+
+    /// A sidecar too slow for one fence is still alive: the fence fails, the
+    /// queued input commits once it resumes, and the next keystroke is taken.
+    /// This used to mark the client failed and refuse every later input until
+    /// the pane was attached again.
+    #[test]
+    fn a_fence_that_times_out_leaves_a_slow_sidecar_taking_input() {
+        let fixture = TmuxFixture::new();
+        fixture.successful(&["new-session", "-d", "-s", "one", "exec bash --norc"]);
+        let session = fixture.id("session", "one");
+        let pane = fixture.id("pane", "one");
+        let mut input = start_fixture_client(&fixture, &session);
+        let child_pid = input.child.lock().unwrap().id().to_string();
+        let signal = |name: &str| {
+            assert!(
+                Command::new("kill")
+                    .args([name, &child_pid])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        signal("-STOP");
+        input
+            .send_input(
+                &pane,
+                b"printf 'ADE_TYPED_WHILE_SLOW\\n'",
+                InputDelivery::Keys,
+                Default::default(),
+            )
+            .unwrap();
+        let error = input.fence().unwrap_err().to_string();
+        assert!(error.contains("fence timed out"), "{error}");
+        assert!(input.is_ready(), "a slow sidecar is not a dead one");
+        signal("-CONT");
+
+        input
+            .send_input(&pane, b"\r", InputDelivery::Keys, Default::default())
+            .unwrap();
+        input.fence().unwrap();
+        fixture.wait_until(|| fixture.capture_occurrences(&pane, "ADE_TYPED_WHILE_SLOW") >= 2);
     }
 
     #[test]
