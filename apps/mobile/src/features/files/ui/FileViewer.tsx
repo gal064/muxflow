@@ -11,6 +11,7 @@ import { useStore } from "zustand";
 
 import { colors, fonts, radii, terminalTheme, typeScale } from "../../../ui/tokens";
 import { externalLinkTarget, markdownNavigationStaysInApp } from "../../../ui/externalLinks";
+import { log } from "../../../session/log";
 import { MARKDOWN_HTML } from "../../../webview/markdownBundle";
 import { relativeToRoot, subtitleFor } from "../activeRoot";
 import { filesStore } from "../filesStore";
@@ -214,6 +215,7 @@ type Inbound = { t?: unknown; href?: unknown };
  */
 function MarkdownView({ source }: { source: string }) {
   const webView = useRef<WebView<object>>(null);
+  useEffect(() => log(`markdown mount chars=${source.length}`), [source]);
   const ready = useRef(false);
 
   // `render` is idempotent, so posting it from both `ready` and `onLoadEnd`
@@ -222,6 +224,18 @@ function MarkdownView({ source }: { source: string }) {
   const send = useCallback(() => {
     webView.current?.postMessage(JSON.stringify({ t: "render", source }));
   }, [source]);
+  const loaded = useCallback(() => {
+    log("markdown load.end");
+    send();
+  }, [send]);
+  // iOS ends a WebView's content process under memory pressure, and a page
+  // that lost it stays blank: nothing else reloads it. The reload posts
+  // `ready` again, which re-sends the document.
+  const restart = useCallback(() => {
+    log("markdown content.terminated");
+    ready.current = false;
+    webView.current?.reload();
+  }, []);
 
   useEffect(() => {
     if (ready.current) send();
@@ -236,6 +250,7 @@ function MarkdownView({ source }: { source: string }) {
         return;
       }
       if (message.t === "ready") {
+        log("markdown ready");
         ready.current = true;
         send();
         return;
@@ -265,7 +280,9 @@ function MarkdownView({ source }: { source: string }) {
       allowUniversalAccessFromFileURLs={false}
       androidLayerType="hardware"
       javaScriptEnabled
-      onLoadEnd={send}
+      onContentProcessDidTerminate={restart}
+      onLoadEnd={loaded}
+      onError={(event) => log(`markdown load.failed code=${event.nativeEvent.code}`)}
       onMessage={onMessage}
       onShouldStartLoadWithRequest={(request) => allowNavigation(request.url)}
       originWhitelist={["about:blank"]}
