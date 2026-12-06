@@ -42,7 +42,8 @@ pane. Window names are deliberately not stored: recreating one would take
 forever.
 
 The server's identity — the dev:ino of its socket, the same string the
-topology publishes — decides everything:
+topology publishes, plus the server's pid, because a filesystem may give a
+new socket the inode number the old one freed — decides everything:
 
 - **Same identity, changed sessions.** The live view is the whole truth. A
   session the user closed leaves the record here; it stays closed.
@@ -64,8 +65,7 @@ topology publishes — decides everything:
   a `set-hook -g session-closed` of the user's removes the entry until the
   next look. The automation workspace is
   never remembered: its runs belong to the automations plugin.
-- **A different identity.** The old server is gone and another is here (tmux
-  cannot hand a new server an old socket with old inode numbers). Every
+- **A different identity.** The old server is gone and another is here. Every
   remembered session that is not already open is recreated: `new-session -c`
   for its first window, `new-window -c` for the rest, each at the directory
   it was last in. A directory that no longer exists starts that window at

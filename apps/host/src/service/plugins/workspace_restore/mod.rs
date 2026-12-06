@@ -12,11 +12,12 @@
 //! recreate). And the phone gets the same recovery as every desktop, from one
 //! implementation.
 //!
-//! The server's identity — the dev:ino of its socket, as
-//! [`crate::service::snapshot::server_identity`] — is the whole oracle. tmux
-//! cannot hand a new server an old socket path with old inode numbers, so a
-//! changed identity always means a new server, and an unchanged one always
-//! means the same server no matter what was killed on it.
+//! The server's identity is the whole oracle: the dev:ino of its socket, as
+//! [`crate::service::snapshot::server_identity`], and the server's pid. The
+//! pid is there because a filesystem may hand a new socket the inode number
+//! the old one just freed (ext4 does). So a changed identity means a new
+//! server, and an unchanged one the same server no matter what was killed
+//! on it.
 //!
 //! The live view is only looked at every [`TICK`], and tmux exits the moment
 //! its last session closes, so a look alone would keep a session the user
@@ -445,9 +446,17 @@ fn escaped(value: &str) -> String {
 fn with_env<R>(tmux: &dyn Fn() -> anyhow::Result<Command>, body: impl FnOnce(&Env) -> R) -> R {
     body(&Env {
         server_identity: &|| {
-            tmux()
+            let socket = tmux()
                 .map(crate::service::snapshot::server_identity_from_command)
-                .unwrap_or_else(|_| NO_SERVER.into())
+                .unwrap_or_else(|_| NO_SERVER.into());
+            let pid = tmux().and_then(|mut command| {
+                command.args(["display-message", "-p", "#{pid}"]);
+                output_of(command)
+            });
+            match pid {
+                Ok(pid) if socket != NO_SERVER => format!("{socket}:{}", pid.trim()),
+                _ => NO_SERVER.into(),
+            }
         },
         panes: &|| live_panes(tmux),
         tmux,
