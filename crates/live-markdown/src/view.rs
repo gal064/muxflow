@@ -14,6 +14,7 @@ mod wide;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::base::text::editor_host::{
     BlockNode, ColumnAlign, FlowPosition, InlineNode, LinkMark, Paragraph, RenderContext, Table,
@@ -21,12 +22,13 @@ use gpui_kit::base::text::editor_host::{
 };
 use gpui_kit::base::{Scrollbar, ScrollbarHandle, TextViewStyle};
 use gpui_kit::component::input::{Escape, Replace, Search};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::doc::{Change, Selection};
-use crate::edit::{LiveDoc, TableKey};
+use crate::edit::{LiveDoc, OutlineItem, TableKey};
 use crate::projection::{Align, Block, BlockKind, Leaf, Marker, Media, Projection, SegKind, Style};
 use viewport::{Frame, LiveScroll, Viewport};
 
@@ -56,6 +58,7 @@ actions!(
         Backspace,
         Delete,
         Enter,
+        LineBreak,
         TabNext,
         TabPrev,
         ToggleBold,
@@ -89,6 +92,16 @@ const FONT_SIZE: f32 = 16.;
 const LINE_HEIGHT: f32 = 1.65;
 const CONTENT_WIDTH: f32 = 720.;
 
+/// The outline's button: its inset from the view's top-left corner, its size.
+const OUTLINE_INSET: f32 = 8.;
+const OUTLINE_BUTTON: f32 = 26.;
+/// The outline lists headings down to this level.
+const OUTLINE_DEPTH: u8 = 3;
+/// How long the pointer rests on the outline's button before it opens, and
+/// how long it may be away from the button and the outline before it closes.
+const OUTLINE_OPEN_DELAY: Duration = Duration::from_millis(120);
+const OUTLINE_CLOSE_DELAY: Duration = Duration::from_millis(250);
+
 /// Binds the view's keys. Called once at start.
 pub fn init(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -113,6 +126,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new("enter", Enter, context),
+        KeyBinding::new("shift-enter", LineBreak, context),
         KeyBinding::new("tab", TabNext, context),
         KeyBinding::new("shift-tab", TabPrev, context),
         KeyBinding::new("escape", Escape, context),
@@ -243,6 +257,19 @@ pub struct LiveView {
     /// revealed below it.
     top_inset: Pixels,
     media: Option<MediaElement>,
+    /// The next reveal puts the caret's block at the top of the view: a jump
+    /// from the outline.
+    reveal_top: bool,
+    /// The headings popover is open. Opened by a click on its button, it is
+    /// pinned: it stays open when the pointer leaves.
+    outline_open: bool,
+    outline_pinned: bool,
+    /// The pointer is over the outline's button, and over the outline.
+    outline_hover: (bool, bool),
+    /// The open or close the pointer's coming or going will make.
+    outline_timer: Option<Task<()>>,
+    /// The headings, as of the revision they were read at.
+    outline: (u64, Rc<Vec<OutlineItem>>),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -278,6 +305,12 @@ impl LiveView {
             find: None,
             top_inset: px(0.),
             media: None,
+            reveal_top: false,
+            outline_open: false,
+            outline_pinned: false,
+            outline_hover: (false, false),
+            outline_timer: None,
+            outline: (u64::MAX, Rc::default()),
             _subscriptions: subscriptions,
         }
     }
@@ -390,6 +423,69 @@ impl LiveView {
         }
         f(&mut self.live);
         self.changed(cx);
+    }
+
+    /// The document's headings, read again only after an edit.
+    fn outline(&mut self) -> Rc<Vec<OutlineItem>> {
+        let revision = self.live.revision();
+        if self.outline.0 != revision {
+            self.outline = (revision, Rc::new(self.live.outline(OUTLINE_DEPTH)));
+        }
+        self.outline.1.clone()
+    }
+
+    /// The pointer came onto or left the outline's button (`button`) or the
+    /// outline: it opens after a moment's rest, and closes a moment after the
+    /// pointer is off both, unless pinned. Crossing from one to the other
+    /// changes nothing.
+    fn hover_outline(&mut self, button: bool, hovered: bool, cx: &mut Context<Self>) {
+        if button {
+            self.outline_hover.0 = hovered;
+        } else {
+            self.outline_hover.1 = hovered;
+        }
+        let over = self.outline_hover.0 || self.outline_hover.1;
+        if over == self.outline_open || (!over && self.outline_pinned) {
+            self.outline_timer = None;
+            return;
+        }
+        let delay = if over {
+            OUTLINE_OPEN_DELAY
+        } else {
+            OUTLINE_CLOSE_DELAY
+        };
+        self.outline_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| this.show_outline(over, cx)).ok();
+        }));
+    }
+
+    fn show_outline(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.outline_open = open;
+        if !open {
+            self.outline_pinned = false;
+            // The outline is gone from under the pointer with it.
+            self.outline_hover.1 = false;
+        }
+        cx.notify();
+    }
+
+    /// A click on the outline's button pins it open, or closes it if pinned.
+    fn toggle_outline(&mut self, cx: &mut Context<Self>) {
+        let open = !(self.outline_open && self.outline_pinned);
+        self.outline_timer = None;
+        self.outline_pinned = open;
+        self.show_outline(open, cx);
+    }
+
+    /// A heading picked in the outline: the caret goes to it, and it comes to
+    /// the top of the view.
+    fn jump_to_heading(&mut self, pos: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.outline_timer = None;
+        self.show_outline(false, cx);
+        window.focus(&self.focus, cx);
+        self.motion(cx, |l| l.go_to_heading(pos));
+        self.reveal_top = true;
     }
 
     fn hit(&self, at: Point<Pixels>) -> Option<usize> {
@@ -616,6 +712,11 @@ impl LiveView {
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A press in the document closes the outline, pinned too.
+        if self.outline_open {
+            self.outline_timer = None;
+            self.show_outline(false, cx);
+        }
         // The page's scrollbar, though it is not showing yet, or a wide
         // table's.
         let table = self.frame.borrow().table_bar_at(event.position);
@@ -1174,6 +1275,13 @@ impl Render for LiveView {
         if in_list {
             context.add("in_list");
         }
+        let outline = self.outline();
+        if outline.is_empty() {
+            // The last heading went: the outline does not come back with the next.
+            self.outline_open = false;
+            self.outline_pinned = false;
+        }
+        let outline = (!outline.is_empty()).then(|| self.render_outline(&outline, &style, cx));
         let rcx = RenderContext::new(text_style(&style))
             .with_body_font_size(px(FONT_SIZE))
             .on_link_click(|_, _, _, _| {});
@@ -1188,6 +1296,7 @@ impl Render for LiveView {
             head: sel.head,
             find: self.find.clone(),
             top_inset: self.top_inset,
+            reveal_top: std::mem::take(&mut self.reveal_top),
             marked: self.live.marked().map(|m| m.start),
             show_caret: focused,
             read_only: self.read_only,
@@ -1295,6 +1404,7 @@ impl Render for LiveView {
                 cx.listener(|this, _: &Delete, _, cx| this.edit(cx, LiveDoc::delete_forward)),
             )
             .on_action(cx.listener(|this, _: &Enter, _, cx| this.edit(cx, LiveDoc::enter)))
+            .on_action(cx.listener(|this, _: &LineBreak, _, cx| this.edit(cx, LiveDoc::line_break)))
             // Tab moves between cells, or moves list items in and out. Either
             // way it stays in the document rather than moving focus.
             .on_action(cx.listener(|this, _: &TabNext, _, cx| {
@@ -1314,7 +1424,10 @@ impl Render for LiveView {
             // Escape leaves a table; elsewhere it is the host's, which closes
             // its find bar with it.
             .on_action(cx.listener(|this, _: &Escape, _, cx| {
-                if !this.read_only && this.live.table_key(TableKey::Escape) {
+                if this.outline_open {
+                    this.outline_timer = None;
+                    this.show_outline(false, cx);
+                } else if !this.read_only && this.live.table_key(TableKey::Escape) {
                     this.changed(cx);
                 } else {
                     cx.propagate();
@@ -1349,6 +1462,157 @@ impl Render for LiveView {
             )
             .child(root)
             .child(Scrollbar::vertical(&self.scroll))
+            .children(outline)
+    }
+}
+
+impl LiveView {
+    /// The outline's button in the top-left corner, and the headings under
+    /// it while open, the one whose section is at the top of the view marked.
+    fn render_outline(
+        &self,
+        items: &[OutlineItem],
+        s: &LiveStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.outline_open;
+        let (hover, strong, dim, accent) = (s.hairline, s.ink_strong, s.dim, s.accent);
+        let glyph =
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(2.))
+                .children([11., 8.5, 8.5, 6.].map(|w| {
+                    div()
+                        .w(px(w))
+                        .h(px(1.5))
+                        .rounded(px(1.))
+                        .bg(if open { strong } else { dim })
+                        .group_hover("live-outline-button", move |d| d.bg(strong))
+                }));
+        let button = div()
+            .id("live-outline-button")
+            .group("live-outline-button")
+            // Over the view, whose own mouse-down would take the click.
+            .occlude()
+            .size(px(OUTLINE_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(if open { s.border } else { transparent_black() })
+            .bg(if open {
+                hover
+            } else {
+                s.background.opacity(0.9)
+            })
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover))
+            .on_hover(
+                cx.listener(|this, hovered: &bool, _, cx| this.hover_outline(true, *hovered, cx)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx)))
+            .child(glyph);
+        let popover = open.then(|| {
+            // The heading whose section the top of the view is in.
+            let top = self.scroll.top_block_end();
+            let current = items.iter().rposition(|h| h.pos < top);
+            let rows =
+                items.iter().enumerate().map(|(i, h)| {
+                    let pos = h.pos;
+                    let current = current == Some(i);
+                    let ink = match h.level {
+                        _ if current => accent,
+                        1 => strong,
+                        2 => s.ink,
+                        _ => dim,
+                    };
+                    div()
+                        .id(("live-outline-item", i))
+                        .relative()
+                        .flex_shrink_0()
+                        .pl(px(match h.level {
+                            1 => 12.,
+                            2 => 22.,
+                            _ => 34.,
+                        }))
+                        .pr(px(8.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .text_color(ink)
+                        .when(h.level == 1, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(hover))
+                        .when(current, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(3.))
+                                    .top(px(6.))
+                                    .bottom(px(6.))
+                                    .w(px(2.))
+                                    .rounded(px(1.))
+                                    .bg(accent),
+                            )
+                        })
+                        .child(h.title.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.jump_to_heading(pos, window, cx)
+                        }))
+                });
+            div()
+                .id("live-outline")
+                .occlude()
+                .absolute()
+                .top(px(OUTLINE_BUTTON + 4.))
+                .left_0()
+                .w(px(260.))
+                .max_h(px(360.))
+                .flex()
+                .flex_col()
+                .bg(s.raised)
+                .border_1()
+                .border_color(s.border)
+                .rounded(px(7.))
+                .shadow_lg()
+                .cursor(CursorStyle::Arrow)
+                .text_size(px(12.5))
+                .line_height(relative(1.3))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.hover_outline(false, *hovered, cx)
+                }))
+                .child(
+                    div()
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .pb(px(6.))
+                        .border_b_1()
+                        .border_color(s.hairline)
+                        .text_size(px(10.5))
+                        .text_color(dim)
+                        .child("OUTLINE"),
+                )
+                .child(
+                    div()
+                        .id("live-outline-items")
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .p(px(4.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+        });
+        div()
+            .absolute()
+            .top(px(OUTLINE_INSET) + self.top_inset)
+            .left(px(OUTLINE_INSET))
+            .child(button)
+            .children(popover)
+            .into_any_element()
     }
 }
 

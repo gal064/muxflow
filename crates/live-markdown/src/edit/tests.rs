@@ -125,6 +125,82 @@ fn enter_keeps_nesting_and_quote_prefix() {
 }
 
 #[test]
+fn shift_enter_breaks_the_line_inside_the_paragraph() {
+    let mut d = doc("Hello", 5);
+    d.line_break();
+    assert_eq!(d.text(), "Hello  \n");
+    assert_eq!(head(&d), 8);
+    let mut d = doc("one two", 3);
+    d.line_break();
+    assert_eq!(d.text(), "one  \n two");
+    // The next line stays one paragraph with the first, on a line of its own.
+    d.insert_text("x");
+    assert_eq!(d.projection().blocks.len(), 1);
+    // Under the item's text, and in the quote.
+    let mut d = doc("- one", 5);
+    d.line_break();
+    assert_eq!(d.text(), "- one  \n  ");
+    let mut d = doc("- [ ] todo", 10);
+    d.line_break();
+    assert_eq!(d.text(), "- [ ] todo  \n  ");
+    let mut d = doc("10. ten", 7);
+    d.line_break();
+    assert_eq!(d.text(), "10. ten  \n    ");
+    let mut d = doc("> quoted", 8);
+    d.line_break();
+    assert_eq!(d.text(), "> quoted  \n> ");
+    let mut d = doc("> - a", 5);
+    d.line_break();
+    assert_eq!(d.text(), "> - a  \n>   ");
+}
+
+#[test]
+fn shift_enter_is_enter_outside_a_paragraph() {
+    let mut d = doc("# Title", 7);
+    d.line_break();
+    assert_eq!(d.text(), "# Title\n");
+    let mut d = doc("```\ncode\n```", 8);
+    d.line_break();
+    assert_eq!(d.text(), "```\ncode\n\n```");
+}
+
+#[test]
+fn a_hard_break_with_nothing_after_it_draws_no_mark() {
+    let mut d = doc("Hello", 5);
+    d.line_break();
+    let p = d.projection();
+    let shown: String = p.leaves.iter().map(|l| l.text.as_str()).collect();
+    // Only the break's own spaces, which show nothing, follow the text.
+    assert_eq!(shown.trim_end_matches('\n'), "Hello  ");
+}
+
+#[test]
+fn outline_lists_top_level_headings_to_a_depth() {
+    let text = "# A\ntext\n\n## B *em*\n\n> # quoted\n\n#### deep\n\n#\n\nC\n===\n";
+    let mut d = doc(text, 0);
+    let outline: Vec<_> = (d.outline(3).into_iter())
+        .map(|h| (h.level, h.title, h.pos))
+        .collect();
+    let b = text.find("## B").unwrap();
+    let c = text.find("C\n").unwrap();
+    assert_eq!(
+        outline,
+        vec![
+            (1, "A".to_string(), 0),
+            (2, "B em".to_string(), b),
+            (1, "C".to_string(), c)
+        ]
+    );
+    // A jump puts the caret at the end of the heading's line.
+    d.go_to_heading(b);
+    assert_eq!(head(&d), b + "## B *em*".len());
+    // Edits move the outline with the text.
+    d.set_caret(text.find("text").unwrap());
+    d.insert_text("x");
+    assert_eq!(d.outline(3)[1].pos, b + 1);
+}
+
+#[test]
 fn caret_is_kept_off_markup_an_edit_creates() {
     let mut d = doc("see - note", 4);
     d.enter();

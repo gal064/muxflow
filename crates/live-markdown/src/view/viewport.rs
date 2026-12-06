@@ -107,6 +107,8 @@ struct ScrollState {
     /// The content height while the thumb is dragged, so the thumb stays
     /// under the pointer as blocks are measured.
     dragged: Option<Pixels>,
+    /// Where the block at the top of the viewport ends in the source.
+    top_block_end: usize,
 }
 
 /// The view's scroll position, shared with its scrollbar.
@@ -121,6 +123,12 @@ impl LiveScroll {
 
     pub(super) fn viewport(&self) -> Bounds<Pixels> {
         self.0.borrow().viewport
+    }
+
+    /// Where the block at the top of the viewport ends in the source, as of
+    /// the last layout.
+    pub(super) fn top_block_end(&self) -> usize {
+        self.0.borrow().top_block_end
     }
 
     /// Where the scrollbar's thumb is held, if `at` is on its strip with
@@ -434,6 +442,8 @@ pub(super) struct Viewport {
     /// Covered by the host's find bar at the top: reveal stops below it, and
     /// the top of the document can scroll down past it.
     pub(super) top_inset: Pixels,
+    /// Reveal the caret's block at the top, not only into view.
+    pub(super) reveal_top: bool,
     /// Where the preedit starts.
     pub(super) marked: Option<usize>,
     pub(super) show_caret: bool,
@@ -732,7 +742,11 @@ impl Element for Viewport {
                 });
             let margin = px(FONT_SIZE * LINE_HEIGHT);
             let into = |y: Pixels| y - caret_top;
-            let to = if rect.bottom() > bounds.bottom() {
+            let to = if self.reveal_top {
+                // A jump from the outline: the block below the outline's
+                // button, which a narrow view's text runs under.
+                Some(-self.top_inset - px(super::OUTLINE_INSET + super::OUTLINE_BUTTON))
+            } else if rect.bottom() > bounds.bottom() {
                 Some(into(rect.bottom()) + margin - page)
             } else if rect.top() < bounds.top() + self.top_inset {
                 Some(into(rect.top()) - margin - self.top_inset)
@@ -757,6 +771,14 @@ impl Element for Viewport {
         let top = between(segments, first, at, w);
         let rest = between(segments, at, (segments.len(), 0), w);
         state.anchor = anchor;
+        let top_block_end = (segments[at.0].projection.blocks.get(at.1))
+            .map_or(segments[at.0].src.end, |b| b.src.end);
+        if state.top_block_end != top_block_end {
+            state.top_block_end = top_block_end;
+            // The outline marks the section at the top, drawn before this.
+            let view = self.view.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        }
         state.viewport = bounds;
         state.top = pad + top + offset;
         state.content = pad + top + rest + self.bottom;
