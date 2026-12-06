@@ -2,6 +2,7 @@ use super::*;
 use prost::Message;
 use std::fs;
 
+mod compaction;
 mod completion_settle;
 #[path = "tests/fallback.rs"]
 mod fallback_tests;

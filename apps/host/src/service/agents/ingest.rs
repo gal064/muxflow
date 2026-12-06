@@ -184,7 +184,7 @@ impl AgentRuntime {
         let payload: serde_json::Value = serde_json::from_slice(&event.payload_json)
             .context("parse hook JSON")
             .map_err(HookIngestFailure::Permanent)?;
-        let parsed = adapter
+        let mut parsed = adapter
             .parse_hook(&payload)
             .map_err(anyhow::Error::msg)
             .map_err(HookIngestFailure::Permanent)?;
@@ -727,6 +727,21 @@ impl AgentRuntime {
             .as_ref()
             .and_then(|record| v1::AgentLifecycleState::try_from(record.lifecycle).ok())
             .unwrap_or(v1::AgentLifecycleState::Unknown);
+        // Claude Code and Codex report a compacted context as a new
+        // `SessionStart`. It is the same agent carrying on, in the middle of
+        // its turn when the compaction was automatic, so it changes nothing
+        // about what the agent is doing. Taken for a start, it ended the turn
+        // and announced a "done" that was not.
+        if parsed.event_name == "SessionStart"
+            && previous.is_some()
+            && payload
+                .get(adapters::SESSION_START_SOURCE_FIELD)
+                .and_then(serde_json::Value::as_str)
+                == Some("compact")
+        {
+            parsed.event_name = COMPACTED_EVENT.into();
+            parsed.lifecycle = previous_lifecycle;
+        }
         let attention = previous
             .as_ref()
             .map_or(0, |record| record.attention_generation);
@@ -1386,7 +1401,7 @@ impl AgentRuntime {
             && (previous_claude_parent_blocked
                 || !claude_subagent_event
                     && parsed.lifecycle == v1::AgentLifecycleState::Blocked
-                    && parsed.event_name != "Notification");
+                    && !matches!(parsed.event_name.as_str(), "Notification" | COMPACTED_EVENT));
         let mut codex_parent_stopped_for_subagents = if adapter.id() != "codex" {
             false
         } else if codex_ignored_lifecycle_event {
@@ -1720,6 +1735,9 @@ fn turn_relation(
     }
 }
 
+/// What ingest calls a `SessionStart` that only says the context was compacted.
+const COMPACTED_EVENT: &str = "SessionCompacted";
+
 fn diagnostic_hook_boundary(
     event_name: &str,
     child: bool,
@@ -1733,12 +1751,14 @@ fn diagnostic_hook_boundary(
             event_name,
             "SessionStart" | "UserPromptSubmit" | "Stop" | "Interrupt" | "SessionEnd"
         )
+        || event_name == COMPACTED_EVENT
         || child && matches!(event_name, "SubagentStart" | "SubagentStop")
 }
 
 fn diagnostic_event_name(event_name: &str) -> &'static str {
     match event_name {
         "SessionStart" => "SessionStart",
+        COMPACTED_EVENT => COMPACTED_EVENT,
         "UserPromptSubmit" => "UserPromptSubmit",
         "Stop" => "Stop",
         "Interrupt" => "Interrupt",
