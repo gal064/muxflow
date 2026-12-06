@@ -199,6 +199,8 @@ pub(super) struct Frame {
     /// caret association does.
     pub(super) wrap_start: Option<usize>,
     wide: Vec<WideTable>,
+    /// Every table's block, as wide as its frame.
+    tables: Vec<Bounds<Pixels>>,
 }
 
 impl Frame {
@@ -228,6 +230,13 @@ impl Frame {
         let (w, len) = (t.clip.size.width, t.thumb().size.width);
         let at = ((x - t.clip.left() - grab) / (w - len)).clamp(0., 1.);
         Some(f32::from(t.max) * at)
+    }
+
+    /// The block of the table at height `y`, if one is there.
+    pub(super) fn table_at(&self, y: Pixels) -> Option<Bounds<Pixels>> {
+        (self.tables.iter())
+            .find(|t| t.top() <= y && y < t.bottom())
+            .copied()
     }
 
     /// What shows of the wide table at height `y`, if one is there.
@@ -330,8 +339,12 @@ struct Layout<'a> {
     segments: &'a [Segment],
     style: &'a LiveStyle,
     rcx: &'a RenderContext,
+    /// The column prose is drawn in.
     width: Pixels,
-    laid: HashMap<At, (AnyElement, Pixels)>,
+    /// The page inside its gutters, which a table may grow to.
+    page: Pixels,
+    /// Each block laid out: its element, its height and its width.
+    laid: HashMap<At, (AnyElement, Pixels, Pixels)>,
     table_x: &'a RefCell<HashMap<usize, f32>>,
     /// The source position whose table cell to scroll into view.
     follow: Option<usize>,
@@ -342,7 +355,7 @@ struct Layout<'a> {
 
 impl Layout<'_> {
     fn measure(&mut self, at: At, window: &mut Window, cx: &mut App) -> Pixels {
-        if let Some((_, height)) = self.laid.get(&at) {
+        if let Some((_, height, _)) = self.laid.get(&at) {
             return *height;
         }
         let segment = &self.segments[at.0];
@@ -353,27 +366,25 @@ impl Layout<'_> {
             .leaves
             .first()
             .map_or(0, |&l| p.leaves[l].key as usize);
-        let wide = match &block.kind {
-            BlockKind::Table { rows, .. } => self.wide(at, p, block.src.start, rows, window, cx),
-            _ => None,
+        let (width, wide) = match &block.kind {
+            BlockKind::Table { rows, .. } => self.table(at, p, block.src.start, rows, window, cx),
+            _ => (self.width, None),
         };
         let block = super::render_block(ix, block, p, self.style, self.rcx, wide, window, cx);
-        // The column's width, as a block in a full-width column has: a rule
+        // A definite width, as a block in a full-width column has: a rule
         // has no width of its own.
-        let mut element = div().w(self.width).child(block).into_any_element();
-        let available = size(
-            AvailableSpace::Definite(self.width),
-            AvailableSpace::MinContent,
-        );
+        let mut element = div().w(width).child(block).into_any_element();
+        let available = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
         let height = element.layout_as_root(available, window, cx).height;
         segment.heights[at.1].set(f32::from(height));
-        self.laid.insert(at, (element, height));
+        self.laid.insert(at, (element, height, width));
         height
     }
 
-    /// A table too wide for the column: the width it is drawn at and how far
-    /// it is scrolled, its cell with `follow` brought into view.
-    fn wide(
+    /// A table's frame width, and when it is too wide for the page, the
+    /// width it is drawn at and how far it is scrolled, its cell with
+    /// `follow` brought into view.
+    fn table(
         &mut self,
         at: At,
         p: &Projection,
@@ -381,10 +392,13 @@ impl Layout<'_> {
         rows: &[Vec<usize>],
         window: &mut Window,
         cx: &App,
-    ) -> Option<(Pixels, Pixels)> {
+    ) -> (Pixels, Option<(Pixels, Pixels)>) {
         // A table in a quote or a list is drawn as source, never this wide.
-        let avail = self.width;
-        let wide = wide::measure(p, rows, avail, window, cx)?;
+        let measured = wide::measure(p, rows, self.width, self.page, window, cx);
+        let avail = measured.width;
+        let Some(wide) = measured.wide else {
+            return (avail, None);
+        };
         let mut table_x = self.table_x.borrow_mut();
         let mut x = px(table_x.get(&start).copied().unwrap_or(0.));
         if let Some((t, _, cell)) = self.follow.and_then(|pos| p.cell_at(pos))
@@ -397,7 +411,7 @@ impl Layout<'_> {
         x = x.clamp(px(0.), max);
         table_x.insert(start, f32::from(x));
         self.wide.insert(at, (start, max, x));
-        Some((wide.track, x))
+        (avail, Some((wide.track, x)))
     }
 }
 
@@ -436,8 +450,6 @@ pub(super) struct Viewport {
 pub(super) struct Prepainted {
     hitbox: Hitbox,
     blocks: Vec<(AnyElement, Bounds<Pixels>)>,
-    /// The content column, as wide as a table's frame.
-    column: Bounds<Pixels>,
 }
 
 impl IntoElement for Viewport {
@@ -490,6 +502,7 @@ impl Element for Viewport {
             .min(px(super::CONTENT_WIDTH) + self.gutter * 2.);
         let left = bounds.left() + (bounds.size.width - column) / 2. + self.gutter;
         let width = (column - self.gutter * 2.).max(px(1.));
+        let full = (bounds.size.width - self.gutter * 2.).max(width);
         let w = f32::from(width);
         let page = bounds.size.height;
         // The space above the first block, and the find bar's over it.
@@ -503,6 +516,7 @@ impl Element for Viewport {
             style: &self.style,
             rcx: &self.rcx,
             width,
+            page: full,
             laid: HashMap::new(),
             table_x: &self.table_x,
             follow: self.follow,
@@ -654,9 +668,18 @@ impl Element for Viewport {
         let decorations = self.decorations(segments, &drawn, &placed, cx);
         let mut blocks = Vec::with_capacity(placed.len());
         let mut wide = Vec::new();
+        let mut tables = Vec::new();
         for (a, top) in &placed {
-            let (element, height) = layout.laid.remove(a).expect("laid out above");
-            let at = Bounds::new(point(left, *top), size(width, height));
+            let (element, height, w) = layout.laid.remove(a).expect("laid out above");
+            // Centred on the column, on a whole pixel: only a table is wider.
+            let x = left + ((width - w) / 2.).floor();
+            let at = Bounds::new(point(x, *top), size(w, height));
+            if matches!(
+                segments[a.0].projection.blocks[a.1].kind,
+                BlockKind::Table { .. }
+            ) {
+                tables.push(at);
+            }
             if let Some(&(start, max, x)) = layout.wide.get(a) {
                 wide.push(WideTable {
                     start,
@@ -681,6 +704,7 @@ impl Element for Viewport {
                 .collect();
             frame.geometry = geometry;
             frame.wide = wide;
+            frame.tables = tables;
         }
 
         // Keep a caret moved by key in view, next frame; the pointer scrolls freely.
@@ -731,12 +755,7 @@ impl Element for Viewport {
         state.viewport = bounds;
         state.top = pad + top + offset;
         state.content = pad + top + rest + self.bottom;
-        let column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
-        Prepainted {
-            hitbox,
-            blocks,
-            column,
-        }
+        Prepainted { hitbox, blocks }
     }
 
     fn paint(
@@ -814,8 +833,7 @@ impl Element for Viewport {
                 }
             }
             if self.cell_ring
-                && let Some(ring) =
-                    cell_ring(&frame, self.head, prepainted.column, window.rem_size())
+                && let Some(ring) = cell_ring(&frame, self.head, window.rem_size())
             {
                 // As Tauri's focused cell: a 2px inset ring, the accent at 70%.
                 let color = self.style.accent.opacity(0.7);

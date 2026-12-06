@@ -833,15 +833,9 @@ fn caret_origin(
 /// gpui-base draws each cell as wide as its column's widest text plus
 /// padding (`px_3`, 7px) and shares a table's spare width out to the
 /// columns in proportion to those widths, beside or around the cell as the
-/// column aligns. `table` is the table's frame, the width of the page; a
-/// wide table's is where it shows, and its columns sit at their floors with
-/// no spare width.
-fn cell_ring(
-    frame: &Frame,
-    head: usize,
-    table: Bounds<Pixels>,
-    rem: Pixels,
-) -> Option<Bounds<Pixels>> {
+/// column aligns. The table's frame is its block; a wide table's is where it
+/// shows, and its columns sit at their floors with no spare width.
+fn cell_ring(frame: &Frame, head: usize, rem: Pixels) -> Option<Bounds<Pixels>> {
     let (p, (t, _, cell)) = frame
         .segments
         .iter()
@@ -861,7 +855,7 @@ fn cell_ring(
         .map(|k| extent(&|c| c.col == k).map(|b| (b.left() - pad, b.right() + pad)))
         .collect::<Option<Vec<_>>>()?;
     let row = extent(&|c| c.row == cell.row)?;
-    let table = frame.clip_at(row.center().y).unwrap_or(table);
+    let table = frame.table_at(row.center().y)?;
     // Inside the frame's 1px border; a 1px divider follows each column.
     let (left, right) = (table.left() + px(1.), table.right() - px(1.));
     let content = boxes.iter().fold(px(0.), |sum, (l, r)| sum + (*r - *l));
