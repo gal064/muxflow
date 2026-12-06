@@ -2,22 +2,19 @@
 //! switched through `OPERATION_WORKSPACE_RESTORE`. The host owns the record;
 //! this only asks it what it holds and whether the switch is on.
 
-use serde::Serialize;
 use tmux_agent_protocol::v1;
 
 use super::{TerminalClients, get_client};
 
 /// One remembered window: the directory its first pane was last in. Empty is
 /// tmux's own choice.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RememberedWindow {
     pub directory: String,
 }
 
 /// One remembered session, named the way tmux names it.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RememberedSession {
     pub name: String,
     pub windows: Vec<RememberedWindow>,
@@ -25,8 +22,7 @@ pub struct RememberedSession {
 
 /// What a host answers for `GET` and `SET_ENABLED`: the switch, and the
 /// layout the host would recreate after its tmux server dies.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspaceRestoreState {
     pub enabled: bool,
     pub sessions: Vec<RememberedSession>,

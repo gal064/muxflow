@@ -50,21 +50,21 @@ pub(super) struct RememberedWindow {
 
 pub(super) struct Paths {
     pub record: std::path::PathBuf,
+    /// Where the `session-closed` hook writes down each session the user closes,
+    /// one `_<name>` per line, for the next tick to take.
+    pub closed: std::path::PathBuf,
 }
 
 impl Paths {
     pub(super) fn under(state_dir: &std::path::Path) -> Self {
         Self {
             record: state_dir.join("workspace-restore.json"),
+            closed: state_dir.join("workspace-restore.closed"),
         }
     }
 }
 
 impl Record {
-    /// The file as it must be read: absent is default, a wrong version is
-    /// default (a future layout must not be half-trusted), and every entry is
-    /// re-checked against the writer's bounds. A file that cannot parse is
-    /// reported, and the caller keeps the last good record.
     /// A record with the version this host writes. The version field stays
     /// private so no caller can stamp a file with one it does not own.
     pub(super) fn current(
@@ -80,6 +80,10 @@ impl Record {
         }
     }
 
+    /// The file as it must be read: absent is default, a wrong version is
+    /// default (a future layout must not be half-trusted), and every entry is
+    /// re-checked against the writer's bounds. A file that cannot parse is
+    /// reported, and the caller keeps the last good record.
     pub(super) fn load(paths: &Paths) -> anyhow::Result<Self> {
         let read: Record =
             crate::service::snapshot::load_sidecar(&paths.record, "workspace restore")?;

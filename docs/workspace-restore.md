@@ -7,8 +7,11 @@ Status: implemented.
 A tmux server does not survive a reboot, a crash, or a `kill-server`, and
 everything inside it — sessions, windows, the agents running in them — is
 gone. Workspace restore is the host remembering the sessions it has seen,
-with the directory of every window, and recreating them when the server comes
-back. It lives on the host, not on any client, for two reasons:
+with the directory of every window, and recreating them when a new server
+starts. Muxflow does not start tmux itself: after a reboot the sessions come
+back once something starts a tmux server again — you, a login script, or a
+create from a Muxflow client. It lives on the host, not on any client, for
+two reasons:
 
 - The record outlives every client. A desktop only sees what happened while
   it was connected; the host watches sessions close and knows the difference
@@ -23,7 +26,7 @@ who turned it off can trust that no paths of theirs are kept.
 Switch it on in **Settings → Workspace → Reopen after a tmux loss**, for the
 host on screen. The switch belongs to the host — the same answer shows from
 every device that asks — and enabling starts the record from what is open
-then. The row also shows what the host currently remembers.
+then. The row also shows what the host remembered when Settings was opened.
 
 ## How it works
 
@@ -43,6 +46,24 @@ topology publishes — decides everything:
 
 - **Same identity, changed sessions.** The live view is the whole truth. A
   session the user closed leaves the record here; it stays closed.
+- **A close between two looks.** tmux exits the moment its last session
+  closes, so a look alone would keep that session. The plugin keeps its own
+  entry in tmux's `session-closed` hook (index 7310, re-asserted every
+  look), which appends the closed session's name to
+  `workspace-restore.closed` beside the record; the next look drops those
+  sessions before anything is recreated. A dying server runs the hook too —
+  `kill-server`, or a SIGTERM with a client attached, for one of its
+  sessions — so the hook first connects back to the server and writes only
+  if it answers: an exiting tmux refuses new clients, so a dying server's
+  sessions stay remembered. A few rare gaps remain, in each of which the
+  session comes back once: sessions closed by one tmux command
+  (`kill-session -t a \; kill-session -t b`) or by a script within
+  milliseconds can lose the last close; a last session whose program exits
+  on its own with no client attached at all is not waited for; a session
+  renamed and then closed within one look is noted under its new name; and
+  a `set-hook -g session-closed` of the user's removes the entry until the
+  next look. The automation workspace is
+  never remembered: its runs belong to the automations plugin.
 - **A different identity.** The old server is gone and another is here (tmux
   cannot hand a new server an old socket with old inode numbers). Every
   remembered session that is not already open is recreated: `new-session -c`

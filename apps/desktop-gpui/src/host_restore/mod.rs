@@ -68,9 +68,18 @@ pub fn start(
     publish(cx);
 }
 
-/// Asks one connected host what it holds. Errors quiet into the status
-/// channel: a host that does not know the operation is simply not asked
-/// again until its link reconnects.
+/// Asks the host on screen again. Settings calls it on opening, so the note
+/// shows what the host holds now rather than what it held at connect.
+pub fn refresh_on_screen(cx: &mut App) {
+    let Some(feature) = cx.try_global::<Restore>() else {
+        return;
+    };
+    let profile_id = feature.controller.read(cx).active_profile_id();
+    refresh(&profile_id, cx);
+}
+
+/// Asks one connected host what it holds. A refusal goes to the status
+/// channel.
 fn refresh(profile_id: &str, cx: &mut App) {
     let Some(ask) = connected_request(profile_id, None, cx) else {
         return;
@@ -78,7 +87,17 @@ fn refresh(profile_id: &str, cx: &mut App) {
     let profile_id = profile_id.to_owned();
     cx.spawn(async move |cx| {
         let result = ask.answer.await;
-        cx.update(|cx| apply(&profile_id, result, cx));
+        cx.update(|cx| {
+            // A change on its way answers for itself; an older read must not
+            // move the switch back under it.
+            let changing = cx
+                .try_global::<Restore>()
+                .and_then(|feature| feature.hosts.get(&profile_id))
+                .is_some_and(|host| host.changing);
+            if !changing {
+                apply(&profile_id, result, cx);
+            }
+        });
     })
     .detach();
 }
@@ -151,17 +170,24 @@ fn apply(profile_id: &str, result: Result<WorkspaceRestoreState, String>, cx: &m
             let note = match state.enabled {
                 false => None,
                 true if state.sessions.is_empty() => Some(
-                    "Nothing remembered yet: the host writes down what is open within a quarter-minute of the switch going on."
+                    "Nothing remembered yet: no tmux session was open when the host last looked."
                         .to_owned(),
                 ),
                 true => {
-                    let mut names: Vec<&str> =
-                        state.sessions.iter().take(6).map(|s| s.name.as_str()).collect();
+                    let mut names: Vec<&str> = state
+                        .sessions
+                        .iter()
+                        .take(6)
+                        .map(|s| s.name.as_str())
+                        .collect();
                     let more = state.sessions.len() - names.len();
                     if more > 0 {
                         names.push("…");
                     }
-                    Some(format!("Remembered, ready for the next server: {}.", names.join(", ")))
+                    Some(format!(
+                        "Remembered, ready for the next server: {}.",
+                        names.join(", ")
+                    ))
                 }
             };
             feature.hosts.insert(

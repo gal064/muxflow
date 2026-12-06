@@ -1,6 +1,7 @@
 //! Workspace restore: the host remembers the tmux sessions it has seen, with
-//! the directory of every window, and recreates them when the server comes
-//! back after dying — a reboot, a crash, a `kill-server`.
+//! the directory of every window, and recreates them when a new server comes
+//! up after the old one died — a reboot, a crash, a `kill-server`. It does
+//! not start tmux itself: the layout comes back once something does.
 //!
 //! It lives on the host, not the desktop, for two reasons the desktop version
 //! could not answer. The record outlives every client: a desktop only sees
@@ -17,16 +18,26 @@
 //! changed identity always means a new server, and an unchanged one always
 //! means the same server no matter what was killed on it.
 //!
+//! The live view is only looked at every [`TICK`], and tmux exits the moment
+//! its last session closes, so a look alone would keep a session the user
+//! closed just before the server went — the last one always. tmux's own
+//! `session-closed` hook closes that gap: it writes each close down as it
+//! happens, and the next tick drops it from the record before anything is
+//! recreated (see [`hook_command`] and [`Tracker::forget_closed`]).
+//!
 //! Off until asked, per host, through `OPERATION_WORKSPACE_RESTORE`. While
 //! off nothing is recorded, so a person who turned it off can trust that no
 //! new paths are written. Enabling starts the record from what is open then.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command,
     sync::{Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 
+use anyhow::{Context, bail};
 use tmux_agent_protocol::v1;
 
 mod store;
@@ -40,22 +51,32 @@ use store::{Paths, Record, RememberedSession, RememberedWindow};
 /// layout actually moved.
 const TICK: Duration = Duration::from_secs(15);
 
+/// What `server_identity` answers when no server is up.
+const NO_SERVER: &str = "tmux:none";
+
+/// This plugin's entry in tmux's `session-closed` hook array. An index of its
+/// own, so a hook the user keeps at the default index stays theirs; a
+/// `set-hook -g session-closed` of theirs replaces the whole array, and the
+/// next tick puts this entry back.
+const CLOSED_HOOK: &str = "session-closed[7310]";
+
 static STATE: OnceLock<Mutex<Tracker>> = OnceLock::new();
 
-/// The tmux and clock calls a tick makes. Injected so the state machine can
-/// be tested without a server: the recorder in `tests` answers instead.
+/// The tmux calls a tick makes. Injected so the state machine can be tested
+/// without a server: the recorder in `tests` answers instead.
 pub(super) struct Env<'a> {
-    /// The socket identity of the server that answers now; "tmux:none" when
-    /// no server is up.
+    /// The socket identity of the server that answers now; [`NO_SERVER`]
+    /// when no server is up.
     pub server_identity: &'a dyn Fn() -> String,
     /// Every pane on every session, or an error when tmux could not answer.
     /// An error changes nothing: the record waits for the next look.
     pub panes: &'a dyn Fn() -> anyhow::Result<Vec<Pane>>,
     /// A tmux command with the socket arguments, ready for its subcommand.
-    pub tmux: &'a dyn Fn() -> anyhow::Result<std::process::Command>,
-    /// Runs a built command. Separated from the factory so a test can record
-    /// what the restore would run without running it.
-    pub exec: &'a dyn Fn(std::process::Command) -> anyhow::Result<()>,
+    pub tmux: &'a dyn Fn() -> anyhow::Result<Command>,
+    /// Runs a built command and answers what it printed. Separated from the
+    /// factory so a test can record what the restore would run without
+    /// running it.
+    pub exec: &'a dyn Fn(Command) -> anyhow::Result<String>,
 }
 
 /// One live pane, as the record's grouping needs it.
@@ -65,6 +86,9 @@ pub(super) struct Pane {
     pub window: u32,
     pub pane: u32,
     pub path: String,
+    /// The session is the automations plugin's workspace. Its runs are that
+    /// plugin's to open and prune, so it is never remembered or recreated.
+    pub automation: bool,
 }
 
 pub(super) fn start() -> tokio::task::JoinHandle<()> {
@@ -73,12 +97,14 @@ pub(super) fn start() -> tokio::task::JoinHandle<()> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let outcome = tokio::task::spawn_blocking(|| with_env(|env| tracker().tick(env))).await;
-            if outcome.is_err() {
-                // A tick that panicked took its record with it; the next one
-                // reloads from disk.
-                continue;
-            }
+            // A tick that panics poisons the lock; `tracker` takes the record
+            // back as it stood, and the next tick carries on with it.
+            let _ = tokio::task::spawn_blocking(|| {
+                with_env(&crate::service::snapshot::tmux_command, |env| {
+                    tracker().tick(env)
+                })
+            })
+            .await;
         }
     })
 }
@@ -92,7 +118,9 @@ pub(super) fn handle(request: v1::WorkspaceRestoreRequest) -> v1::Response {
         v1::WorkspaceRestoreAction::Get => tracker().response(),
         v1::WorkspaceRestoreAction::SetEnabled => {
             let mut tracker = tracker();
-            tracker.set_enabled(request.enabled);
+            with_env(&crate::service::snapshot::tmux_command, |env| {
+                tracker.set_enabled(request.enabled, env)
+            });
             tracker.response()
         }
         v1::WorkspaceRestoreAction::Unspecified => response_error(
@@ -111,8 +139,7 @@ fn response_error(code: &str, message: &str) -> v1::Response {
     }
 }
 
-/// The record plus the memory of what was restored when, so one dead server
-/// is only ever mourned once.
+/// The record, and where it and the hook's notes live.
 pub(super) struct Tracker {
     paths: Paths,
     record: Record,
@@ -138,87 +165,118 @@ impl Tracker {
             // Off remembers nothing: no paths, no baselines.
             return;
         }
+        let before = self.record.clone();
+        // Asked before the hook's notes are taken: tmux waits for the hook
+        // before it exits, so a server found gone or replaced here has
+        // already written down the sessions the user closed on it.
         let identity = (env.server_identity)();
-        if identity == "tmux:none" {
+        self.forget_closed();
+        if identity == NO_SERVER {
             // No server. The record holds the layout the last server had, and
             // noting the loss here is what makes the next server — even one
             // reborn on the same socket path — a new one to this record.
-            if self.record.server_identity != identity {
-                self.record.server_identity = identity;
-                let _ = self.record.save(&self.paths);
-            }
+            self.record.server_identity = identity;
+            self.save_if_moved(&before);
             return;
         }
-        let live = match (env.panes)() {
-            Ok(live) => live,
+        // Re-asserted every look: it lives in the server, so a new server
+        // starts without it, and a user's `set-hook` may have replaced it.
+        let _ = self.install_closed_hook(env);
+        let Some(live) = live_of(env, &identity) else {
             // A tmux that will not answer is not evidence of anything: the
             // record waits for the next look.
-            Err(_) => return,
-        };
-        if self.record.server_identity == identity {
-            // The same server: the live view is the whole truth. Sessions the
-            // user closed leave the record here; a reboot cannot hide,
-            // because a new server never keeps an old identity.
-            let next = record_from_live(identity, &live);
-            if next != self.record {
-                self.record = next;
-                let _ = self.record.save(&self.paths);
-            }
+            self.save_if_moved(&before);
             return;
-        }
-        // A different server than the record was watching. If there was a
-        // watched server before — or its known death — the old one is gone,
-        // and the record is the layout to recreate.
-        if !self.record.server_identity.is_empty() {
-            let present: BTreeMap<&str, ()> = live
-                .iter()
-                .map(|pane| (pane.session.as_str(), ()))
-                .collect();
+        };
+        let watched = &self.record.server_identity;
+        if !watched.is_empty() && *watched != identity {
+            // A different server than the record was watching: the old one
+            // is gone, and the record is the layout to recreate.
+            let present: BTreeSet<&str> = live.iter().map(|pane| pane.session.as_str()).collect();
             for session in &self.record.sessions {
-                if present.contains_key(session.name.as_str()) {
+                if present.contains(session.name.as_str()) {
                     // Already open: the user or a respawn beat us to it.
                     continue;
                 }
-                if recreate(env, session).is_err() {
-                    // One session that tmux refused must not stop the rest;
-                    // the next line of the record still gets its chance. It
-                    // leaves the record with the re-baseline below, so a
-                    // refusal that will not heal is not retried forever.
-                }
+                // One session that tmux refused must not stop the rest; the
+                // next line of the record still gets its chance. It leaves
+                // the record with the re-baseline below, so a refusal that
+                // will not heal is not retried forever.
+                let _ = recreate(env, session);
             }
-            // Re-read with the recreates in, and make the new server's live
-            // view the record from now on.
-            let live = (env.panes)().unwrap_or_default();
+            // Re-read with the recreates in. A listing that fails now keeps
+            // the old record, old identity included, so the next tick tries
+            // again — and finds the sessions just made already open.
+            let Some(live) = live_of(env, &identity) else {
+                self.save_if_moved(&before);
+                return;
+            };
             self.record = record_from_live(identity, &live);
-            let _ = self.record.save(&self.paths);
         } else {
-            // First watched server: take it as the baseline and record it.
+            // The same server, or the first one watched: the live view is the
+            // whole truth. Sessions the user closed leave the record here.
             self.record = record_from_live(identity, &live);
+        }
+        self.save_if_moved(&before);
+    }
+
+    /// Drops from the record every session the `session-closed` hook wrote
+    /// down since the last tick.
+    fn forget_closed(&mut self) {
+        // Moved aside before reading, so a line the hook appends meanwhile
+        // lands in a new file for the next tick instead of being deleted.
+        let taken = self.paths.closed.with_extension("closed.taken");
+        if std::fs::rename(&self.paths.closed, &taken).is_err() {
+            return;
+        }
+        let notes = std::fs::read_to_string(&taken).unwrap_or_default();
+        let _ = std::fs::remove_file(&taken);
+        // Each name has the hook's `_` in front: see `hook_command`.
+        for name in notes.lines().filter_map(|line| line.strip_prefix('_')) {
+            self.record.sessions.retain(|session| session.name != name);
+        }
+    }
+
+    fn install_closed_hook(&self, env: &Env) -> anyhow::Result<()> {
+        let mut command = (env.tmux)()?;
+        let hook = hook_command(Path::new(command.get_program()), &self.paths.closed)?;
+        command.args(["set-hook", "-g", CLOSED_HOOK, &hook]);
+        (env.exec)(command).map(drop)
+    }
+
+    fn save_if_moved(&self, before: &Record) {
+        if self.record != *before {
             let _ = self.record.save(&self.paths);
         }
     }
 
     /// Turns the feature on or off, saving only when the answer changes.
-    /// Enabling starts from nothing: the layout right now, remembered by the
-    /// next tick, and no old record resurrected for a server that died while
-    /// the feature was off. Disabling forgets the remembered directories too:
-    /// a person who turned it off can trust that no paths of theirs are kept.
-    fn set_enabled(&mut self, enabled: bool) {
+    /// Enabling starts from nothing: the layout right now, looked at at once
+    /// so the answer already holds it, and no old record resurrected for a
+    /// server that died while the feature was off. Disabling forgets the
+    /// remembered directories and takes the hook off the server: a person
+    /// who turned it off can trust that no paths of theirs are kept.
+    fn set_enabled(&mut self, enabled: bool, env: &Env) {
         if enabled == self.record.enabled {
             return;
         }
         if enabled {
-            self.record = Record::current(
-                true,
-                // The server running now, so the next tick sees a match
-                // unless the server really is new.
-                crate::service::snapshot::server_identity(),
-                Vec::new(),
-            );
+            // Notes from before are about a record that no longer exists.
+            let _ = std::fs::remove_file(&self.paths.closed);
+            // The server running now, so the first look sees a match unless
+            // the server really is new.
+            self.record = Record::current(true, (env.server_identity)(), Vec::new());
+            let _ = self.record.save(&self.paths);
+            self.tick(env);
         } else {
+            if let Ok(mut command) = (env.tmux)() {
+                command.args(["set-hook", "-gu", CLOSED_HOOK]);
+                let _ = (env.exec)(command);
+            }
+            let _ = std::fs::remove_file(&self.paths.closed);
             self.record = Record::current(false, String::new(), Vec::new());
+            let _ = self.record.save(&self.paths);
         }
-        let _ = self.record.save(&self.paths);
     }
 
     fn response(&self) -> v1::Response {
@@ -247,6 +305,14 @@ impl Tracker {
     }
 }
 
+/// The live view, if the server that answered is still the one looked at:
+/// a server on its way down can answer `list-panes` with nothing, and that
+/// is no layout to remember.
+fn live_of(env: &Env, identity: &str) -> Option<Vec<Pane>> {
+    let live = (env.panes)().ok()?;
+    ((env.server_identity)() == identity).then_some(live)
+}
+
 fn tracker() -> MutexGuard<'static, Tracker> {
     STATE
         .get_or_init(|| Mutex::new(Tracker::new(Paths::under(&crate::paths::state_dir()))))
@@ -254,12 +320,45 @@ fn tracker() -> MutexGuard<'static, Tracker> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The hook's command: the closed session's name, appended to `file` as a
+/// line — but only while the server still takes new clients.
+///
+/// tmux runs `session-closed` for a session the user closes, and also while
+/// it is being taken down: `kill-server`, or a SIGTERM (a reboot) with a
+/// client attached, run it for one of the sessions going with it. A server
+/// that is exiting refuses every new client, so a `display-message` back to
+/// it tells the two apart: it answers for the user's close — the last one
+/// included, because tmux waits for the hook's job before it exits (unless
+/// no client at all is connected, see the docs) — and fails for a dying
+/// server, whose sessions stay remembered. `-N` keeps the
+/// probe from starting a server. The name goes behind a `_` so the shell
+/// cannot read a leading `~` as a home directory. A failed write says
+/// nothing in the panes.
+fn hook_command(tmux: &Path, file: &Path) -> anyhow::Result<String> {
+    let quotable = |path: &Path| -> anyhow::Result<String> {
+        let text = path
+            .to_str()
+            .context("a workspace restore hook path is not UTF-8")?;
+        // Inside sh single quotes inside a tmux double-quoted string, run
+        // through tmux's format expansion: a path that would need escaping
+        // at any of the three is refused rather than escaped.
+        if text.contains(['\'', '"', '\\', '$', '#', '`']) || text.chars().any(char::is_control) {
+            bail!("the workspace restore hook path {text:?} cannot be quoted for the hook");
+        }
+        Ok(text.to_owned())
+    };
+    let (tmux, path) = (quotable(tmux)?, quotable(file)?);
+    Ok(format!(
+        r#"run-shell "'{tmux}' -S #{{q:socket_path}} -N display-message -p ok >/dev/null 2>&1 && printf '%s\\n' _#{{q:hook_session_name}} 2>/dev/null >>'{path}'; true""#
+    ))
+}
+
 /// The record the live view writes: sessions in name order (the order a
 /// person reading `GET` expects), each holding its windows in strip order,
 /// each window keeping the directory of its first pane.
 fn record_from_live(identity: String, live: &[Pane]) -> Record {
     let mut grouped: BTreeMap<&str, BTreeMap<u32, &Pane>> = BTreeMap::new();
-    for pane in live {
+    for pane in live.iter().filter(|pane| !pane.automation) {
         let windows = grouped.entry(&pane.session).or_default();
         // The first pane of a window owns its directory: `pane_current_path`
         // of a split's second pane is wherever that split was made, which is
@@ -302,18 +401,26 @@ fn recreate(env: &Env, session: &RememberedSession) -> anyhow::Result<()> {
     };
     // The same builder a desktop's create goes through: name validation,
     // directory resolution, a detached session running the login shell.
+    // `-N`: if the server went away since the look, this must not start one.
     let mut command = (env.tmux)()?;
+    command.arg("-N");
     crate::service::tmux_actions::configure_new_session(&mut command, &action, false)?;
-    (env.exec)(command)?;
+    let printed = (env.exec)(command)?;
+    // The windows go to the session's id, which the create printed first. Its
+    // name is no target: tmux reads `-t 0` — or the name of the command its
+    // first window runs — as that window, not the session.
+    let session_id = printed.split_whitespace().next().unwrap_or_default();
+    crate::service::terminal::validate_tmux_id(session_id, '$')?;
     for window in session.windows.iter().skip(1) {
         let mut command = (env.tmux)()?;
-        command.args(["new-window", "-d", "-t", &escaped(&session.name)]);
+        command.args(["-N", "new-window", "-d", "-t", session_id]);
         let directory = usable_directory(Some(window));
         if !directory.is_empty() {
             command.args(["-c", &escaped(&directory)]);
         }
         command.args(crate::service::tmux_actions::APP_SHELL);
-        (env.exec)(command)?;
+        // A window tmux refused leaves the rest of the session to come back.
+        let _ = (env.exec)(command);
     }
     Ok(())
 }
@@ -333,28 +440,48 @@ fn escaped(value: &str) -> String {
     crate::service::tmux_actions::escaped_format_literal(value)
 }
 
-/// Runs `body` with the real tmux server and clock.
-fn with_env<R>(body: impl FnOnce(&Env) -> R) -> R {
+/// Runs `body` against the tmux server `tmux` reaches: the daemon's own, or
+/// a test's private socket.
+fn with_env<R>(tmux: &dyn Fn() -> anyhow::Result<Command>, body: impl FnOnce(&Env) -> R) -> R {
     body(&Env {
-        server_identity: &crate::service::snapshot::server_identity,
-        panes: &live_panes,
-        tmux: &crate::service::snapshot::tmux_command,
-        exec: &crate::service::tmux_actions::run,
+        server_identity: &|| {
+            tmux()
+                .map(crate::service::snapshot::server_identity_from_command)
+                .unwrap_or_else(|_| NO_SERVER.into())
+        },
+        panes: &|| live_panes(tmux),
+        tmux,
+        exec: &output_of,
     })
+}
+
+/// Runs a tmux command and answers what it printed, or tmux's refusal.
+fn output_of(mut command: Command) -> anyhow::Result<String> {
+    let output = command.output().context("run tmux")?;
+    if !output.status.success() {
+        bail!(
+            "tmux refused: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Every pane on every session, one `list-panes` away. The record groups
 /// this into sessions and windows; a pane whose line tmux explained
 /// differently than the format promises is skipped rather than guessed at.
-fn live_panes() -> anyhow::Result<Vec<Pane>> {
-    let mut command = crate::service::snapshot::tmux_command()?;
-    // Unit separators: no tmux format field can contain one, so a split
-    // cannot fake a column.
+fn live_panes(tmux: &dyn Fn() -> anyhow::Result<Command>) -> anyhow::Result<Vec<Pane>> {
+    let mut command = tmux()?;
+    // Unit separators between the columns. A path is the one that can hold
+    // one, so it goes last.
     command.args([
         "list-panes",
         "-a",
         "-F",
-        "#{session_name}\u{1f}#{window_index}\u{1f}#{pane_index}\u{1f}#{pane_current_path}",
+        &format!(
+            "#{{session_name}}\u{1f}#{{window_index}}\u{1f}#{{pane_index}}\u{1f}#{{{}}}\u{1f}#{{pane_current_path}}",
+            super::automations::WORKSPACE_TAG
+        ),
     ]);
     let output = command.output()?;
     if !output.status.success() {
@@ -365,10 +492,16 @@ fn live_panes() -> anyhow::Result<Vec<Pane>> {
     }
     let mut panes = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.split('\u{1f}');
-        let (Some(session), Some(window), Some(pane), Some(path)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
+        // The path is last and taken whole: it is the one column tmux prints
+        // raw, separators included.
+        let mut fields = line.splitn(5, '\u{1f}');
+        let (Some(session), Some(window), Some(pane), Some(tag), Some(path)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
             continue;
         };
         let (Ok(window), Ok(pane)) = (window.parse::<u32>(), pane.parse::<u32>()) else {
@@ -379,6 +512,7 @@ fn live_panes() -> anyhow::Result<Vec<Pane>> {
             window,
             pane,
             path: path.to_owned(),
+            automation: !tag.is_empty(),
         });
     }
     Ok(panes)

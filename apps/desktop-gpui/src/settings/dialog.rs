@@ -173,6 +173,7 @@ fn open_view(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SettingsDialog> {
+    crate::host_restore::refresh_on_screen(cx);
     let view = cx.new(|cx| SettingsDialog::new(tab, controller, window, cx));
     let shown = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -424,6 +425,9 @@ impl SettingsDialog {
         }));
         // The host's answer to a change of its agent mode, or another host's.
         subscriptions.push(cx.observe_global::<AgentMode>(|_, cx| cx.notify()));
+        // The host's workspace-restore answer, asked for as Settings opened.
+        subscriptions
+            .push(cx.observe_global::<crate::host_restore::HostRestore>(|_, cx| cx.notify()));
         let mut this = Self {
             tab,
             controller,
@@ -976,7 +980,7 @@ impl SettingsDialog {
                             .on_change(|on, _, cx| crate::host_restore::set_enabled(*on, cx)),
                     )
                     .child(hint(
-                        "The host remembers the sessions it has seen and the directory of every window, and recreates them when its tmux server comes back after dying — a reboot, a crash, a kill-server. A session you close yourself stays closed. While this is off the host remembers nothing.",
+                        "The host remembers the sessions it has seen and the directory of every window, and recreates them when a new tmux server starts after the old one died — a reboot, a crash, a kill-server. Muxflow does not start tmux itself: the sessions come back once something does. A session you close yourself stays closed. While this is off the host remembers nothing.",
                         cx,
                     ))
                     .children((!remembered.is_empty()).then(|| hint(remembered, cx))),
