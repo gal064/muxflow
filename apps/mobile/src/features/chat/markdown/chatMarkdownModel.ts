@@ -10,8 +10,9 @@ import { externalLinkTarget } from "../../../ui/externalLinks";
  * One run of text with the styles that apply to it. `href` is set only for a
  * link the phone may open (see `externalLinkTarget`); `file` for a Markdown
  * link to a path on the host, relative to the agent's directory unless
- * absolute; `path` for inline code that could name a file, which is a link
- * once the host says the file is there. Any other link is its label as plain
+ * absolute; `path` for inline code or a bare `/abs` or `~/` path in the
+ * text that could name a file, which is a link once the host says the file
+ * is there. Any other link is its label as plain
  * text.
  */
 export type ChatInline = {
@@ -92,11 +93,40 @@ function push(out: ChatInline[], text: string, marks: Marks): void {
   else out.push({ text, ...marks });
 }
 
+/**
+ * A bare path where a word starts: `/abs/dir/file` or `~/file`, as an agent
+ * writes one in its prose, with any `:line:column`. Not the `/b` of `a/b` or
+ * of a URL.
+ */
+const BARE_PATH = /(^|[\s("'*])((?:~\/|\/)[\p{L}\p{N}/._\-~+@,:]+)/gu;
+
+/** `text` in runs, each bare path that could name a file its own `path` run. */
+function pushText(out: ChatInline[], text: string, marks: Marks): void {
+  let from = 0;
+  for (const match of text.matchAll(BARE_PATH)) {
+    // The punctuation that ends a sentence is not the path's.
+    const path = match[2]!.replace(/[.,:]+$/u, "");
+    const [file] = splitPosition(path);
+    // `/tmp` or `/api` alone is no file worth asking about.
+    const deep = file.startsWith("~/") || file.slice(1).includes("/");
+    if (!deep || !pathLike(path)) continue;
+    const start = match.index + match[1]!.length;
+    push(out, text.slice(from, start), marks);
+    push(out, path, { ...marks, path });
+    from = start + path.length;
+  }
+  push(out, text.slice(from), marks);
+}
+
 /** `<br>`, `<br/>`, `<br />`: the one piece of raw HTML replies use, mostly to break a line inside a table cell. */
 const LINE_BREAK_TAG = /^<br\s*\/?>$/iu;
 
-/** Flattens marked's nested inline tokens into runs, each carrying every style around it. */
-function inlines(tokens: Token[] | undefined, marks: Marks = NO_MARKS, out: ChatInline[] = []): ChatInline[] {
+/**
+ * Flattens marked's nested inline tokens into runs, each carrying every style
+ * around it. In a link's or an image's `label`, a path goes where the link
+ * does: it is never a path of its own.
+ */
+function inlines(tokens: Token[] | undefined, marks: Marks = NO_MARKS, out: ChatInline[] = [], label = false): ChatInline[] {
   // A `<br>` at the end of a source line: the line's own end is not a second break.
   let broke = false;
   for (const token of (tokens ?? []) as MarkedToken[]) {
@@ -104,19 +134,18 @@ function inlines(tokens: Token[] | undefined, marks: Marks = NO_MARKS, out: Chat
     broke = false;
     switch (token.type) {
       case "strong":
-        inlines(token.tokens, { ...marks, strong: true }, out);
+        inlines(token.tokens, { ...marks, strong: true }, out, label);
         break;
       case "em":
-        inlines(token.tokens, { ...marks, emphasis: true }, out);
+        inlines(token.tokens, { ...marks, emphasis: true }, out, label);
         break;
       case "del":
-        inlines(token.tokens, { ...marks, strike: true }, out);
+        inlines(token.tokens, { ...marks, strike: true }, out, label);
         break;
       case "codespan": {
         const { text } = token;
-        // Code that is a link's label goes where the link does; and only
-        // code in single backticks is asked about, as on the desktop.
-        const path = marks.href === undefined && marks.file === undefined && !token.raw.startsWith("``") && pathLike(text);
+        // Only code in single backticks is asked about, as on the desktop.
+        const path = !label && !token.raw.startsWith("``") && pathLike(text);
         push(out, text, path ? { ...marks, code: true, path: text } : { ...marks, code: true });
         break;
       }
@@ -131,13 +160,13 @@ function inlines(tokens: Token[] | undefined, marks: Marks = NO_MARKS, out: Chat
           const label = token.tokens.map((inner) => inner.raw).join("").trim();
           // A label that is the path itself is shown as the file's name.
           if (!label || label === token.href || label === target || label === file) push(out, fileName(target), { ...marks, file });
-          else inlines(token.tokens, { ...marks, file }, out);
+          else inlines(token.tokens, { ...marks, file }, out, true);
           break;
         }
         // An image is never loaded: its alt text stands in, as a link to it.
         const href = externalLinkTarget(token.href);
         const inner = href ? { ...marks, href } : marks;
-        if (token.tokens.length > 0) inlines(token.tokens, inner, out);
+        if (token.tokens.length > 0) inlines(token.tokens, inner, out, true);
         else push(out, token.href, inner);
         break;
       }
@@ -146,10 +175,12 @@ function inlines(tokens: Token[] | undefined, marks: Marks = NO_MARKS, out: Chat
         break;
       case "text":
         if (token.tokens) {
-          inlines(token.tokens, marks, out);
+          inlines(token.tokens, marks, out, label);
         } else {
           const text = token.escaped ? token.text : decodeEntities(token.text);
-          push(out, afterBreak && text.startsWith("\n") ? text.slice(1) : text, marks);
+          const shown = afterBreak && text.startsWith("\n") ? text.slice(1) : text;
+          if (label) push(out, shown, marks);
+          else pushText(out, shown, marks);
         }
         break;
       case "checkbox":

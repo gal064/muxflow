@@ -1,7 +1,7 @@
 //! File links in an agent's Markdown: a Markdown link to a path or to a
-//! local `file:` URL, and inline code that is a path existing on the host.
-//! All show the file's name and open the full path. Fenced code is left as
-//! written.
+//! local `file:` URL, and inline code or a bare `/abs` or `~/` path in the
+//! text that exists on the host. All show the file's name and open the full
+//! path. Fenced code is left as written.
 //!
 //! The text is rewritten before Kit's text view parses it: a file link's
 //! target gets [`FILE_SCHEME`], which the view's link handler takes back off.
@@ -97,6 +97,23 @@ fn path_like(code: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "/._-~+@,".contains(c))
 }
 
+/// The bare path starting at `text`, as long as it runs, without the
+/// punctuation that ends a sentence: `/abs/dir/file` or `~/file`, the way an
+/// agent writes one in its prose. `None` when it could not name a file.
+fn bare_path(text: &str) -> Option<&str> {
+    if !(text.starts_with('/') || text.starts_with("~/")) {
+        return None;
+    }
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || "/._-~+@,:".contains(c)))
+        .unwrap_or(text.len());
+    let path = text[..end].trim_end_matches(['.', ',', ':']);
+    let (file, _) = split_position(path);
+    // `/tmp` or `/api` alone is no file worth asking about.
+    let deep = file.starts_with("~/") || file[1..].contains('/');
+    (deep && path_like(path)).then_some(path)
+}
+
 fn file_name(path: &str) -> &str {
     let (path, _) = split_position(path);
     path.rsplit('/').next().unwrap_or(path)
@@ -177,7 +194,26 @@ fn parse_link(text: &str) -> Option<(&str, &str, usize)> {
     Some((&text[1..close], target, close + 2 + consumed))
 }
 
+/// `text` with the characters Markdown would read as emphasis or a link
+/// escaped, so `__init__.py` shows as written.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\`*_~[]".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn rewrite_line(line: &str, probe: &mut dyn FnMut(&str) -> Probe, out: &mut String) {
+    // Bare paths are left alone on a line that may be code or quoted code:
+    // indented four or more, or in a quote. Inside `[...]` they are a label.
+    let bare = !line.starts_with('\t')
+        && line.len() - line.trim_start().len() < 4
+        && !line.trim_start().starts_with('>');
+    let mut brackets = 0usize;
     let mut index = 0;
     while index < line.len() {
         let rest = &line[index..];
@@ -234,15 +270,44 @@ fn rewrite_line(line: &str, probe: &mut dyn FnMut(&str) -> Probe, out: &mut Stri
             index += length;
             continue;
         }
+        // A path starts a word: not the `/b` of `a/b` or of a URL.
+        let starts_word = line[..index]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "(\"'*".contains(c));
+        if bare
+            && brackets == 0
+            && starts_word
+            && let Some(path) = bare_path(rest)
+        {
+            let (file, position) = split_position(path);
+            if probe(file) == Probe::Exists {
+                let _ = write!(
+                    out,
+                    "[{}{position}]({FILE_SCHEME}{})",
+                    escaped(file_name(path)),
+                    encode(file),
+                );
+            } else {
+                out.push_str(path);
+            }
+            index += path.len();
+            continue;
+        }
         let c = rest.chars().next().expect("index is inside the line");
+        match c {
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
         out.push(c);
         index += c.len_utf8();
     }
 }
 
 /// The Markdown to show for an agent's `markdown`. `probe` is asked about
-/// each inline code path, and says [`Probe::Pending`] until the host has
-/// answered: the code stays code until then.
+/// each inline code or bare path, and says [`Probe::Pending`] until the host
+/// has answered: the path stays as written until then.
 pub fn rewrite(markdown: &str, probe: &mut dyn FnMut(&str) -> Probe) -> String {
     // The open fence's marker: a fence closes only on the same character, as long.
     let mut fence: Option<(char, usize)> = None;
@@ -397,6 +462,63 @@ mod tests {
         });
         assert_eq!(asked, 0);
         assert_eq!(out, text);
+    }
+
+    #[test]
+    fn a_bare_path_in_the_text_is_a_link_when_the_host_has_the_file() {
+        let existing = [
+            "/home/me/reports/weekly/2026-12-07.md",
+            "~/notes/a.md",
+            "/srv/a.rs",
+        ];
+        assert_eq!(
+            shown("Wrote /home/me/reports/weekly/2026-12-07.md.", &existing),
+            "Wrote [2026-12-07.md](muxflow-file:/home/me/reports/weekly/2026-12-07.md)."
+        );
+        assert_eq!(
+            shown(
+                "See ~/notes/a.md, (/srv/a.rs:12:3) and **/srv/a.rs**",
+                &existing
+            ),
+            "See [a.md](muxflow-file:~/notes/a.md), ([a.rs:12:3](muxflow-file:/srv/a.rs)) \
+             and **[a.rs](muxflow-file:/srv/a.rs)**"
+        );
+        assert_eq!(
+            shown("Not /srv/none.md: missing.", &existing),
+            "Not /srv/none.md: missing."
+        );
+        assert_eq!(
+            shown("Edit /srv/app/__init__.py", &["/srv/app/__init__.py"]),
+            "Edit [\\_\\_init\\_\\_.py](muxflow-file:/srv/app/__init__.py)"
+        );
+    }
+
+    #[test]
+    fn text_that_is_no_bare_path_is_never_asked_about() {
+        let mut asked = 0;
+        let text = "and/or 120/124 /tmp / https://x.dev/a/b src/a/b.rs ~/ //cdn/a/b /a//b \
+                    [/srv/a.rs](https://x.dev)";
+        let out = rewrite(text, &mut |_| {
+            asked += 1;
+            Probe::Exists
+        });
+        assert_eq!(asked, 0);
+        assert_eq!(out, text);
+    }
+
+    #[test]
+    fn a_bare_path_in_indented_or_quoted_code_is_left_as_written() {
+        let existing = ["/etc/nginx/conf.d/a.conf"];
+        for text in [
+            "Para\n\n    cat /etc/nginx/conf.d/a.conf\n",
+            "Para\n\n\tcat /etc/nginx/conf.d/a.conf\n",
+            "> ```sh\n> cat /etc/nginx/conf.d/a.conf\n> ```\n",
+            "compose.yaml:\n\n    volumes:\n      - /etc/nginx/conf.d/a.conf\n",
+            ">     cat /etc/nginx/conf.d/a.conf\n",
+            "See [the conf /etc/nginx/conf.d/a.conf][1].\n\n[1]: https://x.dev\n",
+        ] {
+            assert_eq!(shown(text, &existing), text);
+        }
     }
 
     #[test]
