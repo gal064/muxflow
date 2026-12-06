@@ -30,6 +30,9 @@
 ///   end.
 /// - If the last wakeup turn leaves only a forgotten server running, its "done"
 ///   never comes. The agent still shows Idle.
+/// - A user's turn whose "done" was still settling when a wakeup started is
+///   announced the next time the agent is seen Idle after the wakeups, without
+///   waiting out the settle time again.
 ///
 /// How to evaluate: every notification held back is recorded in the lifecycle
 /// diagnostics with the reason `quiet_wakeup_held`. Compare those against real
@@ -49,6 +52,13 @@ pub(super) fn applies(adapter_id: &str) -> bool {
 
 pub(super) fn hold_completion(turn_started_by_wakeup: bool, background_work_left: bool) -> bool {
     ENABLED && turn_started_by_wakeup && background_work_left
+}
+
+/// A user's turn whose "done" was still settling when a background task woke
+/// the agent keeps that "done" through the wakeup turn: the wakeup's own end
+/// may be held, and the user's completion would otherwise never be announced.
+pub(super) fn keeps_pending_completion(turn_started_by_wakeup: bool) -> bool {
+    ENABLED && turn_started_by_wakeup
 }
 
 /// Claude's routine idle notice is not the agent asking anything, and it can

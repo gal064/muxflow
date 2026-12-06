@@ -587,6 +587,7 @@ impl AgentRuntime {
                     &duplicate_id,
                     &payload,
                     observed_now,
+                    self.completion_settle_millis,
                 )
             {
                 if let Err(error) = self.persist_locked(&state) {
@@ -1241,7 +1242,13 @@ impl AgentRuntime {
                 && lifecycle == v1::AgentLifecycleState::Idle
                 && !quiet_wakeup_stop
             || codex_tool_free_continuation_completed;
-        let attention_generation = if attention_transition {
+        // A finished turn is announced only once it has stayed finished; see
+        // `COMPLETION_SETTLE_MILLIS`. A block is announced at once.
+        let completion_deferred = attention_transition
+            && lifecycle != v1::AgentLifecycleState::Blocked
+            && self.completion_settle_millis > 0;
+        let attention_announced = attention_transition && !completion_deferred;
+        let attention_generation = if attention_announced {
             attention.saturating_add(1)
         } else {
             attention
@@ -1257,7 +1264,7 @@ impl AgentRuntime {
                 record.attention_kind == "completed"
                     && record.seen_generation >= record.attention_generation
             });
-        let attention_kind = if attention_transition {
+        let attention_kind = if attention_announced {
             if lifecycle == v1::AgentLifecycleState::Blocked {
                 "blocked".into()
             } else {
@@ -1350,6 +1357,18 @@ impl AgentRuntime {
                 "SessionStart" | "StopFailure" => false,
                 _ => previous_wakeup_turn,
             };
+        let completion_pending_since_unix_millis = if completion_deferred {
+            observed_now
+        } else if (lifecycle == v1::AgentLifecycleState::Idle
+            || super::quiet_wakeups::keeps_pending_completion(wakeup_turn))
+            && !attention_announced
+        {
+            previous
+                .as_ref()
+                .map_or(0, |record| record.completion_pending_since_unix_millis)
+        } else {
+            0
+        };
         let turn_open = super::quiet_wakeups::applies(adapter.id())
             && match parsed.event_name.as_str() {
                 "UserPromptSubmit" => true,
@@ -1457,7 +1476,7 @@ impl AgentRuntime {
             attention_generation,
             attention_kind,
             seen_generation: previous.as_ref().map_or(0, |record| record.seen_generation),
-            attention_seen_at_unix_millis: if attention_transition || superseded_seen_completion {
+            attention_seen_at_unix_millis: if attention_announced || superseded_seen_completion {
                 0
             } else {
                 previous
@@ -1499,6 +1518,7 @@ impl AgentRuntime {
                 observed_now
             },
             lifecycle_changed_at_unix_millis: lifecycle_changed_at,
+            completion_pending_since_unix_millis,
         };
         state.agents.insert(agent_id.clone(), record.clone());
         if adapter.id() == "codex"
@@ -1634,6 +1654,9 @@ impl AgentRuntime {
                     "root_authority_ignored"
                 } else if quiet_wakeup_stop && lifecycle == v1::AgentLifecycleState::Idle {
                     "quiet_wakeup_held"
+                } else if completion_deferred {
+                    // Announced later as `CompletionSettled`.
+                    "completion_pending"
                 } else {
                     reason
                 },
@@ -1645,7 +1668,7 @@ impl AgentRuntime {
             event: v1::AgentEvent {
                 agent: Some(snapshot::record(&record)),
                 generation,
-                notify: attention_transition,
+                notify: attention_announced,
                 reason: reason.into(),
                 retired_agent_ids,
             },
@@ -1794,6 +1817,7 @@ fn reconcile_duplicate_transcript_child_states(
     record_id: &str,
     payload: &serde_json::Value,
     now: i64,
+    completion_settle_millis: i64,
 ) -> Option<v1::AgentEvent> {
     let before = state.agents.get(record_id)?.clone();
     let transitions = sanitized_child_terminals_for_root(
@@ -1883,13 +1907,13 @@ fn reconcile_duplicate_transcript_child_states(
     if previous_lifecycle != lifecycle {
         record.lifecycle_changed_at_unix_millis = now;
     }
-    let notify = previous_lifecycle == v1::AgentLifecycleState::Working
+    let completed_now = previous_lifecycle == v1::AgentLifecycleState::Working
         && lifecycle == v1::AgentLifecycleState::Idle;
-    if notify {
-        record.attention_generation = record.attention_generation.saturating_add(1);
-        record.attention_kind = "completed".into();
-        record.attention_seen_at_unix_millis = 0;
-    } else if lifecycle == v1::AgentLifecycleState::Working
+    let notify = completed_now && super::record_completion(record, now, completion_settle_millis);
+    if lifecycle != v1::AgentLifecycleState::Idle {
+        record.completion_pending_since_unix_millis = 0;
+    }
+    if lifecycle == v1::AgentLifecycleState::Working
         && record.attention_kind == "completed"
         && record.seen_generation >= record.attention_generation
     {
@@ -1900,7 +1924,7 @@ fn reconcile_duplicate_transcript_child_states(
         agent: Some(snapshot::record(record)),
         generation,
         notify,
-        reason: if notify {
+        reason: if completed_now {
             "completed"
         } else {
             "transcript_child_state"
