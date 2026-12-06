@@ -40,7 +40,7 @@ use gpui_kit::{
 pub use document::{Document, FileNotice};
 pub use io::Root;
 pub use open::{OpenFile, open_file, open_search_match, open_terminal_path};
-pub use pane::DocumentPane;
+pub use pane::{CONTEXT as KEY_CONTEXT, DocumentPane, FIELD_CONTEXT as FIND_KEY_CONTEXT};
 
 use crate::{
     connection_ui::{ConnectionUi, backend::TerminalBackend, connection_reducer::ConnectionPhase},

@@ -8,7 +8,10 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::Keystroke;
+use gpui_kit::{
+    Action, Keystroke,
+    base::input::{Indent, Outdent},
+};
 
 use super::registry::{COMMANDS, CommandDefinition, CommandId, Platform, selection_index};
 
@@ -209,6 +212,24 @@ pub fn shortcut_disposition(
         return ShortcutDisposition::Yield(command.id);
     }
     ShortcutDisposition::Run(command.id)
+}
+
+/// Every Kit input binds the Back and Forward chords (⌘[ ⌘], Ctrl+[ Ctrl+] on
+/// Linux) to block outdent and indent. That only earns its keep in the file
+/// editor; in the chat composer, a search box or the commit message the chord
+/// stays Back and Forward, as the title bar's arrows promise. `field_actions`
+/// are the names of the actions the focused field binds to the chord.
+pub fn history_beats_field(
+    command: CommandId,
+    field_actions: &[&str],
+    in_file_editor: bool,
+) -> bool {
+    matches!(command, "focus.back" | "focus.forward")
+        && !in_file_editor
+        && !field_actions.is_empty()
+        && field_actions
+            .iter()
+            .all(|action| *action == Indent::name_for_type() || *action == Outdent::name_for_type())
 }
 
 /// Positional navigation is global by design: switching a workspace or tab must
@@ -523,6 +544,37 @@ mod tests {
             disposition("cmd-j", false, false, true),
             ShortcutDisposition::Ignore
         );
+    }
+
+    #[test]
+    fn back_and_forward_beat_a_fields_indent_outside_the_file_editor() {
+        // The names GPUI reports for the Kit input's own bindings.
+        assert_eq!(Outdent::name_for_type(), "input::Outdent");
+        assert_eq!(Indent::name_for_type(), "input::Indent");
+        let outdent = ["input::Outdent"];
+        assert!(history_beats_field("focus.back", &outdent, false));
+        assert!(history_beats_field(
+            "focus.forward",
+            &["input::Indent"],
+            false
+        ));
+        // The file editor keeps block indent, as every code editor does.
+        assert!(!history_beats_field("focus.back", &outdent, true));
+        // A Live Markdown list's own outdent is not the Kit input's.
+        assert!(!history_beats_field(
+            "focus.back",
+            &["live_markdown::Outdent"],
+            false
+        ));
+        // Nothing bound: the field already yields.
+        assert!(!history_beats_field("focus.back", &[], false));
+        // Only history wins this way; a rebound chord does not take ⌘A.
+        assert!(!history_beats_field(
+            "focus.back",
+            &["input::SelectAll"],
+            false
+        ));
+        assert!(!history_beats_field("tab.next", &outdent, false));
     }
 
     #[test]
