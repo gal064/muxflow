@@ -1268,16 +1268,45 @@ impl AgentRuntime {
         } else {
             attention
         };
+        // Claude delivers a background task's report into a turn that is
+        // still running as one more prompt. Only the prompt that opens a turn
+        // says who started it; a later one can hand the turn to the user but
+        // never to a background task.
+        let task_report = payload
+            .get(adapters::TASK_WAKEUP_FIELD)
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let wakeup_turn = super::quiet_wakeups::applies(adapter.id())
+            && match parsed.event_name.as_str() {
+                "UserPromptSubmit" => task_report && (!previous_turn_open || previous_wakeup_turn),
+                "SessionStart" | "StopFailure" => false,
+                _ => previous_wakeup_turn,
+            };
+        // A prompt from the user means they have seen what the agent last
+        // said, wherever they typed it, so a "done" still unread on the phone
+        // is taken off it. A background task reporting in, a Codex subagent's
+        // prompt or a late one from an old turn is not the user, and an agent
+        // still blocked still needs them.
+        let acknowledged_by_prompt = parsed.event_name == "UserPromptSubmit"
+            && !task_report
+            && !codex_child_event
+            && !codex_ignored_lifecycle_event
+            && lifecycle != v1::AgentLifecycleState::Blocked;
+        let previous_seen_generation = previous.as_ref().map_or(0, |record| record.seen_generation);
+        let seen_generation = if acknowledged_by_prompt {
+            previous_seen_generation.max(attention)
+        } else {
+            previous_seen_generation
+        };
         let resolved_seen_block = previous_lifecycle == v1::AgentLifecycleState::Blocked
             && lifecycle == v1::AgentLifecycleState::Idle
             && previous.as_ref().is_some_and(|record| {
-                record.attention_kind == "blocked"
-                    && record.seen_generation >= record.attention_generation
+                record.attention_kind == "blocked" && seen_generation >= record.attention_generation
             });
         let superseded_seen_completion = lifecycle == v1::AgentLifecycleState::Working
             && previous.as_ref().is_some_and(|record| {
                 record.attention_kind == "completed"
-                    && record.seen_generation >= record.attention_generation
+                    && seen_generation >= record.attention_generation
             });
         let attention_kind = if attention_announced {
             if lifecycle == v1::AgentLifecycleState::Blocked {
@@ -1356,22 +1385,6 @@ impl AgentRuntime {
         } else {
             previous_claude_has_running_subagent
         };
-        // Claude delivers a background task's report into a turn that is
-        // still running as one more prompt. Only the prompt that opens a turn
-        // says who started it; a later one can hand the turn to the user but
-        // never to a background task.
-        let wakeup_turn = super::quiet_wakeups::applies(adapter.id())
-            && match parsed.event_name.as_str() {
-                "UserPromptSubmit" => {
-                    let task_report = payload
-                        .get(adapters::TASK_WAKEUP_FIELD)
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true);
-                    task_report && (!previous_turn_open || previous_wakeup_turn)
-                }
-                "SessionStart" | "StopFailure" => false,
-                _ => previous_wakeup_turn,
-            };
         let completion_pending_since_unix_millis = if completion_deferred {
             observed_now
         } else if (lifecycle == v1::AgentLifecycleState::Idle
@@ -1490,7 +1503,7 @@ impl AgentRuntime {
             state_generation: generation,
             attention_generation,
             attention_kind,
-            seen_generation: previous.as_ref().map_or(0, |record| record.seen_generation),
+            seen_generation,
             attention_seen_at_unix_millis: if attention_announced || superseded_seen_completion {
                 0
             } else {

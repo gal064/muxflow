@@ -7,6 +7,7 @@ mod completion_settle;
 #[path = "tests/fallback.rs"]
 mod fallback_tests;
 mod lifecycle;
+mod seen_on_prompt;
 
 fn runtime(name: &str) -> AgentRuntime {
     let path = std::env::current_dir()
