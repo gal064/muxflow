@@ -4,7 +4,7 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimens
 
 import { externalLinkTarget } from "../../../ui/externalLinks";
 import type { ChatFileLinks } from "../chatFileLinks";
-import { colors, fixedChromeText, fonts, metrics, radii, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, fonts, metrics, radii } from "../../../ui/tokens";
 import {
   columnWidth,
   fileName,
@@ -274,17 +274,17 @@ const CODE_SURFACE = "rgba(0, 0, 0, 0.14)";
 const styles = StyleSheet.create({
   root: { alignSelf: "stretch", gap: 10 },
   pressed: { opacity: 0.6 },
-  body: { color: colors.chromeInk, fontSize: typeScale.body, lineHeight: 20 },
+  body: { color: colors.chromeInkStrong, fontSize: chatText.body, lineHeight: chatText.bodyLine },
   dim: { color: colors.chromeDim },
-  heading1: { color: colors.chromeInkStrong, fontSize: 20, fontWeight: "700", lineHeight: 26 },
-  heading2: { color: colors.chromeInkStrong, fontSize: 18, fontWeight: "700", lineHeight: 24 },
-  heading3: { color: colors.chromeInkStrong, fontSize: typeScale.body, fontWeight: "700", lineHeight: 20 },
+  heading1: { color: colors.chromeInkStrong, fontSize: 22, fontWeight: "700", lineHeight: 28 },
+  heading2: { color: colors.chromeInkStrong, fontSize: 19, fontWeight: "700", lineHeight: 26 },
+  heading3: { color: colors.chromeInkStrong, fontSize: chatText.body, fontWeight: "700", lineHeight: chatText.bodyLine },
   strong: { color: colors.chromeInkStrong, fontWeight: "700" },
   strongDim: { fontWeight: "700" },
   emphasis: { fontStyle: "italic" },
   strike: { textDecorationLine: "line-through" },
   strikeLink: { textDecorationLine: "underline line-through" },
-  inlineCode: { backgroundColor: colors.chromeRaised, color: colors.chromeInkStrong, fontFamily: fonts.mono, fontSize: 13 },
+  inlineCode: { backgroundColor: colors.chromeRaised, color: colors.chromeInkStrong, fontFamily: fonts.mono, fontSize: chatText.code },
   link: { color: colors.linkInk, textDecorationLine: "underline" },
 
   code: { backgroundColor: CODE_SURFACE, borderColor: colors.chromeHairline, borderRadius: radii.card, borderWidth: metrics.hairlineWidth },
@@ -297,12 +297,12 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingLeft: 10,
   },
-  codeLanguage: { color: colors.chromeFaint, flexShrink: 1, fontSize: typeScale.meta },
+  codeLanguage: { color: colors.chromeDim, flexShrink: 1, fontSize: chatText.meta },
   copy: { alignItems: "center", height: COPY_HEIGHT, justifyContent: "center", paddingHorizontal: 10 },
-  copyLabel: { color: colors.chromeDim, fontSize: typeScale.meta },
-  copiedLabel: { color: colors.okInk, fontSize: typeScale.meta },
+  copyLabel: { color: colors.chromeDim, fontSize: chatText.meta },
+  copiedLabel: { color: colors.okInk, fontSize: chatText.meta },
   codeScroll: { flexDirection: "row", paddingHorizontal: 10, paddingVertical: 8 },
-  codeText: { color: colors.chromeInkStrong, fontFamily: fonts.mono, fontSize: typeScale.terminal, lineHeight: 19 },
+  codeText: { color: colors.chromeInkStrong, fontFamily: fonts.mono, fontSize: chatText.code, lineHeight: chatText.codeLine },
 
   table: { borderColor: colors.chromeHairline, borderRadius: radii.card, borderWidth: metrics.hairlineWidth },
   tableScroll: { flexDirection: "row", flexGrow: 1 },
@@ -311,13 +311,13 @@ const styles = StyleSheet.create({
   tableRow: { borderBottomColor: colors.chromeHairline, borderBottomWidth: metrics.hairlineWidth, flexDirection: "row" },
   tableLastRow: { borderBottomWidth: 0 },
   tableHeader: { backgroundColor: colors.chromeRaised },
-  tableCell: { color: colors.chromeInk, flexShrink: 0, fontSize: typeScale.rowSecondary, lineHeight: 18, paddingHorizontal: TABLE_CELL_PADDING, paddingVertical: 5 },
+  tableCell: { color: colors.chromeInkStrong, flexShrink: 0, fontSize: chatText.secondary, lineHeight: chatText.codeLine, paddingHorizontal: TABLE_CELL_PADDING, paddingVertical: 5 },
   tableHeaderCell: { color: colors.chromeInkStrong, fontWeight: "600" },
 
   list: { gap: 4 },
   listItem: { flexDirection: "row" },
   listItemBody: { flex: 1, gap: 4 },
-  marker: { color: colors.chromeInk, fontSize: typeScale.body, fontVariant: ["tabular-nums"], lineHeight: 20, paddingRight: 6 },
+  marker: { color: colors.chromeInkStrong, fontSize: chatText.body, fontVariant: ["tabular-nums"], lineHeight: chatText.bodyLine, paddingRight: 6 },
   taskBox: {
     alignItems: "center",
     borderColor: colors.chromeFaint,
@@ -326,7 +326,7 @@ const styles = StyleSheet.create({
     height: 14,
     justifyContent: "center",
     marginRight: 8,
-    marginTop: 3,
+    marginTop: 5,
     width: 14,
   },
   taskBoxChecked: { backgroundColor: colors.accent, borderColor: colors.accent },

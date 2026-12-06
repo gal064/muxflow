@@ -366,7 +366,7 @@ pub(super) struct Codex {
     queued: BTreeMap<String, (bool, v1::ChatItem)>,
     rewind: Option<Rewind>,
     /// The row of each subagent spawned in the thread, by its thread, for
-    /// the collab calls that say how it is.
+    /// the activities that say how it is.
     agents: BTreeMap<String, v1::ChatItem>,
     /// The turn each subagent was spawned in, by its thread.
     spawned_in: BTreeMap<String, String>,
@@ -678,14 +678,12 @@ fn thread_item(source: &Value, finished: bool) -> Option<v1::ChatItem> {
             }
             row
         }
-        // Only a spawn is a row: the subagent's. Waiting on it, writing to it
-        // and the rest say how it is (`agent_states`), and are no rows.
-        "collabAgentToolCall" if field("tool") == SPAWN => {
-            let mut row = items::tool(id, ToolKind::Subagent, "agent", field("prompt"));
-            match agent_states(source).first() {
-                Some((_, state)) => agent_state(&mut row, state),
-                None => status(row.tool.as_mut()?, false),
-            }
+        // Only a subagent's start is a row: the subagent's, named by its
+        // path. The activities after it say how it is, and are no rows.
+        "subAgentActivity" if field("kind") == STARTED => {
+            let name = field("agentPath").rsplit('/').next().unwrap_or_default();
+            let mut row = items::tool(id, ToolKind::Subagent, "agent", name);
+            agent_state(&mut row, "pendingInit");
             row
         }
         "dynamicToolCall" => {
@@ -735,29 +733,12 @@ fn thread_item(source: &Value, finished: bool) -> Option<v1::ChatItem> {
     Some(produced)
 }
 
-/// The collab tool that starts a subagent.
-const SPAWN: &str = "spawnAgent";
+/// The `subAgentActivity` kind that says a subagent was spawned.
+const STARTED: &str = "started";
 
-/// What a collab tool call says of each subagent it names: its thread, and
-/// how it is (`running`, `completed`, …). The spawned one first.
-fn agent_states(source: &Value) -> Vec<(&str, &str)> {
-    let states = &source["agentsStates"];
-    let named = source["receiverThreadIds"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(Value::as_str);
-    let mut seen: Vec<(&str, &str)> = named
-        .filter_map(|thread| Some((thread, states[thread]["status"].as_str()?)))
-        .collect();
-    for (thread, state) in states.as_object().into_iter().flatten() {
-        if let Some(state) = state["status"].as_str()
-            && !seen.iter().any(|(known, _)| known == thread)
-        {
-            seen.push((thread.as_str(), state));
-        }
-    }
-    seen
+/// Whether `source` is a subagent's start: the item its row is made of.
+fn is_agent_start(source: &Value) -> bool {
+    string(source, "type") == "subAgentActivity" && string(source, "kind") == STARTED
 }
 
 /// A command of the model's, which unified exec started: one that may be put
@@ -766,29 +747,28 @@ fn is_exec(source: &Value) -> bool {
     string(source, "type") == "commandExecution" && string(source, "source") == "unifiedExecStartup"
 }
 
-/// Remembers the subagent a spawn's `row` stands for, under its thread.
+/// Remembers the subagent a start's `row` stands for, under its thread.
 fn remember_agent(agents: &mut BTreeMap<String, v1::ChatItem>, source: &Value, row: &v1::ChatItem) {
-    let thread = source["receiverThreadIds"][0].as_str().unwrap_or_default();
+    let thread = string(source, "agentThreadId");
     if row.tool.is_some() && !thread.is_empty() {
         agents.insert(thread.to_owned(), row.clone());
     }
 }
 
-/// The rows of the subagents a collab call other than a spawn says how they
-/// are, changed to say so. A subagent spawned before what was read has no
-/// row, and is passed over.
-fn note_agents(agents: &mut BTreeMap<String, v1::ChatItem>, source: &Value) -> Vec<v1::ChatItem> {
-    let mut changed = Vec::new();
-    for (thread, state) in agent_states(source) {
-        if let Some(row) = agents.get_mut(thread) {
-            let before = row.clone();
-            agent_state(row, state);
-            if *row != before {
-                changed.push(row.clone());
-            }
-        }
+/// The row of the subagent an activity tells of, changed to say how it is
+/// now, if it changed. A start says nothing more of a subagent it made the
+/// row of, and being written to need not wake it: its own thread says when
+/// it works again. A subagent spawned before what was read has no row, and
+/// is passed over.
+fn note_agent(agents: &mut BTreeMap<String, v1::ChatItem>, source: &Value) -> Option<v1::ChatItem> {
+    let row = agents.get_mut(string(source, "agentThreadId"))?;
+    let before = row.clone();
+    match string(source, "kind") {
+        "interrupted" => agent_state(row, "interrupted"),
+        "completed" => agent_state(row, "completed"),
+        _ => {}
     }
-    changed
+    (*row != before).then(|| row.clone())
 }
 
 /// A subagent's row as its state says: running while it starts or runs, and
@@ -1093,10 +1073,9 @@ impl Codex {
                 if inner && string(source, "type") == "userMessage" {
                     continue;
                 }
-                if string(source, "type") == "collabAgentToolCall"
-                    && string(source, "tool") != SPAWN
-                {
-                    for row in note_agents(&mut self.agents, source) {
+                if string(source, "type") == "subAgentActivity" && !is_agent_start(source) {
+                    if let Some(row) = note_agent(&mut self.agents, source) {
+                        self.track(&row);
                         // A subagent of a review may still wait under it.
                         if let Some(held) = timeline
                             .iter_mut()
@@ -1111,11 +1090,13 @@ impl Codex {
                 let Some(mut item) = thread_item(source, !running) else {
                     continue;
                 };
-                // A step of a turn that is over runs no more.
+                // A step of a turn that is over runs no more. So does a
+                // subagent read back: one that died has no end written, and
+                // one still working says its end on its own thread.
                 if !running {
                     items::stop(&mut item);
                 }
-                if string(source, "type") == "collabAgentToolCall" {
+                if is_agent_start(source) {
                     remember_agent(&mut self.agents, source, &item);
                     self.note_spawn(source, turn_id);
                 }
@@ -1230,14 +1211,26 @@ impl Codex {
         while !self.starting
             && let Some(held) = self.held.pop_front()
         {
-            // A built-in cannot join a turn: it waits for the turn's end, and
-            // what was sent after it waits behind it.
-            if self.turn.is_some() && (self.command_turn || builtin(&held.text).is_some()) {
+            // A built-in or a skill cannot join a turn: it waits for the
+            // turn's end, and what was sent after it waits behind it.
+            if self.turn.is_some() && (self.command_turn || self.opens_its_turn(&held.text)) {
                 self.held.push_front(held);
                 break;
             }
             self.send(held, out);
         }
+    }
+
+    /// A built-in, or a message that names a skill: it cannot join a turn
+    /// that runs. Codex steers a skill into one as an empty message, and
+    /// the model never reads the skill (0.173.0).
+    fn opens_its_turn(&self, text: &str) -> bool {
+        let skill = |input: &Value| input["type"] == "skill";
+        builtin(text).is_some()
+            || self
+                .input(text)
+                .as_array()
+                .is_some_and(|input| input.iter().any(skill))
     }
 
     /// The message as the server takes it: a skill named at its start with
@@ -1258,20 +1251,9 @@ impl Codex {
         if !text.trim().is_empty() {
             input.push(json!({"type": "text", "text": text}));
         }
-        for (at, _) in text.match_indices('$') {
-            let inside = text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|before| before.is_alphanumeric() || before == '$');
-            let rest = &text[at + 1..];
-            let end = rest
-                .find(|c: char| !(c.is_alphanumeric() || "-_:.".contains(c)))
-                .unwrap_or(rest.len());
-            // A name does not end in the sentence's own punctuation.
-            let name = rest[..end].trim_end_matches(['.', ':']);
+        for name in super::dollar_names(text) {
             let skill = self.skills.iter().find(|(skill, _, _)| skill == name);
             if let Some((name, _, path)) = skill
-                && !inside
                 && !named.contains(&name.as_str())
             {
                 named.push(name);
@@ -1374,20 +1356,20 @@ impl Codex {
 
     fn item(&mut self, params: &Value, finished: bool, out: &mut Output) {
         let source = &params["item"];
+        // A compaction is not the model's, nor is a subagent's end, which
+        // Codex says whenever the subagent ends (0.174.0 starts the item too).
+        let not_model = matches!(string(source, "type"), "userMessage" | "contextCompaction")
+            || (string(source, "type") == "subAgentActivity"
+                && string(source, "kind") == "completed");
         // Anything the model starts now, it started having read the messages
-        // put in the turn. A compaction is not the model's.
-        if !finished && !matches!(string(source, "type"), "userMessage" | "contextCompaction") {
+        // put in the turn.
+        if !finished && !not_model {
             self.release(false, out);
         }
         // What the model says or does next answers the messages put in
         // before it: a stop then stops that, and sends nothing again. Its
         // reasoning alone does not.
-        if !finished
-            && !matches!(
-                string(source, "type"),
-                "userMessage" | "contextCompaction" | "reasoning"
-            )
-        {
+        if !finished && !not_model && string(source, "type") != "reasoning" {
             self.steered.retain(|steered| !steered.echoed);
         }
         match (string(source, "type"), string(source, "tool")) {
@@ -1404,8 +1386,12 @@ impl Codex {
             ("userMessage", _) if self.command_turn && string(source, "clientId").is_empty() => {
                 return;
             }
-            ("collabAgentToolCall", tool) if tool != SPAWN => {
-                for item in note_agents(&mut self.agents, source) {
+            // A start seen again, as it ends, changes nothing of its row.
+            ("subAgentActivity", _)
+                if !is_agent_start(source)
+                    || self.agents.contains_key(string(source, "agentThreadId")) =>
+            {
+                if let Some(item) = note_agent(&mut self.agents, source) {
                     self.track(&item);
                     out.publish(Change::Item(item));
                 }
@@ -1416,7 +1402,7 @@ impl Codex {
         let Some(mut item) = thread_item(source, finished) else {
             return;
         };
-        let spawn = string(source, "type") == "collabAgentToolCall";
+        let spawn = is_agent_start(source);
         if spawn {
             remember_agent(&mut self.agents, source, &item);
             self.note_spawn(source, string(params, "turnId"));
@@ -1535,15 +1521,6 @@ impl Codex {
         {
             return;
         }
-        // Stopping a turn stops the subagents it spawned; their threads may
-        // not say so.
-        if string(turn, "status") == "interrupted" {
-            let stopped: Vec<String> = [Some(id.to_owned()), self.turn.take(), self.root.take()]
-                .into_iter()
-                .flatten()
-                .collect();
-            self.forget_agents(&stopped);
-        }
         self.turn = None;
         self.root = None;
         self.command_turn = false;
@@ -1625,11 +1602,10 @@ impl Codex {
         }
     }
 
-    /// Notes the turn a spawn's subagent was started in.
+    /// Notes the turn a started subagent was spawned in.
     fn note_spawn(&mut self, source: &Value, turn: &str) {
-        if let Some(thread) = source["receiverThreadIds"][0].as_str()
-            && self.agents.contains_key(thread)
-        {
+        let thread = string(source, "agentThreadId");
+        if self.agents.contains_key(thread) {
             self.spawned_in.insert(thread.to_owned(), turn.to_owned());
         }
     }
@@ -2004,19 +1980,6 @@ impl Codex {
         } else if self.starting {
             self.stop_wanted = true;
         }
-    }
-
-    /// A subagent the turn that runs spawned still runs: stopping the turn
-    /// would end it.
-    fn runs_subagent(&self) -> bool {
-        let turns = [self.turn.as_deref(), self.root.as_deref()];
-        self.agents.iter().any(|(thread, row)| {
-            items::is_running(row)
-                && self
-                    .spawned_in
-                    .get(thread)
-                    .is_some_and(|turn| turns.contains(&Some(turn.as_str())))
-        })
     }
 
     /// Sends the stop that was asked for before the turn had an id.
@@ -2394,16 +2357,15 @@ impl Dialect for Codex {
                 item_id,
                 attachments,
             } => {
-                let command = builtin(&text).map(|(builtin, _)| builtin);
                 // A turn that was asked for and has no id yet cannot be
-                // joined, a built-in joins none, and nothing goes ahead of
-                // what already waits.
+                // joined, a built-in or a skill joins none, and nothing goes
+                // ahead of what already waits.
                 let waits = !self.ready
                     || self.rewind.is_some()
                     || self.starting
                     || self.command_turn
                     || !self.held.is_empty()
-                    || (command.is_some() && self.turn.is_some());
+                    || (self.turn.is_some() && self.opens_its_turn(&text));
                 if waits && self.held.len() >= MAX_HELD {
                     return Err(not_ready());
                 }
@@ -2440,9 +2402,8 @@ impl Dialect for Codex {
             }
             // A message steered into the turn is read when the model's
             // current step ends. Stopping the turn has it answered at once,
-            // sent again: a command runs on past a stopped turn, in the
-            // background, but a subagent the turn spawned with a
-            // `collabAgentToolCall` ends with it.
+            // sent again: a command and a subagent run on past a stopped
+            // turn.
             SessionCommand::SendNow => {
                 if !self.ready {
                     return Err(not_ready());
@@ -2450,12 +2411,6 @@ impl Dialect for Codex {
                 // A message held behind a built-in or a turn about to start
                 // is sent once the turn ends, and one being steered in is
                 // sent again: a stop is what has them answered now.
-                if self.runs_subagent() {
-                    return Err(ChatError::new(
-                        "chat_turn_busy",
-                        "The agent reads your message once its current step ends. Sending it now would end its subagent.",
-                    ));
-                }
                 self.interrupt(out);
                 Ok(())
             }

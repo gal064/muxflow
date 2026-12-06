@@ -1,0 +1,15 @@
+appId: dev.muxflow.mobile
+---
+# Files navigation blurs the terminal input and dismisses its keyboard.
+- tapOn: Files
+- extendedWaitUntil:
+    visible: '.*README\.md,.*'
+    timeout: 30000
+- tapOn: '.*README\.md,.*'
+# The page's WebKit content process can take the loaded hosted simulator
+# 40s to launch, holding the app's main thread meanwhile; a device takes
+# milliseconds.
+- extendedWaitUntil:
+    visible: iOS fixture document
+    timeout: 90000
+- takeScreenshot: markdown

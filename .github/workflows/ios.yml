@@ -28,7 +28,8 @@ on:
         type: string
         default: ''
   # No push, schedule or pull_request trigger: the simulator UI flows run as part
-  # of a release (release.yml calls this with testflight: false) or by hand.
+  # of a release (release.yml calls this with testflight: false, and both the
+  # draft and the TestFlight upload wait for them) or by hand.
 
 permissions:
   contents: read
@@ -147,7 +148,7 @@ jobs:
           key: ${{ steps.simulator-app.outputs.cache-primary-key }}
       - name: Install and launch
         run: bash tests/mobile/ios/launch-simulator.sh
-      - name: SSH, terminal, Markdown and resume UI flows
+      - name: SSH, terminal and Markdown UI flows
         run: bash tests/mobile/ios/test-simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()

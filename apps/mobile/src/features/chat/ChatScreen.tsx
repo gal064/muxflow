@@ -2,7 +2,7 @@ import type { MessageInitShape } from "@bufbuild/protobuf";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { StyleSheet } from "react-native";
-import Animated, { useAnimatedKeyboard, useAnimatedStyle } from "react-native-reanimated";
+import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 
@@ -11,6 +11,7 @@ import { toRouteParam } from "../../navigation/routeParams";
 import { toast } from "../../session/connectionManager";
 import { colors } from "../../ui/tokens";
 import { useSession } from "../../ui/hooks";
+import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
 import { markState } from "../agents/agentListModel";
 import { agentForPane, agentTitle } from "../agents/agentViews";
 import { ConnectionStrip } from "../hosts/ConnectionStrip";
@@ -47,12 +48,7 @@ export interface ChatScreenProps {
 export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  // Edge-to-edge Android does not resize the window for the keyboard, so pad
-  // by the IME inset Reanimated reads, as the terminal does.
-  const keyboard = useAnimatedKeyboard({ isStatusBarTranslucentAndroid: true, isNavigationBarTranslucentAndroid: true });
-  const keyboardPadding = useAnimatedStyle(() => ({
-    paddingBottom: Math.max(insets.bottom, keyboard.height.value),
-  }), [insets.bottom]);
+  const keyboardPadding = useKeyboardPadding(paneId);
   useEffect(() => chatClient.acquire(paneId), [paneId]);
   useEffect(() => {
     if (startInVoice) setVoiceMode(paneId, true);

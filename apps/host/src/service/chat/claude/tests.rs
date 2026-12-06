@@ -1026,7 +1026,7 @@ fn a_default_no_other_entry_names_is_named_from_its_description_or_its_model() {
 // --- the session's file -----------------------------------------------------
 
 #[tokio::test]
-async fn a_skill_named_with_a_dollar_at_the_start_is_sent_with_a_slash() {
+async fn a_skill_named_with_a_dollar_is_sent_with_a_slash() {
     let mut lines = STREAM.lines().peekable();
     let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
     replay.connect(&tag(SESSION, ""));
@@ -1036,7 +1036,7 @@ async fn a_skill_named_with_a_dollar_at_the_start_is_sent_with_a_slash() {
         "",
     )));
     replay.play(&mut lines, "@get_settings");
-    let mut sent = |text: &str| {
+    let sent = |replay: &mut Replay<Claude>, text: &str| {
         replay
             .command(SessionCommand::Send {
                 text: text.into(),
@@ -1047,13 +1047,35 @@ async fn a_skill_named_with_a_dollar_at_the_start_is_sent_with_a_slash() {
         replay.written.last().unwrap()["message"]["content"].clone()
     };
     assert_eq!(
-        sent("$release-notes since v1.2"),
+        sent(&mut replay, "$release-notes since v1.2"),
         "/release-notes since v1.2"
     );
-    assert_eq!(sent("$release-notes"), "/release-notes");
-    // Not one of the agent's, or not at the start: as typed.
-    assert_eq!(sent("$HOME is where"), "$HOME is where");
-    assert_eq!(sent("use $release-notes"), "use $release-notes");
+    assert_eq!(sent(&mut replay, "$release-notes"), "/release-notes");
+    // Not one of the agent's: as typed.
+    assert_eq!(sent(&mut replay, "$HOME is where"), "$HOME is where");
+    // Further on, before the agent has said which commands are skills, a
+    // command's name is a word of the message.
+    assert_eq!(
+        sent(&mut replay, "why is $compact unset"),
+        "why is $compact unset"
+    );
+    let init = json!({"type": "system", "subtype": "init", "skills": ["release-notes"]});
+    replay.agent(&init.to_string());
+    // Once it has, a skill named further on goes in front, the words its
+    // arguments.
+    assert_eq!(
+        sent(&mut replay, "also $release-notes."),
+        "/release-notes also $release-notes."
+    );
+    assert_eq!(
+        sent(&mut replay, "costs $5, a$release-notes"),
+        "costs $5, a$release-notes"
+    );
+    // A command already: it takes no other.
+    assert_eq!(
+        sent(&mut replay, "/compact $release-notes"),
+        "/compact $release-notes"
+    );
 }
 
 fn attached(path: &str, media_type: &str, inline: Option<&str>) -> Attached {

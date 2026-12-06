@@ -2,7 +2,7 @@ import { memo, useCallback, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextLayoutEvent, type TextStyle } from "react-native";
 
 import { ChatItemKind, ChatToolKind, ChatToolStatus, type ChatItem, type ChatTool } from "../../../protocol/gen/chat_pb";
-import { colors, fonts, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fonts } from "../../../ui/tokens";
 import { figures, startedAt, subagentLine, toolRowText, type ToolRowText } from "../steps";
 import { useHeldOpen } from "./timelineOpen";
 import { useRan } from "./useRan";
@@ -121,20 +121,20 @@ const styles = StyleSheet.create({
   row: { justifyContent: "center", minHeight: ROW_HEIGHT },
   pressed: { opacity: 0.6 },
   line: { alignItems: "center", flexDirection: "row", gap: 8 },
-  verb: { color: colors.chromeFaint, flexShrink: 0, fontFamily: fonts.mono, fontSize: 12.5, lineHeight: 18 },
+  verb: { color: colors.chromeDim, flexShrink: 0, fontFamily: fonts.mono, fontSize: 13, lineHeight: 18 },
   subjectBox: { flex: 1, minWidth: 0 },
-  subject: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 12.5, lineHeight: 18 },
+  subject: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 13, lineHeight: 18 },
   // Over the subject, where it takes no room and is not seen.
   probe: { left: 0, opacity: 0, position: "absolute", right: 0, top: 0 },
   // A long result leaves the subject at least half the line.
-  outcome: { flexShrink: 0, fontSize: typeScale.meta, lineHeight: 18, maxWidth: "50%" },
+  outcome: { flexShrink: 0, fontSize: chatText.meta, lineHeight: 18, maxWidth: "50%" },
   added: { color: colors.okInk },
   removed: { color: colors.dangerInk },
-  under: { color: colors.chromeFaint, fontSize: typeScale.meta, lineHeight: 16, marginTop: -1, paddingBottom: 5 },
+  under: { color: colors.chromeDim, fontSize: chatText.meta, lineHeight: 18, marginTop: -1, paddingBottom: 5 },
   detail: { gap: 6, paddingBottom: 8, paddingTop: 2 },
-  full: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 12.5, lineHeight: 18 },
+  full: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 13, lineHeight: 18 },
   output: { backgroundColor: colors.chromeRaised, borderRadius: 5, color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 11, lineHeight: 16, padding: 8 },
-  note: { color: colors.chromeDim, fontSize: typeScale.meta, fontStyle: "italic" },
+  note: { color: colors.chromeDim, fontSize: chatText.meta, fontStyle: "italic" },
   thoughtRow: { paddingVertical: 6 },
-  thought: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, fontStyle: "italic", lineHeight: 18 },
+  thought: { color: colors.chromeDim, fontSize: chatText.secondary, fontStyle: "italic", lineHeight: 20 },
 });

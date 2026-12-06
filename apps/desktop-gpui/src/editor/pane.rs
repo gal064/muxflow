@@ -76,7 +76,7 @@ actions!(
 /// Focus anywhere in a file tab.
 pub const CONTEXT: &str = "FileEditor";
 /// Focus in the find bar.
-pub(super) const FIELD_CONTEXT: &str = "FileFind";
+pub const FIELD_CONTEXT: &str = "FileFind";
 /// A read that answers this fast shows no loading line at all.
 const LOADING_DELAY: Duration = Duration::from_millis(150);
 

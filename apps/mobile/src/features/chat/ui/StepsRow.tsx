@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, typeScale } from "../../../ui/tokens";
+import { chatText, colors } from "../../../ui/tokens";
 import { liveSteps, stepsLine } from "../steps";
 import type { StepsRow as StepsRowModel } from "../timelineRows";
 import { ChevronDownIcon, ChevronRightIcon } from "./ChatIcons";
@@ -58,10 +58,10 @@ const LINE_SLOP = { bottom: (44 - LINE_HEIGHT) / 2, top: (44 - LINE_HEIGHT) / 2 
 const styles = StyleSheet.create({
   line: { alignItems: "center", flexDirection: "row", gap: 6, minHeight: LINE_HEIGHT },
   pressed: { opacity: 0.6 },
-  title: { color: colors.chromeDim, flexShrink: 0, fontSize: typeScale.rowSecondary },
-  counts: { color: colors.chromeDim, flexShrink: 1, fontSize: typeScale.rowSecondary, minWidth: 0 },
-  failed: { color: colors.dangerInk, flexShrink: 0, fontSize: typeScale.rowSecondary },
-  lines: { flexShrink: 0, fontSize: typeScale.meta },
+  title: { color: colors.chromeDim, flexShrink: 0, fontSize: chatText.secondary },
+  counts: { color: colors.chromeDim, flexShrink: 1, fontSize: chatText.secondary, minWidth: 0 },
+  failed: { color: colors.dangerInk, flexShrink: 0, fontSize: chatText.secondary },
+  lines: { flexShrink: 0, fontSize: chatText.meta },
   added: { color: colors.okInk },
   removed: { color: colors.dangerInk },
   // The steps hang from a rule under the chevron.

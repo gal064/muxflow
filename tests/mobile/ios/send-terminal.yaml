@@ -13,4 +13,16 @@ appId: dev.muxflow.mobile
       - assertVisible:
           id: terminal-input
           text: ${EXPECTED}
-- tapOn: Send
+# Send can also report a tap the app never took (a failed run kept the command
+# in the field and sent nothing to the host). The app empties the field before
+# it submits, so a field still holding the command means nothing went, and
+# tapping again cannot run it twice.
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn: Send
+      - extendedWaitUntil:
+          notVisible:
+            id: terminal-input
+            text: ${EXPECTED}
+          timeout: 5000

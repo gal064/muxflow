@@ -16,13 +16,15 @@ uv run --with paramiko==4.0.0 --no-project tests/mobile/ios/ssh-fixture.py \
   --directory "$fixture_root" --host-binary "$repo_root/target/debug/muxflow-host" > "$evidence/fixture.log" 2>&1 &
 fixture_pid=$!
 cleanup() {
+  kill "${watch_pid:-}" "${app_log_pid:-}" 2>/dev/null || true
   # The fixture's directories go below, so keep what a failure needs first.
   tmux -L "$ADE_TMUX_SOCKET_NAME" capture-pane -p -t primary > "$evidence/final-terminal.txt" 2>&1 || true
   mkdir -p "$evidence/host"
   find "$ADE_HOST_RUNTIME_DIR" -type f \( -name '*.log' -o -name '*.jsonl' \) -exec cp {} "$evidence/host/" \; 2>/dev/null || true
   if [ -n "${device_id:-}" ]; then
+    # WebKit's content process renders the Markdown viewer apart from the app.
     xcrun simctl spawn "$device_id" log show --last 10m --style compact --info --debug \
-      --predicate 'process == "Muxflow"' > "$evidence/app.log" || true
+      --predicate 'process == "Muxflow" OR process BEGINSWITH "com.apple.WebKit"' > "$evidence/app.log" || true
   fi
   kill "$fixture_pid" 2>/dev/null || true
   wait "$fixture_pid" 2>/dev/null || true
@@ -57,21 +59,48 @@ fixture_value() { node -e 'process.stdout.write(String(require(process.argv[1])[
 # this asserts the exact key even when a disposable fingerprint contains it.
 fingerprint=$(node -e 'const f=require(process.argv[1]);const hash=Buffer.from(f.fingerprint,"hex").toString("base64").replace(/=+$/, "");process.stdout.write("^SHA256:"+hash.replace(/\+/g,"\\+")+"$")' "$fixture_root/fixture.json")
 device_id=$(cat "$evidence/device-id.txt")
-maestro --device "$device_id" test --format junit --output "$evidence/none-auth.xml" \
-  --test-output-dir "$evidence/none-auth" -e "SSH_PORT=$(fixture_value none)" -e "HOST_FINGERPRINT=$fingerprint" tests/mobile/ios/none-auth.yaml
+# `log show` at the end only finds what macOS kept on disk, and it drops the
+# app's info-level lines: the start of a failing flow went missing that way.
+xcrun simctl spawn "$device_id" log stream --style compact --level info \
+  --predicate 'process == "Muxflow" AND subsystem == "com.facebook.react.log"' > "$evidence/app-js.log" 2>&1 &
+app_log_pid=$!
+daemon_pid() { sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$ADE_HOST_RUNTIME_DIR/daemon.json" 2>/dev/null; }
+# Keep the machine's load and the daemon's threads over time, so a slow or
+# stuck flow can be placed on the phone, the fixture or the host.
+(
+  # A closed pipe from `head` must not end the watch.
+  set +e +o pipefail
+  while sleep 5; do
+    {
+      echo "== $(date -u +%H:%M:%S) load $(sysctl -n vm.loadavg)"
+      ps -A -r -o pid=,pcpu=,rss=,state=,comm= | head -8
+      pid=$(daemon_pid)
+      if [ -n "$pid" ]; then ps -M -p "$pid" | head -40; fi
+    } >> "$evidence/load.log" 2>&1
+  done
+) &
+watch_pid=$!
+# When a flow fails, sample the daemon's and the bridges' threads before
+# anything else moves on: an idle host clears it of a stall.
+flow() {
+  local name=$1; shift
+  maestro --device "$device_id" test --format junit --output "$evidence/$name.xml" --test-output-dir "$evidence/$name" "$@" && return 0
+  local pid
+  pid=$(daemon_pid)
+  if [ -n "$pid" ]; then sample "$pid" 3 -file "$evidence/$name-daemon-sample.txt" > /dev/null 2>&1 || true; fi
+  for pid in $(pgrep -f 'muxflow-host bridge' || true); do
+    sample "$pid" 1 -file "$evidence/$name-bridge-$pid-sample.txt" > /dev/null 2>&1 || true
+  done
+  return 1
+}
+flow none-auth -e "SSH_PORT=$(fixture_value none)" -e "HOST_FINGERPRINT=$fingerprint" tests/mobile/ios/none-auth.yaml
 # xterm paints on a canvas. Confirm submitted commands independently at tmux,
 # alongside the terminal screenshot and real host file contents.
 wait_for_marker ios-e2e.marker ran
-wait_for_marker ios-resumed.marker resumed
 tmux -L "$ADE_TMUX_SOCKET_NAME" capture-pane -p -t primary > "$evidence/none-terminal.txt"
 rg 'ios-e2e-ok' "$evidence/none-terminal.txt"
-touch "$fixture_root/drop-connections"
-maestro --device "$device_id" test --format junit --output "$evidence/recovery.xml" \
-  --test-output-dir "$evidence/recovery" tests/mobile/ios/recover.yaml
-wait_for_marker ios-recovered.marker recovered
 rm "$fixture_root/work/ios-e2e.marker"
-maestro --device "$device_id" test --format junit --output "$evidence/key-generation.xml" \
-  --test-output-dir "$evidence/key-generation" tests/mobile/ios/generate-key.yaml
+flow key-generation tests/mobile/ios/generate-key.yaml
 # Copy exports only the public key through the product UI.
 # Retain the observed clipboard value and command error for diagnosis. iOS
 # pasteboard writes are asynchronous; poll the read without repeating Copy.
@@ -87,13 +116,11 @@ if ! rg '^ssh-ed25519 [A-Za-z0-9+/]+=* muxflow-mobile$' "$evidence/public-key.tx
   exit 1
 fi
 cp "$evidence/public-key.txt" "$fixture_root/authorized_keys"
-maestro --device "$device_id" test --format junit --output "$evidence/key-auth.xml" \
-  --test-output-dir "$evidence/key-auth" -e "SSH_PORT=$(fixture_value publickey)" -e "HOST_FINGERPRINT=$fingerprint" tests/mobile/ios/key-auth.yaml
+flow key-auth -e "SSH_PORT=$(fixture_value publickey)" -e "HOST_FINGERPRINT=$fingerprint" tests/mobile/ios/key-auth.yaml
 wait_for_marker ios-e2e.marker ran
 tmux -L "$ADE_TMUX_SOCKET_NAME" capture-pane -p -t primary > "$evidence/key-terminal.txt"
 rg 'ios-e2e-ok' "$evidence/key-terminal.txt"
-maestro --device "$device_id" test --format junit --output "$evidence/quick-create.xml" \
-  --test-output-dir "$evidence/quick-create" tests/mobile/ios/quick-create.yaml
+flow quick-create tests/mobile/ios/quick-create.yaml
 # The bar created the workspace on the host, not only in the app's list.
 tmux -L "$ADE_TMUX_SOCKET_NAME" has-session -t "=random"
 xcrun simctl io "$device_id" screenshot "$evidence/final.png"

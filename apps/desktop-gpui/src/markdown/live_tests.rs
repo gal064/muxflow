@@ -671,7 +671,7 @@ fn a_wide_tables_bar_scrolls_it_when_pressed_and_dragged(cx: &mut TestAppContext
     let at = |x: f32| gpui_kit::point(gpui_kit::px(x), y);
     let (left, modifiers) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
     // A click on the thumb, near its right end, holds it where it was
-    // pressed: the table stays at its left edge (the column starts at 40).
+    // pressed: the table stays at its left edge (the page starts at 32).
     cx.simulate_mouse_down(at(370.), left, modifiers);
     cx.simulate_mouse_up(at(370.), left, modifiers);
     let kept = drawn_at(&view, first..first, cx).expect("drawn");
@@ -686,4 +686,63 @@ fn a_wide_tables_bar_scrolls_it_when_pressed_and_dragged(cx: &mut TestAppContext
     );
     let sel = cx.update(|_, cx| view.read(cx).selection());
     assert_eq!((sel.anchor, sel.head), (0, 0), "the press moved the caret");
+}
+
+#[gpui_kit::test]
+fn a_table_grows_past_the_column_to_its_text_and_prose_stays_in_the_column(
+    cx: &mut TestAppContext,
+) {
+    let cells = |f: &dyn Fn(usize) -> String| (0..7).map(f).collect::<Vec<_>>().join(" | ");
+    let source = format!(
+        "intro\n\n| {} |\n| {} |\n| {} |\n\n| a | b |\n| - | - |\n| x | y |\n\nafter\n",
+        cells(&|i| format!("Heading{i}")),
+        cells(&|_| "---".into()),
+        cells(&|i| format!("several words here {i}")),
+    );
+    let (fixture, cx) = open(&source, cx);
+    // A 48px gutter; the 720px column starts at 440 and ends at 1160.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(800.)));
+    let view = fixture.view(cx);
+    let (column_left, column_right) = (gpui_kit::px(440.), gpui_kit::px(1160.));
+    let first = source.find("several words here 0").unwrap();
+    let last = source.find("several words here 6").unwrap();
+    let start = drawn_at(&view, first..first, cx).expect("drawn");
+    let end = drawn_at(&view, last + 19..last + 19, cx).expect("drawn");
+    assert!(
+        start.left() < column_left && start.left() > gpui_kit::px(48.),
+        "the table starts left of the column, inside the gutter: {start:?}"
+    );
+    assert!(
+        end.right() > column_right && end.right() < gpui_kit::px(1552.),
+        "the table ends right of the column, inside the gutter: {end:?}"
+    );
+    // As wide as its text: no cell wraps.
+    let cell_start = drawn_at(&view, last..last, cx).expect("drawn");
+    assert_eq!(cell_start.top(), end.top(), "a cell wrapped");
+    // Centred on the column.
+    let middle = (start.left() + end.right()) / 2.;
+    assert!(
+        (middle - gpui_kit::px(800.)).abs() < gpui_kit::px(30.),
+        "{middle:?}"
+    );
+    // A narrow table keeps the column's width, and prose keeps the column.
+    let x = source.find("| x |").unwrap() + 2;
+    let narrow = drawn_at(&view, x..x, cx).expect("drawn");
+    assert!(
+        narrow.left() > column_left && narrow.left() < column_left + gpui_kit::px(20.),
+        "{narrow:?}"
+    );
+    for word in ["intro", "after"] {
+        let at = source.find(word).unwrap();
+        let shown = drawn_at(&view, at..at, cx).expect("drawn");
+        assert!(
+            (shown.left() - column_left).abs() < gpui_kit::px(2.),
+            "{word}: {shown:?}"
+        );
+    }
+    // Narrower than its text, the page wraps its cells rather than scrolling:
+    // the last column still shows, inside the 44px gutter.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(800.)));
+    let end = drawn_at(&view, last + 19..last + 19, cx).expect("drawn");
+    assert!(end.right() < gpui_kit::px(1056.), "{end:?}");
 }

@@ -60,14 +60,15 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  # The macOS tests and package smokes the merge gate leaves out. They run
-  # beside the package builds; only publishing waits for them.
+  # Every check here holds back the release: a check nothing waits for is one
+  # nobody reads. The macOS tests the merge gate leaves out start after the
+  # macOS package, so they never take the macOS runner it needs; hosted macOS
+  # capacity is what stalls releases.
   ci-full:
-    needs: version
+    needs: [version, macos]
     uses: ./.github/workflows/ci-full.yml
 
-  # The unsigned simulator UI flows. Reported on the release run, but they do
-  # not hold back the desktop draft or the TestFlight upload.
+  # The unsigned simulator UI flows: the phone app against a real host over SSH.
   ios-simulator:
     needs: version
     uses: ./.github/workflows/ios.yml
@@ -75,7 +76,7 @@ jobs:
       testflight: false
 
   ios:
-    needs: [ci, version]
+    needs: [ci, version, ios-simulator]
     if: needs.version.outputs.ios_audience != 'none'
     uses: ./.github/workflows/ios.yml
     with:
@@ -83,15 +84,20 @@ jobs:
       audience: ${{ needs.version.outputs.ios_audience }}
     secrets: inherit
 
+  # The packages build beside the CI gate rather than after it; publishing
+  # waits for both.
   linux:
-    needs: [ci, version]
+    needs: version
     strategy:
       matrix:
         include:
+          # The installed package is opened in a real X window on x86_64.
           - arch: x86_64
             runner: ubuntu-24.04
+            smoke: libvulkan1 mesa-vulkan-drivers xvfb xauth x11-utils imagemagick dbus-x11 tmux
           - arch: aarch64
             runner: ubuntu-24.04-arm
+            smoke: 
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
@@ -120,6 +126,23 @@ jobs:
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           release/linux/build-package.sh ${{ matrix.arch }}
           release/linux/verify-package.sh "tmp/release/muxflow-${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}.tar.gz"
+      # Installed after the build, so the package builds as it always has.
+      - name: Install the window smoke's system packages
+        if: matrix.smoke != ''
+        timeout-minutes: 14
+        run: .github/scripts/apt-install.sh ${{ matrix.smoke }}
+      - name: Install and open the package in a window
+        if: matrix.smoke != ''
+        run: |
+          MUXFLOW_NATIVE_SMOKE_ARTIFACT_DIR="$PWD/tmp/native-window-smoke" \
+            tests/release/native-window-smoke.sh "tmp/release/muxflow-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz"
+      - name: Native window evidence
+        if: always() && matrix.smoke != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-native-window-smoke
+          path: tmp/native-window-smoke
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
@@ -127,7 +150,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    needs: [ci, version]
+    needs: version
     runs-on: macos-15
     environment: release
     timeout-minutes: 120
@@ -177,6 +200,37 @@ jobs:
           # An empty identity is the ad-hoc seal; build-package.sh reads `-`.
           [[ "$DEVELOPER_ID" == true ]] || unset MUXFLOW_MACOS_SIGNING_IDENTITY
           release/macos/build-package.sh
+      # The app looks for tmux on launch.
+      - run: brew install tmux
+      - name: Launch the app from the bundle
+        run: |
+          app=$PWD/tmp/work/cache/release-target/macos/release/bundle/macos/Muxflow.app
+          out=$RUNNER_TEMP/launch
+          mkdir -p "$out"
+          echo "APP=$app" >> "$GITHUB_ENV"
+          open -n --stdout "$out/app.out" --stderr "$out/app.err" "$app"
+          sleep 20
+          pgrep -fl "$app/Contents/MacOS/muxflow" | tee "$out/processes.txt" || true
+          pgrep -qf "^$app/Contents/MacOS/muxflow\$" || { echo 'the app did not stay up' >&2; cat "$out"/app.*; exit 1; }
+          cat "$out"/app.*
+          # The app installs no logger, so macOS's unified log is kept as well.
+          log show --last 5m --predicate 'process == "muxflow"' > "$out/unified.log" || true
+          ! grep -Ei 'panic|fatal|abort|segmentation' "$out"/app.* || { echo 'the app logged a failure' >&2; exit 1; }
+          if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i muxflow; then
+            echo 'the app left a crash report' >&2
+            exit 1
+          fi
+      - name: Stop the app
+        if: always() && env.APP != ''
+        run: |
+          pkill -f "^$APP/Contents/MacOS/muxflow\$" || true
+          "$APP/Contents/MacOS/muxflow-host" daemon-stop || true
+      - name: Launch evidence
+        if: always() && env.APP != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-launch
+          path: ${{ runner.temp }}/launch
       - name: Collect the DMG and the Mac helper
         run: |
           mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/helper"
@@ -200,7 +254,7 @@ jobs:
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
 
   android:
-    needs: [ci, version]
+    needs: version
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 45
@@ -226,7 +280,16 @@ jobs:
           export MUXFLOW_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$MUXFLOW_ANDROID_KEYSTORE"
           export MUXFLOW_JAVA_HOME=$JAVA_HOME MUXFLOW_ANDROID_HOME=$ANDROID_HOME
-          /usr/bin/time -v pnpm mobile:apk:release
+          # Without pipefail `build` would return tee's status, and never fail.
+          set -o pipefail
+          build() { /usr/bin/time -v pnpm mobile:apk:release 2>&1 | tee "$RUNNER_TEMP/apk.log"; }
+          if ! build; then
+            # A failed dependency download (Gradle's plugin portal, Maven) says
+            # nothing about the app, so it gets one more try. Anything else fails.
+            grep -Eq 'Could not resolve|could not resolve plugin artifact|Could not (GET|HEAD)|Read timed out|Connection reset' "$RUNNER_TEMP/apk.log" || exit 1
+            echo '::warning::a dependency download failed; building the APK once more'
+            build
+          fi
           rm -f "$MUXFLOW_ANDROID_KEYSTORE"
           mkdir -p "$RUNNER_TEMP/out"
           cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
@@ -255,7 +318,7 @@ jobs:
   publish:
     # Apple upload/processing is independent. Recover post-upload failures with
     # the retained IPA or distribution action without blocking the desktop draft.
-    needs: [version, ci-full, linux, macos, android]
+    needs: [version, ci, ci-full, ios-simulator, linux, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

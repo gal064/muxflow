@@ -190,13 +190,23 @@ pub async fn run(socket_path: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Asks the daemon to shut down and returns once its process has exited, so a
+/// caller may remove the runtime and state directories it was writing to. The
+/// daemon acknowledges first and then still flushes its counters.
 pub async fn stop(socket_path: PathBuf) -> anyhow::Result<()> {
+    let recorded = request_stop(socket_path).await?;
+    wait_for_exit(recorded).await
+}
+
+/// Sends the shutdown request and returns, at the acknowledgement, the process
+/// to wait for; `None` when no daemon was running or it recorded no process.
+async fn request_stop(socket_path: PathBuf) -> anyhow::Result<Option<DaemonMetadata>> {
     let mut stream = match UnixStream::connect(&socket_path).await {
         Ok(stream) => stream,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
             remove_stale_endpoint(&socket_path)?;
-            return Ok(());
+            return Ok(None);
         }
         Err(error) => {
             return Err(error)
@@ -217,7 +227,9 @@ pub async fn stop(socket_path: PathBuf) -> anyhow::Result<()> {
     .await
     {
         drop(stream);
-        return remove_if_stale_after_transport_error(&socket_path, handshake_error.into()).await;
+        return remove_if_stale_after_transport_error(&socket_path, handshake_error.into())
+            .await
+            .map(|()| None);
     }
     let hello = match read_frame(&mut stream).await {
         Ok(Some(hello)) => hello,
@@ -227,11 +239,14 @@ pub async fn stop(socket_path: PathBuf) -> anyhow::Result<()> {
                 &socket_path,
                 anyhow::anyhow!("daemon closed during handshake"),
             )
-            .await;
+            .await
+            .map(|()| None);
         }
         Err(error) => {
             drop(stream);
-            return remove_if_stale_after_transport_error(&socket_path, error.into()).await;
+            return remove_if_stale_after_transport_error(&socket_path, error.into())
+                .await
+                .map(|()| None);
         }
     };
     if hello.protocol_major != PROTOCOL_MAJOR
@@ -239,6 +254,12 @@ pub async fn stop(socket_path: PathBuf) -> anyhow::Result<()> {
     {
         bail!("daemon protocol is incompatible with cooperative shutdown");
     }
+    // A daemon answers its first hello only after writing this, and deletes it
+    // as it stops, so it is read between the two.
+    let recorded = socket_path
+        .parent()
+        .and_then(|runtime| read_metadata(runtime).ok())
+        .filter(process_is_live);
     write_frame(
         &mut stream,
         &envelope(
@@ -260,11 +281,14 @@ pub async fn stop(socket_path: PathBuf) -> anyhow::Result<()> {
                     &socket_path,
                     anyhow::anyhow!("daemon closed before shutdown acknowledgement"),
                 )
-                .await;
+                .await
+                .map(|()| None);
             }
             Err(error) => {
                 drop(stream);
-                return remove_if_stale_after_transport_error(&socket_path, error.into()).await;
+                return remove_if_stale_after_transport_error(&socket_path, error.into())
+                    .await
+                    .map(|()| None);
             }
         };
         if response.request_id == 2 {
@@ -274,18 +298,35 @@ pub async fn stop(socket_path: PathBuf) -> anyhow::Result<()> {
             if !response.ok {
                 bail!("daemon refused shutdown: {}", response.display_message);
             }
-            return Ok(());
+            return Ok(recorded);
         }
     }
+}
+
+/// Waits for an acknowledged stop to finish: the daemon removes its endpoint,
+/// stops the voice sidecar and flushes its counters after it answers.
+async fn wait_for_exit(recorded: Option<DaemonMetadata>) -> anyhow::Result<()> {
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    for _ in 0..500 {
+        if !process_is_live(&recorded) {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    bail!("daemon acknowledged shutdown but did not exit within 10 seconds")
 }
 
 /// Stops the daemon cooperatively, or, when it cannot cooperate within two
 /// seconds, retires it by its verified PID. Shared by the bridge replacing a
 /// different build and by `daemon-stop --force` in the remote install scripts.
 pub async fn stop_or_retire(socket_path: &Path) -> anyhow::Result<()> {
-    let stopped = timeout(Duration::from_secs(2), stop(socket_path.to_owned())).await;
-    if matches!(stopped, Ok(Ok(()))) {
-        return Ok(());
+    // Only the request is timed: a daemon that answered is stopping, and its
+    // exit is awaited as `stop` awaits it.
+    let requested = timeout(Duration::from_secs(2), request_stop(socket_path.to_owned())).await;
+    if let Ok(Ok(recorded)) = requested {
+        return wait_for_exit(recorded).await;
     }
     let retired = retire_verified(socket_path).await;
     // A slow but cooperative daemon can exit after the timeout and delete its
@@ -305,6 +346,82 @@ struct DaemonMetadata {
     executable: PathBuf,
 }
 
+/// The daemon's record of its own process, read without following links and
+/// only from a private file this user owns.
+fn read_metadata(runtime: &Path) -> anyhow::Result<DaemonMetadata> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(runtime.join("daemon.json"))
+        .context("open daemon metadata without following links")?;
+    let file_metadata = file.metadata().context("inspect daemon metadata")?;
+    if !file_metadata.file_type().is_file()
+        || file_metadata.uid() != unsafe { libc::geteuid() }
+        || file_metadata.mode() & 0o077 != 0
+    {
+        bail!("refusing unsafe daemon metadata");
+    }
+    let mut encoded = Vec::new();
+    file.by_ref().take(16 * 1024).read_to_end(&mut encoded)?;
+    serde_json::from_slice(&encoded).context("decode daemon metadata")
+}
+
+/// Whether the recorded process still runs. A zombie does not: its files and
+/// sockets are closed, and only its parent has yet to reap it. (On macOS a
+/// process becomes one only once all its threads are gone.)
+#[cfg(target_os = "linux")]
+fn process_is_live(recorded: &DaemonMetadata) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", recorded.pid)) else {
+        return false;
+    };
+    let Some((_, tail)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    // Fields from the state on: state is 3, num_threads 20, starttime 22.
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    // A zombie leader whose other threads are still being torn down can see
+    // one of them finish a last write; only the lone zombie is done.
+    let exited = fields.first() == Some(&"Z") && fields.get(17) == Some(&"1");
+    let start = fields.get(19).and_then(|start| start.parse::<u64>().ok());
+    !exited && start == Some(recorded.process_start_time)
+}
+
+#[cfg(target_os = "macos")]
+fn process_is_live(recorded: &DaemonMetadata) -> bool {
+    /// `SZOMB` in Darwin's `<sys/proc.h>`.
+    const ZOMBIE: u32 = 5;
+    let Ok(pid) = i32::try_from(recorded.pid) else {
+        return false;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let expected = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` points to `expected` writable bytes and the requested
+    // flavor returns `proc_bsdinfo` for the exact process ID.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            expected,
+        )
+    };
+    if written != expected {
+        return false;
+    }
+    let info = unsafe { info.assume_init() };
+    let start = info
+        .pbi_start_tvsec
+        .checked_mul(1_000_000)
+        .and_then(|value| value.checked_add(info.pbi_start_tvusec));
+    info.pbi_status != ZOMBIE && start == Some(recorded.process_start_time)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_is_live(_recorded: &DaemonMetadata) -> bool {
+    false
+}
+
 /**
  * Retires a daemon that cannot speak the current cooperative-shutdown protocol.
  *
@@ -316,23 +433,7 @@ pub async fn retire_verified(socket_path: &Path) -> anyhow::Result<()> {
     let runtime = socket_path
         .parent()
         .context("daemon socket has no parent directory")?;
-    let metadata_path = runtime.join("daemon.json");
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&metadata_path)
-        .context("open daemon metadata without following links")?;
-    let file_metadata = file.metadata().context("inspect daemon metadata")?;
-    if !file_metadata.file_type().is_file()
-        || file_metadata.uid() != unsafe { libc::geteuid() }
-        || file_metadata.mode() & 0o077 != 0
-    {
-        bail!("refusing unsafe daemon metadata");
-    }
-    let mut encoded = Vec::new();
-    file.by_ref().take(16 * 1024).read_to_end(&mut encoded)?;
-    let recorded: DaemonMetadata =
-        serde_json::from_slice(&encoded).context("decode daemon metadata")?;
+    let recorded = read_metadata(runtime)?;
     let live_start =
         process_start_time(recorded.pid).context("verify daemon process start time")?;
     let live_executable = process_executable(recorded.pid).context("verify daemon executable")?;

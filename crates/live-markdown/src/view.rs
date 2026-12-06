@@ -791,6 +791,19 @@ fn caret_bounds(frame: &Frame, head: usize) -> Option<Bounds<Pixels>> {
     Some(Bounds::new(origin, size(px(1.5), geometry.caret_height())))
 }
 
+/// Where the caret at `rect` is painted: on whole device pixels, one past
+/// the glyph's advance edge, which a glyph's ink can reach (an "a"'s stem).
+/// Unsnapped, the bar blurs across pixels into the letter before it.
+fn painted_caret(rect: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let snap = |v: f32| v.round() / scale;
+    let x = snap(f32::from(rect.origin.x) * scale) + 1. / scale;
+    let width = snap((f32::from(rect.size.width) * scale).max(1.));
+    Bounds::new(
+        point(px(x), rect.origin.y),
+        size(px(width), rect.size.height),
+    )
+}
+
 /// Where the caret at display offset `disp` of `leaf` is drawn: at a wrap
 /// that Home went to, the start of the later line.
 fn caret_origin(
@@ -820,15 +833,9 @@ fn caret_origin(
 /// gpui-base draws each cell as wide as its column's widest text plus
 /// padding (`px_3`, 7px) and shares a table's spare width out to the
 /// columns in proportion to those widths, beside or around the cell as the
-/// column aligns. `table` is the table's frame, the width of the page; a
-/// wide table's is where it shows, and its columns sit at their floors with
-/// no spare width.
-fn cell_ring(
-    frame: &Frame,
-    head: usize,
-    table: Bounds<Pixels>,
-    rem: Pixels,
-) -> Option<Bounds<Pixels>> {
+/// column aligns. The table's frame is its block; a wide table's is where it
+/// shows, and its columns sit at their floors with no spare width.
+fn cell_ring(frame: &Frame, head: usize, rem: Pixels) -> Option<Bounds<Pixels>> {
     let (p, (t, _, cell)) = frame
         .segments
         .iter()
@@ -848,7 +855,7 @@ fn cell_ring(
         .map(|k| extent(&|c| c.col == k).map(|b| (b.left() - pad, b.right() + pad)))
         .collect::<Option<Vec<_>>>()?;
     let row = extent(&|c| c.row == cell.row)?;
-    let table = frame.clip_at(row.center().y).unwrap_or(table);
+    let table = frame.table_at(row.center().y)?;
     // Inside the frame's 1px border; a 1px divider follows each column.
     let (left, right) = (table.left() + px(1.), table.right() - px(1.));
     let content = boxes.iter().fold(px(0.), |sum, (l, r)| sum + (*r - *l));
@@ -1447,7 +1454,9 @@ impl EntityInputHandler for LiveView {
 
 #[cfg(test)]
 mod tests {
-    use super::{to_byte, to_byte_range, to_utf16_range, utf16_len};
+    use super::{
+        Bounds, painted_caret, point, px, size, to_byte, to_byte_range, to_utf16_range, utf16_len,
+    };
 
     #[test]
     fn utf16_offsets_convert_around_astral_and_multibyte_text() {
@@ -1459,5 +1468,24 @@ mod tests {
         assert_eq!(to_byte(text, 5), 9);
         assert_eq!(to_utf16_range(text, 4..8), 2..4);
         assert_eq!(to_byte_range(text, &(2..4)), 4..8);
+    }
+
+    #[test]
+    fn painted_caret_sits_on_device_pixels_past_the_glyph() {
+        let rect = Bounds::new(point(px(10.3), px(4.)), size(px(1.5), px(20.)));
+        for (scale, x, width) in [(1., 11., 2.), (2., 11., 1.5), (1.5, 10. + 2. / 3., 4. / 3.)] {
+            let painted = painted_caret(rect, scale);
+            assert!(
+                (f32::from(painted.origin.x) - x).abs() < 1e-4,
+                "x at {scale}"
+            );
+            assert!(
+                (f32::from(painted.size.width) - width).abs() < 1e-4,
+                "width at {scale}"
+            );
+            assert!(painted.origin.x > rect.origin.x);
+            assert_eq!(painted.origin.y, rect.origin.y);
+            assert_eq!(painted.size.height, rect.size.height);
+        }
     }
 }

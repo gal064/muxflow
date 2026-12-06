@@ -2,8 +2,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, Linking, Pressable, StyleSheet, Text, TextInput, View, type TextInputInstance } from "react-native";
-import Animated, { KeyboardState, useAnimatedKeyboard, useAnimatedReaction, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
-import { runOnJS } from "react-native-worklets";
+import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { ChatCommand } from "../../protocol/gen/chat_pb";
@@ -30,6 +29,7 @@ import { ConnectionStrip } from "../hosts/ConnectionStrip";
 import { FolderIcon } from "../../ui/components/MediaIcons";
 import { externalLinkTarget } from "../../ui/externalLinks";
 import { useSession } from "../../ui/hooks";
+import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
 import { lightColors } from "@muxflow/client-core";
 import { colors, radii, typeScale } from "../../ui/tokens";
 import { displayMessageFor } from "../files/errors";
@@ -40,7 +40,6 @@ import { appForeground } from "./appForeground";
 import type { FromPageMessage } from "./bridgeMessages";
 import { pressChip, type KeyChip } from "./chips";
 import { KeyChips } from "./KeyChips";
-import { terminalKeyboardInset } from "./keyboardInset";
 import { TerminalController, type TerminalSnapshot } from "./TerminalController";
 import { terminalRegistry } from "./terminalRegistry";
 import { paneTerminalScheme } from "./paneTerminalScheme";
@@ -60,18 +59,6 @@ const ESC = Uint8Array.of(0x1b);
 /** The panes in voice mode, read by their voice controllers, which outlive the screen. */
 const voiceModes = new Set<string>();
 
-const KEYBOARD_STATE_NAMES: Record<KeyboardState, string> = {
-  [KeyboardState.UNKNOWN]: "unknown",
-  [KeyboardState.OPENING]: "opening",
-  [KeyboardState.OPEN]: "open",
-  [KeyboardState.CLOSING]: "closing",
-  [KeyboardState.CLOSED]: "closed",
-};
-
-function logKeyboardState(paneId: string, event: "focus" | "blur" | "state", state: KeyboardState, height: number): void {
-  log(`[muxflow] ime pane=${paneId} event=${event} state=${KEYBOARD_STATE_NAMES[state] ?? state} height=${Math.round(height)}`);
-}
-
 /**
  * Terminal — design.md §9.5. The agent screens' header, the xterm WebView,
  * then the chat's reply field with the key chips over it, or voice mode's
@@ -80,33 +67,10 @@ function logKeyboardState(paneId: string, event: "focus" | "blur" | "state", sta
 export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScreenProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  // Expo is edge-to-edge on Android, where adjustResize no longer
-  // shrinks the window and RN's Keyboard events under-report the height.
-  // Reanimated reads the IME inset itself; padding by it keeps the chips and
-  // input bar visible and shrinks the WebView, which re-measures and sends
-  // RESIZE_TERMINAL (§7.6 step 6).
-  const keyboard = useAnimatedKeyboard();
-  const inputFocused = useSharedValue(false);
-  const keyboardPadding = useAnimatedStyle(() => ({
-    paddingBottom: terminalKeyboardInset(insets.bottom, keyboard.height.value, inputFocused.value),
-  }));
-  // Observe lifecycle edges only. The reaction reads just `state`, so there is
-  // no work during the per-frame height animation and at most four JS log
-  // calls per open/close cycle.
-  useAnimatedReaction(
-    () => keyboard.state.value,
-    (state, previous) => {
-      if (state !== previous) runOnJS(logKeyboardState)(paneId, "state", state, keyboard.height.value);
-    },
-  );
-  useFocusEffect(useCallback(() => {
-    logKeyboardState(paneId, "focus", keyboard.state.value, keyboard.height.value);
-    return () => {
-      inputFocused.value = false;
-      Keyboard.dismiss();
-      logKeyboardState(paneId, "blur", keyboard.state.value, keyboard.height.value);
-    };
-  }, [inputFocused, keyboard.height, keyboard.state, paneId]));
+  // Padding by the keyboard keeps the chips and input bar visible and shrinks
+  // the WebView, which re-measures and sends RESIZE_TERMINAL (§7.6 step 6).
+  const keyboardPadding = useKeyboardPadding(paneId);
+  useFocusEffect(useCallback(() => () => Keyboard.dismiss(), []));
   const state = useSession((s) => s);
   const webview = useRef<TerminalWebViewHandle>(null);
   const controller = useRef<TerminalController | null>(null);
@@ -437,10 +401,8 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
                 },
                 dictation: voiceParts?.dictation,
               } : undefined}
-              onBlur={() => { inputFocused.value = false; }}
               onCancelEdit={() => undefined}
               onDraft={setDraft}
-              onFocus={() => { inputFocused.value = true; }}
               onPickCommand={pickCommand}
               onSend={sendText}
               onStop={stop}

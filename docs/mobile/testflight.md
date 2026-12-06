@@ -105,8 +105,8 @@ a separate process.
    number). Commit it with the candidate. The protocol major is independent:
    this distribution change does not bump it.
 3. Dispatch the existing `ios` workflow on the reviewed candidate ref, setting
-   `testflight=true`. Ordinary PR/push runs still run simulator QA and have no
-   access to signing credentials. Example:
+   `testflight=true`. A run with `testflight=false` is the simulator QA, which
+   has no access to signing credentials. Example:
 
    ```bash
    gh workflow run ios.yml --ref feat/ios-mobile -f testflight=true

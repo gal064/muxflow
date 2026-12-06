@@ -3,8 +3,9 @@
 # need no secrets, because it also runs on pull requests from forks. `ci-ok` is
 # the one check branch protection requires.
 #
-# The macOS tests and the package builds are in ci-full.yml, and the iOS
-# simulator flows in ios.yml; both run only with a release. Slow or
+# The macOS tests are in ci-full.yml, which runs with a release, and the
+# packages and their launch smokes in release.yml. The iOS simulator flows
+# (ios.yml) run by hand. Slow or
 # environment-shaped suites (Docker SSH targets, the transfer and scale
 # matrices, performance, packaged desktop journeys) are manual release-candidate
 # gates; see docs/release.md.

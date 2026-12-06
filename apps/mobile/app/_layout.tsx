@@ -1,5 +1,6 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 
 import { ConnectionModals } from "../src/features/hosts/ConnectionModals";
 import { wireApp } from "../src/session/appWiring";
@@ -14,7 +15,7 @@ wireApp();
  */
 export default function RootLayout() {
   return (
-    <>
+    <KeyboardProvider>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
@@ -44,6 +45,6 @@ export default function RootLayout() {
       </Stack>
       {/* §9.8 and §9.10 are raised over whatever screen is on top (§9 global chrome). */}
       <ConnectionModals />
-    </>
+    </KeyboardProvider>
   );
 }

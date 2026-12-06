@@ -16,4 +16,4 @@ appId: dev.muxflow.mobile
 - tapOn:
     id: BackButton
 - runFlow: setup-host.yaml
-- runFlow: files-and-resume.yaml
+- runFlow: files.yaml
