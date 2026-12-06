@@ -472,14 +472,15 @@ fn output_of(mut command: Command) -> anyhow::Result<String> {
 /// differently than the format promises is skipped rather than guessed at.
 fn live_panes(tmux: &dyn Fn() -> anyhow::Result<Command>) -> anyhow::Result<Vec<Pane>> {
     let mut command = tmux()?;
-    // Unit separators between the columns. A path is the one that can hold
-    // one, so it goes last.
+    // Tabs between the columns, as the automations plugin lists panes: tmux
+    // 3.4 prints other control characters escaped (`\037`), and tmux keeps
+    // tabs out of session names. A path can hold one, so it goes last.
     command.args([
         "list-panes",
         "-a",
         "-F",
         &format!(
-            "#{{session_name}}\u{1f}#{{window_index}}\u{1f}#{{pane_index}}\u{1f}#{{{}}}\u{1f}#{{pane_current_path}}",
+            "#{{session_name}}\t#{{window_index}}\t#{{pane_index}}\t#{{{}}}\t#{{pane_current_path}}",
             super::automations::WORKSPACE_TAG
         ),
     ]);
@@ -492,9 +493,8 @@ fn live_panes(tmux: &dyn Fn() -> anyhow::Result<Command>) -> anyhow::Result<Vec<
     }
     let mut panes = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        // The path is last and taken whole: it is the one column tmux prints
-        // raw, separators included.
-        let mut fields = line.splitn(5, '\u{1f}');
+        // The path is last and taken whole, separators included.
+        let mut fields = line.splitn(5, '\t');
         let (Some(session), Some(window), Some(pane), Some(tag), Some(path)) = (
             fields.next(),
             fields.next(),
