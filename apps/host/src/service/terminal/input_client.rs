@@ -836,11 +836,14 @@ mod tests {
         let session = fixture.id("session", "one");
         let pane = fixture.id("pane", "one");
         let mut input = start_fixture_client(&fixture, &session);
-        let child_pid = input.child.lock().unwrap().id().to_string();
+        // A slow tmux is a busy server: stopping it stalls every command. Not
+        // the control client: tmux 3.8 (unlike 3.4) goes on reading a stopped
+        // client's commands, so the fence would answer at once.
+        let server_pid = fixture.format(&pane, "#{pid}");
         let signal = |name: &str| {
             assert!(
                 Command::new("kill")
-                    .args([name, &child_pid])
+                    .args([name, &server_pid])
                     .status()
                     .unwrap()
                     .success()
