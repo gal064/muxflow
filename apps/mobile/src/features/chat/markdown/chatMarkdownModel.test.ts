@@ -311,6 +311,33 @@ describe("chat Markdown links", () => {
     });
   });
 
+  it("marks a bare path in the text that could name a file, and only that", () => {
+    expect(only("Wrote /home/me/reports/weekly/2026-12-07.md. See ~/notes/a_b.md, (/srv/a.rs:12:3) and **/srv/a.rs**")).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "Wrote " },
+        { text: "/home/me/reports/weekly/2026-12-07.md", path: "/home/me/reports/weekly/2026-12-07.md" },
+        { text: ". See " },
+        { text: "~/notes/a_b.md", path: "~/notes/a_b.md" },
+        { text: ", (" },
+        { text: "/srv/a.rs:12:3", path: "/srv/a.rs:12:3" },
+        { text: ") and " },
+        { text: "/srv/a.rs", strong: true, path: "/srv/a.rs" },
+      ],
+    });
+    const text = "and/or 120/124 /tmp / https://x.dev/a/b src/a/b.rs ~/ /a//b [/srv/a.rs](https://x.dev) [see /srv/a/b.md](#notes) ![shot /srv/out/a.png](/srv/out/a.png)";
+    expect(only(text)).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "and/or 120/124 /tmp / " },
+        { text: "https://x.dev/a/b", href: "https://x.dev/a/b" },
+        { text: " src/a/b.rs ~/ /a//b " },
+        { text: "/srv/a.rs", href: "https://x.dev" },
+        { text: " see /srv/a/b.md shot /srv/out/a.png" },
+      ],
+    });
+  });
+
   it("leaves code that is a link's label to the link, and code in double backticks as code", () => {
     expect(only("[`src/a.ts`](https://example.com/blob/src/a.ts) [`src/b.ts`](/repo/src/b.ts) ``src/c.ts``")).toEqual({
       kind: "paragraph",
