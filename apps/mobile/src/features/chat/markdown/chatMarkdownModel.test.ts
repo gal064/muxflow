@@ -287,7 +287,7 @@ describe("chat Markdown links", () => {
   });
 
   it("marks inline code that could name a file, and only that", () => {
-    expect(only("`/home/me/tmp/pr-review.md` `src/a.rs:12:3` `cargo test` `/` `1/2` `a//b` `dir/` `https://x.dev/a` `a b/c`")).toEqual({
+    expect(only("`/home/me/tmp/pr-review.md` `src/a.rs:12:3` `cargo test` `/` `1/2` `a//b` `dir/` `ftp://x.dev/a` `a b/c`")).toEqual({
       kind: "paragraph",
       content: [
         { text: "/home/me/tmp/pr-review.md", code: true, path: "/home/me/tmp/pr-review.md" },
@@ -304,9 +304,28 @@ describe("chat Markdown links", () => {
         { text: " " },
         { text: "dir/", code: true },
         { text: " " },
-        { text: "https://x.dev/a", code: true },
+        { text: "ftp://x.dev/a", code: true },
         { text: " " },
         { text: "a b/c", code: true },
+      ],
+    });
+  });
+
+  it("links inline code that is a web address alone, as code", () => {
+    expect(only("`https://host.ts.net:8790/` `HTTP://x.dev/a(b)?q=1#c` `https://` `see https://x.dev` `https://x.dev/<a>` ``https://x.dev``")).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "https://host.ts.net:8790/", code: true, href: "https://host.ts.net:8790/" },
+        { text: " " },
+        { text: "HTTP://x.dev/a(b)?q=1#c", code: true, href: "HTTP://x.dev/a(b)?q=1#c" },
+        { text: " " },
+        { text: "https://", code: true },
+        { text: " " },
+        { text: "see https://x.dev", code: true },
+        { text: " " },
+        { text: "https://x.dev/<a>", code: true },
+        { text: " " },
+        { text: "https://x.dev", code: true },
       ],
     });
   });

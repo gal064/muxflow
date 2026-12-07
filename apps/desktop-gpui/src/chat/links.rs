@@ -1,7 +1,8 @@
 //! File links in an agent's Markdown: a Markdown link to a path or to a
 //! local `file:` URL, and inline code or a bare `/abs` or `~/` path in the
 //! text that exists on the host. All show the file's name and open the full
-//! path. Fenced code is left as written.
+//! path. Inline code that is a web address alone is a link to it. Fenced
+//! code is left as written.
 //!
 //! The text is rewritten before Kit's text view parses it: a file link's
 //! target gets [`FILE_SCHEME`], which the view's link handler takes back off.
@@ -95,6 +96,19 @@ fn path_like(code: &str) -> bool {
         && path
             .chars()
             .all(|c| c.is_alphanumeric() || "/._-~+@,".contains(c))
+}
+
+/// Inline code that is a web address and nothing else, `https://x.dev/a`,
+/// which a link can hold between `<` and `>` as written.
+fn web_url(code: &str) -> bool {
+    let scheme = ["https://", "http://"].into_iter().find(|scheme| {
+        code.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    scheme.is_some_and(|scheme| code.len() > scheme.len())
+        && !code
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>\\".contains(c))
 }
 
 /// The bare path starting at `text`, as long as it runs, without the
@@ -208,8 +222,9 @@ fn escaped(text: &str) -> String {
 }
 
 fn rewrite_line(line: &str, probe: &mut dyn FnMut(&str) -> Probe, out: &mut String) {
-    // Bare paths are left alone on a line that may be code or quoted code:
-    // indented four or more, or in a quote. Inside `[...]` they are a label.
+    // Bare paths and web addresses in code are left alone on a line that may
+    // be code or quoted code: indented four or more, or in a quote. Inside
+    // `[...]` bare paths are a label.
     let bare = !line.starts_with('\t')
         && line.len() - line.trim_start().len() < 4
         && !line.trim_start().starts_with('>');
@@ -235,6 +250,10 @@ fn rewrite_line(line: &str, probe: &mut dyn FnMut(&str) -> Probe, out: &mut Stri
                     file_name(code),
                     encode(split_position(code).0),
                 );
+            } else if run == 1 && bare && !out.ends_with('!') && web_url(code) {
+                // Not on a line that may be code, and never after a `!`,
+                // which would make the link an image the view fetches.
+                let _ = write!(out, "[{whole}](<{code}>)");
             } else {
                 out.push_str(whole);
             }
@@ -455,13 +474,29 @@ mod tests {
     #[test]
     fn code_that_is_no_path_is_never_asked_about() {
         let mut asked = 0;
-        let text = "`cargo test`, `/`, `1/2`, `a//b`, `dir/`, `https://x.dev/a`, ``a/b``";
+        let text = "`cargo test`, `/`, `1/2`, `a//b`, `dir/`, `ftp://x.dev/a`, ``a/b``";
         let out = rewrite(text, &mut |_| {
             asked += 1;
             Probe::Exists
         });
         assert_eq!(asked, 0);
         assert_eq!(out, text);
+    }
+
+    #[test]
+    fn code_that_is_a_web_address_alone_is_a_link_to_it() {
+        assert_eq!(
+            shown(
+                "Open `https://host.ts.net:8790/` or `HTTP://x.dev/a(b)?q=1#c`.",
+                &[]
+            ),
+            "Open [`https://host.ts.net:8790/`](<https://host.ts.net:8790/>) or \
+             [`HTTP://x.dev/a(b)?q=1#c`](<HTTP://x.dev/a(b)?q=1#c>).",
+        );
+        let text = "`https://` `see https://x.dev` `https://x.dev/<a>` ``https://x.dev`` \
+                    [`https://x.dev`](https://y.dev) Done!`https://x.dev/a.png`\n\
+                    > curl `https://x.dev`\n    curl `https://x.dev`\n";
+        assert_eq!(shown(text, &[]), text);
     }
 
     #[test]

@@ -12,8 +12,8 @@ import { externalLinkTarget } from "../../../ui/externalLinks";
  * link to a path on the host, relative to the agent's directory unless
  * absolute; `path` for inline code or a bare `/abs` or `~/` path in the
  * text that could name a file, which is a link once the host says the file
- * is there. Any other link is its label as plain
- * text.
+ * is there. Inline code that is a web address alone links to it. Any other
+ * link is its label as plain text.
  */
 export type ChatInline = {
   text: string;
@@ -144,9 +144,11 @@ function inlines(tokens: Token[] | undefined, marks: Marks = NO_MARKS, out: Chat
         break;
       case "codespan": {
         const { text } = token;
-        // Only code in single backticks is asked about, as on the desktop.
-        const path = !label && !token.raw.startsWith("``") && pathLike(text);
-        push(out, text, path ? { ...marks, code: true, path: text } : { ...marks, code: true });
+        // Only code in single backticks is a link, as on the desktop.
+        const single = !label && !token.raw.startsWith("``");
+        const href = single && webUrl(text) ? text : undefined;
+        const path = single && !href && pathLike(text);
+        push(out, text, href ? { ...marks, code: true, href } : path ? { ...marks, code: true, path: text } : { ...marks, code: true });
         break;
       }
       case "br":
@@ -226,6 +228,11 @@ export function pathLike(code: string): boolean {
     && !path.includes("//")
     && /\p{L}/u.test(path)
     && /^[\p{L}\p{N}/._\-~+@,]+$/u.test(path);
+}
+
+/** Inline code that is a web address and nothing else: the same rule as the desktop app's. */
+function webUrl(code: string): boolean {
+  return /^https?:\/\/[^\s\p{Cc}<>\\]+$/iu.test(code);
 }
 
 /**
