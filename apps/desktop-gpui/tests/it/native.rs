@@ -492,7 +492,15 @@ fn the_window_geometry_round_trips_through_app_state(cx: &mut TestAppContext) {
     assert!(!saved.maximized);
     assert_eq!(saved.scale_factor_milli, Some(2000));
 
-    // A new run opens where the last one ended.
+    // A new run opens where the last one ended. The writer replaces the file
+    // first and the store in memory, which the options read, just after.
+    let store = cx.update(|cx| cx.global::<Core>().app_state.clone());
+    for _ in 0..500 {
+        if load_app_state(&store).unwrap().shell.window_geometry == Some(saved) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let options = cx.update(|cx| app::main_window_options(cx));
     let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
         panic!("a saved window opens windowed");
