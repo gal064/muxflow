@@ -235,6 +235,9 @@ pub struct ShellPreferences {
     /// `None` is not written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_times: Option<Vec<String>>,
+    /// Present for a custom Snooze menu saved after the defaults expanded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_times_custom: Option<bool>,
     /// What ⌘1–9 jumps to. `None` is "never set": workspaces. GPUI only, so
     /// left out of the frontend's contract as `snooze_times` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -823,6 +826,7 @@ mod tests {
                     scale_factor_milli: Some(2_000),
                 }),
                 snooze_times: Some(vec!["30m".into(), "tomorrow 08:30".into()]),
+                snooze_times_custom: Some(true),
                 number_keys: Some(NumberKeys::Agents),
                 explorer_root: Some(ExplorerRoot::WorkingDirectory),
                 explorer_show_ignored: Some(true),

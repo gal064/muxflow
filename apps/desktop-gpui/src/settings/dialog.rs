@@ -371,8 +371,8 @@ impl SettingsDialog {
         });
         let keyboard = cx.new(|cx| KeyboardSettings::new(window, cx));
         let snooze_times = cx.new(|cx| {
-            let mut input =
-                InputState::new(window, cx).placeholder("1h, 3h, tomorrow 09:00, mon 09:00");
+            let mut input = InputState::new(window, cx)
+                .placeholder(crate::agents::snooze::DEFAULT_TIMES.join(", "));
             input.set_value(prefs.snooze_times.join(", "), window, cx);
             input
         });
@@ -1035,7 +1035,7 @@ impl SettingsDialog {
                             .aria_label("Snooze wake times"),
                     )
                     .child(hint(
-                        "What an agent's Snooze menu offers, separated by commas: 30m, 3h, 18:30, tomorrow 09:00, mon 09:00. Pick a time… is always there too.",
+                        "What an agent's Snooze menu offers, separated by commas. For example, 30m, 3h, 18:30, tomorrow 09:00, 2d 09:00, or mon 09:00. Pick a time… is always there too.",
                         cx,
                     )),
             )
