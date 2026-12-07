@@ -243,7 +243,10 @@ export function toolRowText(tool: ChatTool): ToolRowText {
   if (tool.kind === ChatToolKind.EDIT && !failed && (tool.added > 0 || tool.removed > 0)) {
     return { ...row, outcome: `+${tool.added} −${tool.removed}`, tone: "ok", lines: { added: tool.added, removed: tool.removed } };
   }
-  if (running) return { ...row, outcome: tool.background ? "in background" : tool.resultSummary || "running", tone: "working" };
+  if (running) {
+    const outcome = tool.background && subagent ? "in background" : tool.resultSummary || (tool.background ? "in background" : "running");
+    return { ...row, outcome, tone: "working" };
+  }
   if (failed) return { ...row, outcome: tool.resultSummary || "failed", tone: "failed" };
   return { ...row, outcome: tool.resultSummary || "done", tone: "ok" };
 }

@@ -713,7 +713,13 @@ fn thread_item(source: &Value, finished: bool) -> Option<v1::ChatItem> {
         "sleep" => {
             let seconds = source["durationMs"].as_u64().unwrap_or(0).div_ceil(1000);
             let mut row = items::tool(id, ToolKind::Other, "wait", format!("{seconds}s"));
-            status(row.tool.as_mut()?, false);
+            // Sleep has no status field. A history read can include a wait
+            // that already ended while the rest of its turn is still running.
+            if finished || source["completedAtMs"].as_i64().is_some() {
+                let tool = row.tool.as_mut()?;
+                tool.status = Status::Ok.into();
+                tool.result_summary = "done".to_owned();
+            }
             row
         }
         "imageGeneration" => {
