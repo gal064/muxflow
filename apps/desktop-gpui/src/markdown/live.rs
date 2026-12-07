@@ -139,7 +139,9 @@ impl Surface {
         let drawing = media.clone();
         view.update(cx, |view, _| {
             view.set_media(Rc::new(move |shown, width, _, cx| {
-                drawing.update(cx, |media, cx| media.element(shown, width, follow.clone(), cx))
+                drawing.update(cx, |media, cx| {
+                    media.element(shown, width, follow.clone(), cx)
+                })
             }))
         });
         let subscriptions = vec![
