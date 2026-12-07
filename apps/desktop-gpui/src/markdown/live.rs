@@ -46,6 +46,8 @@ fn surface(
     cx: &mut App,
 ) -> LiveShown {
     let surface = kept(document, window, cx);
+    let media = surface.read(cx).media.clone();
+    super::media::drawn(&media, "markdown-media-live", window, cx);
     // The tab record is replaced as the tab is moved; links resolve against its session.
     surface.update(cx, |surface, _| {
         surface.session_id = record.session_id.clone()
@@ -109,6 +111,8 @@ struct Surface {
     /// Weak: the surface is kept until the document is released.
     document: WeakEntity<Document>,
     view: Entity<LiveView>,
+    /// The document's images and HTML pictures, shared with Preview.
+    media: Entity<super::media::Media>,
     find: Rc<dyn LiveFind>,
     /// The document revision the view shows.
     synced: u64,
@@ -127,7 +131,24 @@ impl Surface {
         let text = normalized(&buffer);
         let style = style(cx);
         let view = cx.new(|cx| LiveView::new(&text, style, window, cx));
+        let media = super::media::of(document, cx);
+        let surface = cx.weak_entity();
+        let follow: super::media::Follow = Rc::new(move |href, cx| {
+            surface.update(cx, |this, cx| this.follow(href, cx)).ok();
+        });
+        let drawing = media.clone();
+        view.update(cx, |view, _| {
+            view.set_media(Rc::new(move |shown, width, window, cx| {
+                drawing.update(cx, |media, cx| {
+                    media.element(shown, Some(width), None, follow.clone(), window, cx)
+                })
+            }))
+        });
         let subscriptions = vec![
+            // A picture arrived.
+            cx.observe(&media, |this, _, cx| {
+                this.view.update(cx, |_, cx| cx.notify())
+            }),
             cx.observe(document, |this, _, cx| this.sync(cx)),
             cx.subscribe_in(
                 &view,
@@ -145,6 +166,7 @@ impl Surface {
             document: document.downgrade(),
             find: Rc::new(Find(view.clone())),
             view,
+            media,
             _subscriptions: subscriptions,
         }
     }

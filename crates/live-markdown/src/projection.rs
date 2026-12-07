@@ -68,13 +68,14 @@ fn quiet_parse_panics() {
     });
 }
 
-/// Each line with text as a raw block, drawn as written, with nothing hidden.
+/// Each line with text as a raw block, drawn as written, with nothing hidden:
+/// a text node, which no block kind claims (an HTML one would be media).
 fn plain_lines(src: &str) -> Node {
     let mut children = Vec::new();
     let mut at = 0;
     for (n, line) in src.split('\n').enumerate() {
         if !line.trim().is_empty() {
-            children.push(Node::Html(mdast::Html {
+            children.push(Node::Text(mdast::Text {
                 value: line.to_string(),
                 position: Some(Position::new(
                     n + 1,
@@ -110,6 +111,26 @@ pub(crate) fn parse_inline(src: &str) -> Node {
         ..Constructs::gfm()
     };
     markdown::to_mdast(src, &options).expect("plain markdown cannot fail to parse")
+}
+
+/// The media a top-level block is: an HTML block that is not a comment, or a
+/// paragraph that is one image and nothing else.
+pub(crate) fn media(node: &Node) -> Option<Media> {
+    match node {
+        Node::Html(html) => {
+            let value = html.value.trim();
+            let comment = value.starts_with("<!--") && value.ends_with("-->");
+            (!comment).then(|| Media::Html(html.value.clone()))
+        }
+        Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
+            [Node::Image(image)] => Some(Media::Image {
+                src: image.url.clone(),
+                alt: image.alt.clone(),
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn is_html_break(node: &Node) -> bool {
@@ -219,7 +240,18 @@ pub enum BlockKind {
         rows: Vec<Vec<usize>>,
         aligns: Vec<Align>,
     },
+    /// An image alone in its paragraph, or a block of HTML: drawn by the
+    /// host, never edited here. The caret crosses it whole and Backspace or
+    /// Delete beside it removes it, as a list bullet.
+    Media(Media),
     Raw,
+}
+
+/// What a [`BlockKind::Media`] block shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Media {
+    Image { src: String, alt: String },
+    Html(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -861,6 +893,18 @@ impl<'a> Builder<'a> {
 
     fn block(&mut self, node: &Node, depth: usize) {
         let p = pos(node);
+        // Only at the top level: a list item or a quote draws it as today.
+        if depth == 0
+            && self.quote == 0
+            && let Some(media) = media(node)
+        {
+            let mut l = self.start_leaf(p.start);
+            l.point(p.start);
+            l.replaced(p.clone(), " ", &Style::default());
+            l.point(p.end);
+            let idx = self.finish_leaf(l, p.end);
+            return self.push_block(BlockKind::Media(media), vec![idx], p);
+        }
         match node {
             Node::Paragraph(n) => {
                 let mut l = self.start_leaf(p.start);
@@ -2002,22 +2046,59 @@ mod tests {
 
     #[test]
     fn draws_an_image_as_its_alt_text_styled_like_a_link() {
-        // No picture, embedded or not: the markup hides until the caret enters.
+        // In a sentence there is no picture, embedded or not: the markup
+        // hides until the caret enters. (Alone in its paragraph it is media.)
         for src in [
-            "![logo](https://example.com/a.png)\n\nx",
-            "![dot](data:image/png;base64,AAAA)\n\nx",
+            "x ![logo](https://example.com/a.png)\n\nx",
+            "x ![dot](data:image/png;base64,AAAA)\n\nx",
         ] {
             let away = at(src, Some(src.len()));
-            let alt = &src[2..src.find(']').unwrap()];
-            assert_eq!(away.leaves[0].text, alt);
+            let alt = &src[4..src.find(']').unwrap()];
+            assert_eq!(away.leaves[0].text, format!("x {alt}"));
             assert!(marked(&away, alt, |s| s.link));
             assert_eq!(hidden(src, Some(src.len()))[0], "![");
-            let inside = at(src, Some(3));
+            let inside = at(src, Some(5));
             assert_eq!(inside.leaves[0].text, src[..src.find('\n').unwrap()]);
         }
         // Brackets and escapes inside the alt text stay in it.
-        let src = "![a [b] \\] c](x.png)";
-        assert_eq!(at(src, None).leaves[0].text, "a [b] \\] c");
+        let src = "x ![a [b] \\] c](x.png)";
+        assert_eq!(at(src, None).leaves[0].text, "x a [b] \\] c");
+    }
+
+    #[test]
+    fn an_image_alone_in_its_paragraph_and_an_html_block_are_media() {
+        let src = "![shot](img/a.png)\n\n<div align=\"center\">\n<b>hi</b>\n</div>\n\nend";
+        for caret in [None, Some(0), Some(3), Some(src.len())] {
+            let p = at(src, caret);
+            let kinds: Vec<_> = p.blocks.iter().map(|b| b.kind.clone()).collect();
+            assert!(kinds.contains(&BlockKind::Media(Media::Image {
+                src: "img/a.png".into(),
+                alt: "shot".into(),
+            })));
+            assert!(kinds.contains(&BlockKind::Media(Media::Html(
+                "<div align=\"center\">\n<b>hi</b>\n</div>".into()
+            ))));
+        }
+    }
+
+    #[test]
+    fn a_comment_an_image_in_a_sentence_a_list_or_a_quote_is_not_media() {
+        for src in [
+            "<!-- note -->",
+            "see ![a](a.png)",
+            "![a](a.png) and text",
+            "- ![a](a.png)",
+            "> ![a](a.png)",
+            "> <div>x</div>",
+        ] {
+            let p = at(src, None);
+            assert!(
+                !p.blocks
+                    .iter()
+                    .any(|b| matches!(b.kind, BlockKind::Media(_))),
+                "{src}"
+            );
+        }
     }
 
     #[test]

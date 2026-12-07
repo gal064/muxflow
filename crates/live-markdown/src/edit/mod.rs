@@ -515,7 +515,9 @@ impl LiveDoc {
         if let Some(BlockKind::ListItem { marker: None, .. }) = kind {
             return self.continue_list(caret);
         }
-        let paragraph = matches!(kind, Some(BlockKind::Paragraph));
+        // After an image or HTML block too: one newline would join what is
+        // typed next to it.
+        let paragraph = matches!(kind, Some(BlockKind::Paragraph | BlockKind::Media(_)));
         self.insert_plain(caret, if paragraph { "\n\n" } else { "\n" });
     }
 
@@ -554,11 +556,31 @@ impl LiveDoc {
 
     /// Selects a match of the find bar exactly, inside hidden markup too:
     /// reveal follows the selection, as when CodeMirror's search selects one.
+    /// A media block never reveals its source, so a match inside one selects
+    /// the whole block rather than text that cannot be seen.
     pub fn select_match(&mut self, range: Range<usize>) {
         self.cell_typed_end = None;
         self.missing = None;
         self.commit_composition();
+        self.refresh();
+        let range = self.media_around(&range).unwrap_or(range);
         self.select_range(range);
+    }
+
+    /// The media block holding `range`, if one does.
+    fn media_around(&mut self, range: &Range<usize>) -> Option<Range<usize>> {
+        self.tree
+            .ast()
+            .children()?
+            .iter()
+            .filter_map(|node| Some((node, node.position()?)))
+            .map(|(node, p)| (node, p.start.offset..p.end.offset))
+            .find(|(node, p)| {
+                p.start <= range.start
+                    && range.end <= p.end
+                    && crate::projection::media(node).is_some()
+            })
+            .map(|(_, p)| p)
     }
 
     /// The find bar's Replace: `text` written over `range` as given, in a

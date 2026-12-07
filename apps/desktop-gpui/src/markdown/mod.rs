@@ -13,6 +13,7 @@
 
 mod link;
 mod live;
+mod media;
 mod view;
 
 use std::rc::Rc;
@@ -24,6 +25,11 @@ use gpui_kit::App;
 
 /// Called once from [`crate::features::init`].
 pub fn init(cx: &mut App) {
+    html_picture::use_fonts(html_picture::Fonts {
+        files: &crate::fonts::FILES,
+        sans: crate::fonts::SANS,
+        mono: crate::fonts::MONO,
+    });
     crate::editor::set_markdown_preview(Rc::new(view::surface), cx);
     live_markdown::view::init(cx);
     crate::editor::set_live_markdown(live::live_markdown(), cx);

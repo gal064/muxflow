@@ -9,6 +9,7 @@ members = [
   "crates/phase0-core",
   "crates/terminal-engine",
   "crates/live-markdown",
+  "crates/html-picture",
 ]
 # Vendored crates keep their own upstream formatting and are not linted here.
 exclude = ["vendor/gpui-pre-macos", "vendor/gpui-pre-linux", "vendor/markdown", "vendor/multiversion-macros"]
