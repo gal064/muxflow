@@ -771,6 +771,26 @@ fn note_agent(agents: &mut BTreeMap<String, v1::ChatItem>, source: &Value) -> Op
     (*row != before).then(|| row.clone())
 }
 
+/// The notice that the subagent of `row` came back, when the activity
+/// `source` is its end: named as its row is, by its path.
+fn agent_ended(source: &Value, row: &v1::ChatItem) -> Option<v1::ChatItem> {
+    let name = match row.tool.as_ref().map_or("", |tool| tool.detail.as_str()) {
+        "" => "A subagent",
+        name => name,
+    };
+    let text = match string(source, "kind") {
+        "completed" => format!("{name} reported back"),
+        "interrupted" => format!("{name} was stopped"),
+        _ => return None,
+    };
+    let mut notice = items::text(format!("woke-{}", string(source, "id")), Kind::Notice, text);
+    notice.at_unix_millis = match source["startedAtMs"].as_i64() {
+        Some(at) if at > 0 => at,
+        _ => super::now_unix_millis(),
+    };
+    Some(notice)
+}
+
 /// A subagent's row as its state says: running while it starts or runs, and
 /// what it is now on the line under it.
 fn agent_state(row: &mut v1::ChatItem, state: &str) {
@@ -1069,12 +1089,22 @@ impl Codex {
                     || has("enteredReviewMode")
                     || (has("contextCompaction") && !has("userMessage"));
             }
-            for source in turn["items"].as_array().map_or(&[][..], Vec::as_slice) {
+            let sources = turn["items"].as_array().map_or(&[][..], Vec::as_slice);
+            for (at, source) in sources.iter().enumerate() {
                 if inner && string(source, "type") == "userMessage" {
                     continue;
                 }
                 if string(source, "type") == "subAgentActivity" && !is_agent_start(source) {
                     if let Some(row) = note_agent(&mut self.agents, source) {
+                        // A subagent's end that the thread keeps after all
+                        // its turn did came once the turn was over (0.174).
+                        let after_turn = !running
+                            && sources[at + 1..]
+                                .iter()
+                                .all(|later| string(later, "type") == "subAgentActivity");
+                        if let Some(notice) = agent_ended(source, &row).filter(|_| after_turn) {
+                            timeline.push(notice);
+                        }
                         self.track(&row);
                         // A subagent of a review may still wait under it.
                         if let Some(held) = timeline
@@ -1393,7 +1423,15 @@ impl Codex {
             {
                 if let Some(item) = note_agent(&mut self.agents, source) {
                     self.track(&item);
+                    // Codex starts no turn for a subagent that ends while
+                    // none runs: its report waits for the next. The notice
+                    // is all that says it came back.
+                    let idle = self.turn_state() == Turn::Idle;
+                    let notice = agent_ended(source, &item).filter(|_| idle);
                     out.publish(Change::Item(item));
+                    if let Some(notice) = notice {
+                        out.publish(Change::Item(notice));
+                    }
                 }
                 return self.sync_agent_tasks(out);
             }
