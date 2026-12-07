@@ -228,6 +228,14 @@ impl Document {
         self.read_bytes
     }
 
+    /// Reads another file on the document's host, under the document's root
+    /// and over its connection: an image its Markdown shows. `None` while
+    /// there is no connection.
+    pub fn read_beside(&self, path: &str, cx: &App) -> Option<Reply<Opened>> {
+        let scope = (self.live.scope)(cx)?;
+        Some(self.io.read(&scope, &self.root, path))
+    }
+
     /// The buffer as it stands, for the Markdown preview.
     pub fn text(&self) -> Option<Rope> {
         Some(self.autosave.as_ref()?.current().content.clone())

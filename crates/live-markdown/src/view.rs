@@ -27,7 +27,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::doc::{Change, Selection};
 use crate::edit::{LiveDoc, TableKey};
-use crate::projection::{Align, Block, BlockKind, Leaf, Marker, Projection, SegKind, Style};
+use crate::projection::{Align, Block, BlockKind, Leaf, Marker, Media, Projection, SegKind, Style};
 use viewport::{Frame, LiveScroll, Viewport};
 
 actions!(
@@ -217,6 +217,9 @@ enum Thumb {
     Table(usize, Pixels),
 }
 
+/// Draws a media block at the column's width. The host's: Live does no IO.
+pub type MediaElement = Rc<dyn Fn(&Media, Pixels, &mut Window, &mut App) -> AnyElement>;
+
 pub struct LiveView {
     live: LiveDoc,
     style: LiveStyle,
@@ -239,6 +242,7 @@ pub struct LiveView {
     /// How far the host's find bar reaches down over the view: a match is
     /// revealed below it.
     top_inset: Pixels,
+    media: Option<MediaElement>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -273,8 +277,14 @@ impl LiveView {
             scroll: LiveScroll::default(),
             find: None,
             top_inset: px(0.),
+            media: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// How image blocks are drawn. Without it they draw nothing.
+    pub fn set_media(&mut self, media: MediaElement) {
+        self.media = Some(media);
     }
 
     pub fn text(&self) -> &str {
@@ -1005,6 +1015,8 @@ fn render_block(
     s: &LiveStyle,
     rcx: &RenderContext,
     wide: Option<(Pixels, Pixels)>,
+    width: Pixels,
+    media: Option<&MediaElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -1102,6 +1114,12 @@ fn render_block(
                 .pb(px(bottom * size))
                 .child(element)
         }
+        // The host's drawing, with the leaf under it: its caret stops at
+        // either end are drawn at the block's top left.
+        BlockKind::Media(shown) => div()
+            .relative()
+            .child(div().absolute().top_0().left_0().right_0().child(element))
+            .children(media.map(|draw| draw(shown, width, window, cx))),
         // Room below for the bar `viewport` draws, as Tauri's scrollbar.
         BlockKind::Table { .. } if let Some((track, x)) = wide => div()
             .overflow_hidden()
@@ -1179,6 +1197,7 @@ impl Render for LiveView {
             scroll: self.scroll.clone(),
             table_x: self.live.table_x(),
             follow: self.follow.take(),
+            media: self.media.clone(),
             view: cx.entity(),
             focus: self.focus.clone(),
         };

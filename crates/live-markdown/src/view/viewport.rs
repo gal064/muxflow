@@ -351,6 +351,7 @@ struct Layout<'a> {
     /// The wide tables laid out: where each starts, how far it scrolls and
     /// how far it is scrolled.
     wide: HashMap<At, (usize, Pixels, Pixels)>,
+    media: Option<&'a super::MediaElement>,
 }
 
 impl Layout<'_> {
@@ -370,7 +371,9 @@ impl Layout<'_> {
             BlockKind::Table { rows, .. } => self.table(at, p, block.src.start, rows, window, cx),
             _ => (self.width, None),
         };
-        let block = super::render_block(ix, block, p, self.style, self.rcx, wide, window, cx);
+        let block = super::render_block(
+            ix, block, p, self.style, self.rcx, wide, width, self.media, window, cx,
+        );
         // A definite width, as a block in a full-width column has: a rule
         // has no width of its own.
         let mut element = div().w(width).child(block).into_any_element();
@@ -443,6 +446,7 @@ pub(super) struct Viewport {
     /// Each wide table's sideways scroll, from `LiveDoc`.
     pub(super) table_x: Rc<RefCell<HashMap<usize, f32>>>,
     pub(super) follow: Option<usize>,
+    pub(super) media: Option<super::MediaElement>,
     pub(super) view: Entity<LiveView>,
     pub(super) focus: FocusHandle,
 }
@@ -521,6 +525,7 @@ impl Element for Viewport {
             table_x: &self.table_x,
             follow: self.follow,
             wide: HashMap::new(),
+            media: self.media.as_ref(),
         };
         let mut state = self.scroll.0.borrow_mut();
         let first = (0, 0);

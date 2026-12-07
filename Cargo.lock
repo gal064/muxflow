@@ -4781,6 +4781,7 @@ dependencies = [
  "libc",
  "live-markdown",
  "regex",
+ "resvg 0.45.1",
  "rodio",
  "serde",
  "serde_json",
