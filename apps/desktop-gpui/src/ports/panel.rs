@@ -7,6 +7,7 @@
 //! one click.
 
 use std::{
+    collections::BTreeMap,
     rc::Rc,
     sync::{
         Arc,
@@ -22,6 +23,7 @@ use desktop_core::{
             DetectedPort, PortForward, PortForwards, ports_detect, ports_forward, ports_list,
             ports_stop, ports_stop_host,
         },
+        remote_desktop::{RemoteDesktop, ViewerEvent},
     },
     platform::{EventBody, EventSink},
 };
@@ -117,12 +119,28 @@ const POLL: Duration = Duration::from_millis(200);
 /// orphaned forward can wait a second to be stopped.
 const POLL_HIDDEN: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewerStatus {
+    Opening,
+    Active,
+    Stopping,
+}
+
+pub(super) enum DesktopSharing {
+    Running {
+        viewer: RemoteDesktop,
+        status: ViewerStatus,
+    },
+    Failed(String),
+}
+
 pub struct PortsPanel {
     transport: Rc<dyn PortsTransport>,
     hosts: Vec<PortsHost>,
     active_profile: String,
     chosen: Option<String>,
     forwards: Vec<PortForward>,
+    desktops: BTreeMap<String, DesktopSharing>,
     pub error: Option<String>,
     detection: Option<Detection>,
     /// Only the newest detection may land: an older one, from a host switched
@@ -145,6 +163,7 @@ impl PortsPanel {
             active_profile: String::new(),
             chosen: None,
             forwards,
+            desktops: BTreeMap::new(),
             error: None,
             detection: None,
             detect_epoch: 0,
@@ -182,6 +201,72 @@ impl PortsPanel {
         if self.transport.changed() {
             self.refresh(cx);
         }
+        self.check_desktops(cx);
+    }
+
+    pub(super) fn desktop(&self, profile_id: &str) -> Option<&DesktopSharing> {
+        self.desktops.get(profile_id)
+    }
+
+    pub(super) fn toggle_desktop(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.host().cloned() else {
+            return;
+        };
+        if !host.connected {
+            return;
+        }
+        match self.desktops.get_mut(&host.profile_id) {
+            Some(DesktopSharing::Running { viewer, status }) => {
+                if *status == ViewerStatus::Active {
+                    *status = ViewerStatus::Stopping;
+                    viewer.stop();
+                }
+            }
+            _ => {
+                let sharing = match RemoteDesktop::start(&host.connection, &host.label) {
+                    Ok(viewer) => DesktopSharing::Running {
+                        viewer,
+                        status: ViewerStatus::Opening,
+                    },
+                    Err(error) => DesktopSharing::Failed(error),
+                };
+                self.desktops.insert(host.profile_id, sharing);
+            }
+        }
+        cx.notify();
+    }
+
+    fn check_desktops(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        self.desktops.retain(|_, sharing| {
+            let DesktopSharing::Running { viewer, status } = sharing else {
+                return true;
+            };
+            while let Some(event) = viewer.next_event() {
+                changed = true;
+                match event {
+                    ViewerEvent::Ready { open_url } => {
+                        *status = ViewerStatus::Active;
+                        if let Some(url) = open_url {
+                            cx.open_url(&url);
+                        }
+                    }
+                    ViewerEvent::Finished(result) => {
+                        if *status != ViewerStatus::Stopping
+                            && let Err(error) = result
+                        {
+                            *sharing = DesktopSharing::Failed(error);
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn hosts(&self) -> &[PortsHost] {
@@ -218,6 +303,16 @@ impl PortsPanel {
     /// that moves the panel to another host.
     pub fn set_hosts(&mut self, hosts: Vec<PortsHost>, active: String, cx: &mut Context<Self>) {
         let before = self.host().map(|host| host.profile_id.clone());
+        self.desktops.retain(|id, _| {
+            self.hosts.iter().any(|prior| {
+                &prior.profile_id == id
+                    && hosts.iter().any(|host| {
+                        host.connected
+                            && host.connection == prior.connection
+                            && host.connection_epoch == prior.connection_epoch
+                    })
+            })
+        });
         self.hosts = hosts;
         self.active_profile = active;
         self.stop_orphans();

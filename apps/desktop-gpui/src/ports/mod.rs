@@ -17,7 +17,10 @@ use std::{cell::Cell, rc::Rc};
 use desktop_core::connection::ConnectionSpec;
 use gpui_kit::{AnyElement, App, AppContext, Entity, IntoElement, Window, div};
 
-use crate::{connection_ui::controller::ConnectionController, ui::chrome::PanelBodies};
+use crate::{
+    connection_ui::{connection_reducer::ConnectionPhase, controller::ConnectionController},
+    ui::chrome::PanelBodies,
+};
 
 use model::PortsHost;
 use panel::{NativePorts, Ports, PortsPanel};
@@ -74,6 +77,11 @@ fn sync(controller: &Entity<ConnectionController>, panel: &Entity<PortsPanel>, c
         .filter(|link| matches!(link.connection, ConnectionSpec::Ssh { .. }))
         .map(|link| PortsHost {
             profile_id: link.profile_id.clone(),
+            connected: matches!(
+                link.host_state.phase,
+                ConnectionPhase::Connected | ConnectionPhase::Resyncing
+            ),
+            connection_epoch: link.connection_epoch,
             label: controller
                 .profiles()
                 .iter()
