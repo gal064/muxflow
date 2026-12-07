@@ -92,6 +92,22 @@ fn a_decoded_image_keeps_its_size_and_fits_the_column() {
 }
 
 #[test]
+fn a_tall_picture_is_cut_into_strips_gpui_can_hold() {
+    let picture = html_picture::Picture {
+        rgba: vec![255; 10 * (STRIP_HEIGHT as usize * 2 + 7) * 4],
+        width: 10,
+        height: STRIP_HEIGHT * 2 + 7,
+        links: Vec::new(),
+        missing: Vec::new(),
+    };
+    let drawn = strips(picture, 2.);
+    assert!(!drawn.empty);
+    let heights: Vec<_> = drawn.strips.iter().map(|s| s.size(0).height.0).collect();
+    assert_eq!(heights, [STRIP_HEIGHT as i32, STRIP_HEIGHT as i32, 7]);
+    assert_eq!(drawn.width, 5.);
+}
+
+#[test]
 fn an_svg_draws_at_twice_its_size_and_never_reads_the_files_it_names() {
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="30" height="10">
         <rect width="30" height="10" fill="red"/>
