@@ -2,9 +2,10 @@
 
 `.github/workflows/ci.yml` is the merge gate, and its `ci-ok` job is the one
 required check. It runs on every pull request and every push to `main`, on
-Linux only, in about ten minutes. It uses no secrets and holds only checks that
+Linux only, in about five minutes. It uses no secrets and holds only checks that
 are deterministic on a hosted runner: the privacy scan, version agreement,
-formatting, warning-free Clippy, the Rust workspace tests, the test-only crates
+formatting, warning-free Clippy, the Rust workspace tests (split into a host
+leg and a desktop leg that build side by side), the test-only crates
 outside the workspace, a bounded parser fuzz smoke, the TypeScript checks and
 tests, committed generated code, and the voice sidecar contracts.
 
@@ -14,10 +15,12 @@ macOS package and the draft waits for it; run it by hand from the Actions tab
 before tagging if a change touches macOS-only code.
 The release builds every package beside the CI gate, opens the installed Linux
 x86-64 package in an X window and launches the signed Mac app from its bundle,
-and drafts the release once the gate, the macOS tests, the iOS simulator UI
-flows (`ios.yml`) and the packages pass. Every check a release runs holds it
-back; a check that cannot pass reliably is fixed or deleted, not reported and
-ignored. When GitHub cancels a release job because no macOS runner was free,
+and drafts the release once the gate, the macOS tests and the packages pass.
+Every check a release runs holds back what it tests; a check that cannot pass
+reliably is fixed or deleted, not reported and ignored. The gate retries a
+failed Rust test once, and a test that passes only on the retry gets a "Flaky
+test" warning on the run and the pull request: fix it, do not raise the retry
+count. When GitHub cancels a release job because no macOS runner was free,
 `rerun-on-capacity.yml` reruns the failed jobs, at most twice.
 
 The Docker SSH suites, the transfer and scale matrices, performance, and
@@ -37,8 +40,9 @@ tag ending in `-ios` or `-ios-internal` uploads iOS, so it requires a fresh buil
 Ordinary tags skip iOS and can leave its build number unchanged. Reuse the exact existing artifact when retrying an upload. iOS
 marketing versions follow the shared version, but installed phones update
 independently through TestFlight. The unsigned simulator workflow proves
-neither signing nor availability to testers. It runs inside `release.yml` (or
-by hand), and both the desktop draft and the TestFlight upload wait for it.
+neither signing nor availability to testers. It runs inside `release.yml` only for a
+tag that ships iOS (or by hand), and the TestFlight upload waits for it; the
+desktop draft does not.
 
 Before publishing a release that bumps the protocol major, verify that its
 matching iOS build is actually available in the selected Apple distribution
