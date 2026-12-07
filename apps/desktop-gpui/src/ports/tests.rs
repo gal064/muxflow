@@ -113,6 +113,8 @@ fn host(id: &str, label: &str) -> PortsHost {
     PortsHost {
         profile_id: id.into(),
         label: label.into(),
+        connected: true,
+        connection_epoch: 1,
         connection: ConnectionSpec::Ssh {
             profile_id: id.into(),
             target: id.into(),

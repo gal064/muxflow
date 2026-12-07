@@ -39,6 +39,8 @@ pub struct PortsHost {
     pub profile_id: String,
     pub label: String,
     pub connection: ConnectionSpec,
+    pub connected: bool,
+    pub connection_epoch: u64,
 }
 
 /// The host the panel is on: the one chosen, else the active one, else the
@@ -116,6 +118,8 @@ mod tests {
         PortsHost {
             profile_id: id.into(),
             label: id.to_uppercase(),
+            connected: true,
+            connection_epoch: 1,
             connection: ConnectionSpec::Ssh {
                 profile_id: id.into(),
                 target: id.into(),
