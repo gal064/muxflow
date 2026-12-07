@@ -15,7 +15,10 @@ use std::{
     time::Duration,
 };
 
-use desktop_core::platform::{EventBody, EventSink};
+use desktop_core::{
+    app_state::ExplorerRoot,
+    platform::{EventBody, EventSink},
+};
 use gpui_kit::{Context, EventEmitter, Task};
 use serde_json::Value;
 
@@ -157,6 +160,12 @@ pub struct Explorer {
     /// The view's state, kept here so a model change can keep the keyboard on
     /// the same row.
     pub(super) view: super::view::ViewState,
+    /// Whether the tree starts at the pane's directory rather than the root:
+    /// Settings' "Files panel starts at".
+    start_at_cwd: bool,
+    /// The top the tree was last drawn from for its own selection: what stays
+    /// painted while a new selection resolves.
+    painted_top: Option<String>,
     /// Perf-log measurements (all empty unless the probe is on): expansions
     /// owed a paint by their listing, recoveries owed one by their re-read,
     /// and those the next frame of the tree completes.
@@ -193,6 +202,8 @@ impl Explorer {
             picker_open: false,
             search_root: None,
             view: super::view::ViewState::new(cx),
+            start_at_cwd: crate::settings::get(cx).explorer_root == ExplorerRoot::WorkingDirectory,
+            painted_top: None,
             expand_paints: HashMap::new(),
             recovery_paints: HashMap::new(),
             due_paints: Vec::new(),
@@ -233,6 +244,69 @@ impl Explorer {
     /// stays painted, and nothing a person does acts on it.
     pub fn paints_selection(&self) -> bool {
         self.tree.scope_key == self.selection_key
+    }
+
+    /// The directory the tree starts at. The root, unless Settings asks for
+    /// the pane's directory and that directory is below the root. The root
+    /// stays the capability either way: Git, agents and every request still
+    /// act on it, and only what the tree draws begins lower.
+    pub fn tree_top(&self) -> Option<String> {
+        let root = self.tree.root.as_ref()?;
+        // The previous tree stays painted while a new selection resolves, from
+        // where it started.
+        if !self.paints_selection() {
+            return Some(
+                self.painted_top
+                    .clone()
+                    .unwrap_or_else(|| root.path.clone()),
+            );
+        }
+        let cwd = self
+            .inputs
+            .route
+            .as_ref()
+            .map(|route| match route.cwd.trim_end_matches('/') {
+                "" => route.cwd.as_str(),
+                cwd => cwd,
+            })
+            .filter(|_| self.start_at_cwd);
+        Some(match cwd {
+            Some(cwd) if within(cwd, &root.path) => cwd.to_owned(),
+            _ => root.path.clone(),
+        })
+    }
+
+    /// Follows Settings: where the tree starts and what it shows of ignored
+    /// files. A changed default applies to the tree on screen at once.
+    pub fn apply_settings(&mut self, prefs: &crate::settings::Prefs, cx: &mut Context<Self>) {
+        let start_at_cwd = prefs.explorer_root == ExplorerRoot::WorkingDirectory;
+        let show_ignored = prefs.explorer_show_ignored;
+        if start_at_cwd == self.start_at_cwd && show_ignored == self.view.show_ignored_default {
+            return;
+        }
+        if show_ignored != self.view.show_ignored_default {
+            self.view.show_ignored_default = show_ignored;
+            self.view.show_ignored = show_ignored;
+        }
+        self.start_at_cwd = start_at_cwd;
+        self.changed(cx);
+    }
+
+    /// The tree's top is always expanded: its expansion is what makes the
+    /// tree exist. A `cd` below the root moves the top without a new root, so
+    /// this is asked again on every change rather than only on adoption.
+    fn ensure_top(&mut self) {
+        let Some(top) = self.tree_top() else {
+            return;
+        };
+        if self.paints_selection() {
+            self.painted_top = Some(top.clone());
+        }
+        // Only a top expanded just now is owed a read: one whose read failed
+        // shows its error, not an endless wait.
+        if self.tree.expanded.insert(top.clone()) && !self.tree.listings.contains_key(&top) {
+            self.tree.loading.insert(top);
+        }
     }
 
     /// The root the watch set, and anything acting on the tree, belongs to.
@@ -333,6 +407,7 @@ impl Explorer {
     /// Everything that follows a change to the tree: the watch set, the cache
     /// mirror, and a repaint.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.ensure_top();
         self.sync_watches(false, cx);
         if let (Some(scope), Some(root)) = (self.inputs.scope.clone(), self.active_root().cloned())
         {
@@ -936,6 +1011,8 @@ impl Explorer {
         self.tree.scope_key = self.selection_key.clone();
         self.tree.root = Some(root);
         self.tree.error = None;
+        // A tree that starts lower needs its own top read too.
+        self.ensure_top();
     }
 
     // What a person does.
@@ -987,7 +1064,9 @@ impl Explorer {
             return;
         };
         self.rearm_now(cx);
-        let target = directory.unwrap_or_else(|| root.path.clone());
+        let target = directory
+            .or_else(|| self.tree_top())
+            .unwrap_or_else(|| root.path.clone());
         self.load_directory(&root, &target, None, true, None, cx);
         self.changed(cx);
     }
@@ -1289,4 +1368,13 @@ impl EventSink for EventQueue {
             .send(body)
             .map_err(|_| "the Explorer stopped listening to this download".to_owned())
     }
+}
+
+/// Whether `path` is `root` or below it, by whole path segments.
+fn within(path: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
 }

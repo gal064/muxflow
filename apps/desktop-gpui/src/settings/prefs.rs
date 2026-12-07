@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use desktop_core::app_state::{
-    AgentSoundMode, AgentSoundPreferences, AppTabViewMode, MarkdownAppearance, NumberKeys,
-    PersistedAppState, ThemePreference, WorkspaceDefaults,
+    AgentSoundMode, AgentSoundPreferences, AppTabViewMode, ExplorerRoot, MarkdownAppearance,
+    NumberKeys, PersistedAppState, ThemePreference, WorkspaceDefaults,
 };
 
 pub const TERMINAL_FONT_SIZE_MIN: u8 = 10;
@@ -55,6 +55,10 @@ pub struct Prefs {
     pub snooze_times: Vec<String>,
     /// What ⌘1–9 jumps to.
     pub number_keys: NumberKeys,
+    /// Where the Files tree starts inside a Git repository.
+    pub explorer_root: ExplorerRoot,
+    /// Whether Files shows Git-ignored entries when it opens a root.
+    pub explorer_show_ignored: bool,
 }
 
 /// A terminal size typed or stored, held to what Settings offers.
@@ -143,6 +147,8 @@ impl Prefs {
                 &shell.snooze_times.as_deref().unwrap_or_default().join(","),
             ),
             number_keys: shell.number_keys.unwrap_or_default(),
+            explorer_root: shell.explorer_root.unwrap_or_default(),
+            explorer_show_ignored: shell.explorer_show_ignored.unwrap_or(false),
         }
     }
 
@@ -168,6 +174,8 @@ impl Prefs {
         shell.new_host_chat = Some(self.new_host_chat);
         shell.snooze_times = Some(self.snooze_times.clone());
         shell.number_keys = Some(self.number_keys);
+        shell.explorer_root = Some(self.explorer_root);
+        shell.explorer_show_ignored = Some(self.explorer_show_ignored);
         state.workspace_defaults = self.workspace_defaults.clone();
     }
 
@@ -261,6 +269,8 @@ mod tests {
                     .map(str::to_owned)
                     .to_vec(),
                 number_keys: NumberKeys::Workspaces,
+                explorer_root: ExplorerRoot::Repository,
+                explorer_show_ignored: false,
             }
         );
     }
@@ -282,7 +292,11 @@ mod tests {
             "defaultMarkdownView": "source",
             "enabledPanelExtensions": [],
             "agentSounds": { "enabled": false, "blocked": "none", "completed": "subtle", "volume": 0.2 },
+            "explorerRoot": "workingDirectory",
+            "explorerShowIgnored": true,
         })));
+        assert_eq!(prefs.explorer_root, ExplorerRoot::WorkingDirectory);
+        assert!(prefs.explorer_show_ignored);
         assert_eq!(prefs.theme, ThemePreference::Light);
         assert_eq!(prefs.ui_scale, 1.2);
         assert_eq!(prefs.terminal_font_size, 16);

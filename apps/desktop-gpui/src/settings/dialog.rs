@@ -3,7 +3,10 @@
 //! and behavior from `features/shell/SettingsDialog.tsx`.
 
 use desktop_core::{
-    app_state::{AgentSoundMode, AppTabViewMode, MarkdownAppearance, NumberKeys, ThemePreference},
+    app_state::{
+        AgentSoundMode, AppTabViewMode, ExplorerRoot, MarkdownAppearance, NumberKeys,
+        ThemePreference,
+    },
     notifications::{emit_test_notification, notification_permission_status},
 };
 use gpui_kit::{
@@ -103,6 +106,11 @@ const MARKDOWN_APPEARANCES: [(MarkdownAppearance, &str); 3] = [
 const NUMBER_KEYS: [(NumberKeys, &str); 2] = [
     (NumberKeys::Workspaces, "Workspaces"),
     (NumberKeys::Agents, "Agents"),
+];
+
+const EXPLORER_ROOTS: [(ExplorerRoot, &str); 2] = [
+    (ExplorerRoot::Repository, "Repository root"),
+    (ExplorerRoot::WorkingDirectory, "Terminal's directory"),
 ];
 
 const MARKDOWN_VIEWS: [(AppTabViewMode, &str); 4] = [
@@ -948,6 +956,31 @@ impl SettingsDialog {
         )
         .child(self.host_restore_section(cx))
         .child(self.snooze_section(cx))
+        .child(
+            v_flex()
+                .gap(ui(5.))
+                .child(caption("Files panel starts at", cx))
+                .child(radios(
+                    "settings-explorer-root",
+                    "Files panel starts at",
+                    &EXPLORER_ROOTS,
+                    prefs.explorer_root,
+                    |root, window, cx| update(|prefs| prefs.explorer_root = root, window, cx),
+                ))
+                .child(hint(
+                    "Inside a Git repository, the tree starts at the repository root or at the terminal's current directory. The Git panel always shows the whole repository.",
+                    cx,
+                )),
+        )
+        .child(setting_check(
+            "settings-explorer-show-ignored",
+            "Show Git-ignored files by default",
+            prefs.explorer_show_ignored,
+            false,
+            Some("The eye button in the Files header still switches them for the current root."),
+            |on, window, cx| update(|prefs| prefs.explorer_show_ignored = on, window, cx),
+            cx,
+        ))
     }
 
     /// The host's own workspace-restore switch, in the host's section of the
