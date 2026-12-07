@@ -653,10 +653,12 @@ fn a_killed_real_server_comes_back_with_every_window() {
         .filter_map(|line| line.strip_prefix("0\t"))
         .map(|rest| rest.split_once('\t').unwrap().1)
         .collect();
-    assert_eq!(
-        directories,
-        [path_of(&dirs[0]), path_of(&dirs[1]), path_of(&dirs[2])]
-    );
+    // tmux reports the resolved path: on macOS `/var` is `/private/var`.
+    let resolved: Vec<String> = dirs[..3]
+        .iter()
+        .map(|dir| dir.path().canonicalize().unwrap().display().to_string())
+        .collect();
+    assert_eq!(directories, resolved);
 }
 
 #[test]
