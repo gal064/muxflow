@@ -63,6 +63,8 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 terminal-engine = { path = "../../crates/terminal-engine" }
 terminal-interactions = { path = "../../crates/terminal-interactions" }
 live-markdown = { path = "../../crates/live-markdown" }
+# HTML blocks in Markdown, drawn as pictures by Blitz.
+html-picture = { path = "../../crates/html-picture" }
 tmux-control = { path = "../../crates/tmux-control" }
 unicode-width = "0.2"
 uuid.workspace = true

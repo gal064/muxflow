@@ -515,7 +515,7 @@ impl LiveDoc {
         if let Some(BlockKind::ListItem { marker: None, .. }) = kind {
             return self.continue_list(caret);
         }
-        // After an image block too: one newline would join what is
+        // After an image or HTML block too: one newline would join what is
         // typed next to it.
         let paragraph = matches!(kind, Some(BlockKind::Paragraph | BlockKind::Media(_)));
         self.insert_plain(caret, if paragraph { "\n\n" } else { "\n" });
