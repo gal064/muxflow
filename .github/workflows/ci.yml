@@ -71,7 +71,7 @@ jobs:
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           # Only main saves: a pull request's copy can't be read by anything
           # else, and 1.4 GB per pull request evicts the shared one.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/no-flakes' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
@@ -103,7 +103,7 @@ jobs:
           cd apps/desktop-gpui && "$frames"
 
       - name: Keep the vendor crates' build output
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.head_ref == 'ci/no-flakes') && matrix.leg == 'desktop' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.leg == 'desktop' }}
         run: .github/scripts/vendor-build-cache.sh save
 
   rust-lint:
@@ -123,7 +123,7 @@ jobs:
           prefix-key: v1-rust
           key: vendor-${{ hashFiles('vendor/**') }}
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/no-flakes' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             tests/integration
@@ -180,7 +180,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/no-flakes' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: astral-sh/setup-uv@v6
       - run: pnpm install --frozen-lockfile
 
