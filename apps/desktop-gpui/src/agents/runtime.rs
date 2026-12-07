@@ -7,7 +7,7 @@
 //! derives from the connection controller, so tests drive it directly.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -31,8 +31,8 @@ use super::{
         WireEvent, agents_matching_pane, record_key, scope_key,
     },
     notify::{
-        AgentFocus, AgentNativeNotification, NotificationDecision, TransitionContext,
-        decide_agent_notification,
+        AgentFocus, AgentNativeNotification, NotificationDecision, PostedNotification,
+        TransitionContext, decide_agent_notification, notification_stale,
     },
     sound,
     wire::{self, HookAction, HookReview, LaunchRequest, RequestScope},
@@ -62,11 +62,15 @@ impl AgentTransport for BackendTransport {
 
 /// What leaves the app when an agent wants a human.
 pub trait AgentEffects {
-    /// Shows the notification; answers whether it can be clicked.
+    /// Shows the notification under `tag`, replacing the one already shown
+    /// under it; answers whether it can be clicked.
     fn notify(
         &self,
+        tag: &str,
         notification: &AgentNativeNotification,
     ) -> BoxFuture<'static, Result<bool, String>>;
+    /// Takes the notification shown under `tag` off the screen.
+    fn withdraw(&self, tag: &str);
     /// Plays the cue for an event, under the preferences in force.
     fn play(&self, event: AttentionKind, preferences: AgentSoundPreferences);
     fn now_ms(&self) -> u64;
@@ -82,20 +86,20 @@ pub struct NativeEffects {
 impl AgentEffects for NativeEffects {
     fn notify(
         &self,
+        tag: &str,
         notification: &AgentNativeNotification,
     ) -> BoxFuture<'static, Result<bool, String>> {
-        let content = serde_json::from_value(notification.to_json());
-        let native = self.notifications.clone();
-        async move {
-            let content = content.map_err(|error| error.to_string())?;
-            let receipt = desktop_core::platform::spawn(async move {
-                notifications::emit_agent_notification(content, &native).await
-            })
-            .await
-            .map_err(|error| format!("native notification worker failed: {error}"))??;
-            Ok(receipt.actionable)
-        }
-        .boxed()
+        // Queued now, so a withdrawal asked for later runs after it.
+        let shown = serde_json::from_value(notification.to_json())
+            .map_err(|error| error.to_string())
+            .map(|content| {
+                notifications::emit_agent_notification(tag.to_owned(), content, &self.notifications)
+            });
+        async move { Ok(shown?.await?.actionable) }.boxed()
+    }
+
+    fn withdraw(&self, tag: &str) {
+        notifications::withdraw_agent_notification(tag.to_owned(), &self.notifications);
     }
 
     fn play(&self, event: AttentionKind, preferences: AgentSoundPreferences) {
@@ -155,6 +159,9 @@ pub struct AgentRuntime {
     pub(super) store: AgentStore,
     memory: RuntimeMemory,
     pending_seen: HashSet<String>,
+    /// The notification each agent has on screen, by its record key, so it
+    /// can be taken off once it is stale (see `notify::notification_stale`).
+    posted: HashMap<String, PostedNotification>,
     /// One snapshot request per host: its key and the task that answers it.
     requests: HashMap<String, (String, Task<()>)>,
     /// Bumped to ask a host again with an unchanged scope (after a hook change).
@@ -177,6 +184,7 @@ impl AgentRuntime {
             store: AgentStore::default(),
             memory: RuntimeMemory::default(),
             pending_seen: HashSet::new(),
+            posted: HashMap::new(),
             requests: HashMap::new(),
             resnapshot: HashMap::new(),
             inputs: RuntimeInputs::default(),
@@ -470,8 +478,23 @@ impl AgentRuntime {
                 self.memory.commit_scope(key, watermark, &next_records);
             }
         }
+        self.withdraw_stale(&host, &next_records);
         self.changed(cx);
         true
+    }
+
+    /// Takes off the screen each of `host`'s notifications that no longer
+    /// says anything true, by the rule the phone follows.
+    fn withdraw_stale(&mut self, host: &str, records: &BTreeMap<String, AgentRecord>) {
+        let effects = self.effects.clone();
+        self.posted.retain(|tag, posted| {
+            let stale = posted.host_profile_id == host
+                && notification_stale(posted, records.get(&posted.agent_id));
+            if stale {
+                effects.withdraw(tag);
+            }
+            !stale
+        });
     }
 
     /// The windows of `host` an agent snapshot was paired with, and the
@@ -516,14 +539,24 @@ impl AgentRuntime {
         if decision == NotificationDecision::Ignore {
             return;
         }
-        self.memory.mark_processed(key, next.attention_generation);
+        self.memory
+            .mark_processed(key.clone(), next.attention_generation);
         let NotificationDecision::Emit(notification) = decision else {
             return;
         };
         // Read when it plays, so a change in Settings applies to the next cue.
         self.effects
             .play(notification.event, crate::settings::get(cx).agent_sounds);
-        let shown = self.effects.notify(&notification);
+        let shown = self.effects.notify(&key, &notification);
+        self.posted.insert(
+            key,
+            PostedNotification {
+                host_profile_id: next.host_profile_id.clone(),
+                agent_id: next.id.clone(),
+                event: notification.event,
+                unseen_when_posted: next.seen_generation < next.attention_generation,
+            },
+        );
         cx.spawn(async move |this, cx| {
             // Delivery is attempted once. Persistent in-app attention remains.
             let message = match shown.await {

@@ -1,3 +1,7 @@
+use std::sync::{OnceLock, mpsc};
+
+use tokio::sync::oneshot;
+
 use phase0_core::{NotificationRoute, ResolvedRoute, SyntheticTopology, resolve_route};
 
 /// The one notification a person can ask for, worded once for every backend.
@@ -130,10 +134,52 @@ fn present_by_default() -> bool {
     true
 }
 
-pub async fn emit_agent_notification(
+type NotificationJob = Box<dyn FnOnce() + Send>;
+
+/// Runs agent notification posts and withdrawals one at a time, in the order
+/// they were asked for. A withdrawal that overtook the post it is about would
+/// find nothing to take down and leave the notification up for good; the
+/// phone keeps the same order for the same reason.
+fn enqueue(job: NotificationJob) {
+    static QUEUE: OnceLock<mpsc::Sender<NotificationJob>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, jobs) = mpsc::channel::<NotificationJob>();
+        // Without the thread every job is dropped, and a post answers that
+        // its worker stopped.
+        let _ = std::thread::Builder::new()
+            .name("agent-notifications".into())
+            .spawn(move || {
+                for job in jobs {
+                    // One failing job must not stop every later one.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            });
+        sender
+    });
+    let _ = queue.send(job);
+}
+
+/// Queues an agent's notification under `tag`, replacing the one already
+/// shown under it. It is queued when this is called, not when the answer is
+/// awaited, so a withdrawal asked for afterwards always runs after it.
+pub fn emit_agent_notification(
+    tag: String,
     notification: AgentNotificationContent,
     notifications: &NativeNotifications,
-) -> Result<NotificationReceipt, String> {
+) -> impl Future<Output = Result<NotificationReceipt, String>> + Send + 'static {
+    let queued = queue_agent_notification(tag, notification, notifications);
+    async move {
+        queued?
+            .await
+            .map_err(|_| "native notification worker stopped".to_owned())?
+    }
+}
+
+fn queue_agent_notification(
+    tag: String,
+    notification: AgentNotificationContent,
+    notifications: &NativeNotifications,
+) -> Result<oneshot::Receiver<Result<NotificationReceipt, String>>, String> {
     // The semantic reducer intentionally supplies only agent/state/workspace/tab.
     // Keep a conservative bridge bound so an accidental payload cannot become a
     // large or multiline lock-screen disclosure.
@@ -142,17 +188,24 @@ pub async fn emit_agent_notification(
     }
     let notifications = notifications.clone();
     let route = notification.route.into_route()?;
-    crate::platform::spawn_blocking(move || {
-        notifications.notify(
+    let (answer, receiver) = oneshot::channel();
+    enqueue(Box::new(move || {
+        let _ = answer.send(notifications.notify(
+            &tag,
             &notification.title,
             &notification.body,
             route,
             notification.request_action,
             notification.present_in_foreground,
-        )
-    })
-    .await
-    .map_err(|error| format!("native notification worker failed: {error}"))?
+        ));
+    }));
+    Ok(receiver)
+}
+
+/// Queues taking the notification shown under `tag` off the screen.
+pub fn withdraw_agent_notification(tag: String, notifications: &NativeNotifications) {
+    let notifications = notifications.clone();
+    enqueue(Box::new(move || notifications.withdraw(&tag)));
 }
 
 /// What the OS says about this app's permission, so Settings can say it too.
