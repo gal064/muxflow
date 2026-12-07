@@ -1,4 +1,4 @@
-# The merge gate: Linux only, every job side by side, finishing in about five
+# The merge gate: Linux only, every job side by side, finishing in about seven
 # minutes. Every check here must be fast, deterministic on a hosted runner, and
 # need no secrets, because it also runs on pull requests from forks. `ci-ok` is
 # the one check branch protection requires.
@@ -30,10 +30,11 @@ env:
   VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
 
 jobs:
-  # Compiling the workspace crates, not running the tests, is most of this job
-  # (about 5 of 7 minutes on one runner). The host and the desktop app share
-  # only small crates, so each leg compiles about half. `desktop` takes every
-  # crate but the host, so a new crate is tested without touching this file.
+  # Compiling the workspace crates, not running the tests, is most of this job.
+  # The host and the desktop app share only small crates, so they build on two
+  # runners side by side: about 3.5 and 6 minutes with a warm cache, instead of
+  # 8 on one. `desktop` takes every crate but the host, so a new crate is
+  # tested without touching this file.
   rust-test:
     name: rust-test (${{ matrix.leg }})
     runs-on: ubuntu-24.04

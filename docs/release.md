@@ -2,7 +2,7 @@
 
 `.github/workflows/ci.yml` is the merge gate, and its `ci-ok` job is the one
 required check. It runs on every pull request and every push to `main`, on
-Linux only, in about five minutes. It uses no secrets and holds only checks that
+Linux only, in about seven minutes. It uses no secrets and holds only checks that
 are deterministic on a hosted runner: the privacy scan, version agreement,
 formatting, warning-free Clippy, the Rust workspace tests (split into a host
 leg and a desktop leg that build side by side), the test-only crates
