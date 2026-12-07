@@ -1143,3 +1143,55 @@ fn ctrl_home_and_end_go_to_the_documents_ends_and_shift_selects() {
     d.move_doc_edge(false, false);
     assert_eq!(d.selection(), Selection::caret(0));
 }
+
+#[test]
+fn the_caret_crosses_a_media_block_whole_and_backspace_removes_it_in_one_undo() {
+    let text = "a\n\n![shot](a.png)\n\n![two](b.png)\n\nb";
+    let image = text.find("![shot]").unwrap();
+    let second = text.find("![two]").unwrap();
+    let image_end = image + "![shot](a.png)".len();
+    let second_end = second + "![two](b.png)".len();
+    // Right from the image's start lands on its end, never inside it.
+    let mut d = doc(text, image);
+    d.move_horizontal(true, false);
+    assert_eq!(head(&d), image_end);
+    let mut d = doc(text, second_end);
+    d.move_horizontal(false, false);
+    assert_eq!(head(&d), second);
+    // Backspace after one image and Delete before the other each remove the
+    // whole block; one undo each brings it back.
+    let mut d = doc(text, image_end);
+    d.backspace();
+    assert_eq!(d.text(), text.replace("![shot](a.png)", ""));
+    d.undo();
+    assert_eq!(d.text(), text);
+    let mut d = doc(text, second);
+    d.delete_forward();
+    assert_eq!(d.text(), text.replace("![two](b.png)", ""));
+    d.undo();
+    assert_eq!(d.text(), text);
+}
+
+#[test]
+fn a_find_match_inside_a_media_block_selects_the_whole_block() {
+    let text = "a\n\n![needle](a.png)\n\nneedle";
+    let image = text.find("![").unwrap();
+    let end = image + "![needle](a.png)".len();
+    let mut d = doc(text, 0);
+    let inside = text.find("needle").unwrap();
+    d.select_match(inside..inside + 6);
+    assert_eq!(d.selection().range(), image..end);
+    // A match in ordinary text is selected as found.
+    let outside = text.rfind("needle").unwrap();
+    d.select_match(outside..outside + 6);
+    assert_eq!(d.selection().range(), outside..outside + 6);
+}
+
+#[test]
+fn enter_after_a_media_block_starts_a_new_paragraph() {
+    let block = "![shot](a.png)";
+    let mut d = doc(block, block.len());
+    d.enter();
+    d.insert_text("c");
+    assert_eq!(d.text(), format!("{block}\n\nc"));
+}

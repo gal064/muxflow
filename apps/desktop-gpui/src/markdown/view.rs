@@ -2,27 +2,25 @@
 
 use std::{
     cell::Cell,
-    collections::HashMap,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
-use base64::Engine as _;
 use desktop_core::app_state::{AppTabRecord, MarkdownAppearance};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FontWeight, HighlightStyle,
-    Image, ImageCacheError, ImageFormat, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, Role, SharedString, SharedUri,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
+    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
+    Window,
     base::{TextView, TextViewStyle, text::TextViewState},
     canvas, div,
     prelude::FluentBuilder,
     px, relative, rems,
 };
 use regex::Regex;
-use std::sync::LazyLock;
 
 use super::link::{self, Target};
+use super::media::{self, Media, Source};
 use crate::{
     editor::{self, Document},
     theme::{
@@ -36,63 +34,20 @@ const FONT_SIZE: f32 = 16.;
 const LINE_HEIGHT: f32 = 1.65;
 const CONTENT_WIDTH: f32 = 720.;
 
-/// Embedded raster images only; the whole payload must stay base64. SVG is not
-/// among them, as in Tauri's `isEmbeddedMarkdownImage`.
-static EMBEDDED_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^data:image/(png|gif|jpe?g|webp);base64,([a-z\d+/]+={0,2})$")
-        .expect("a valid pattern")
-});
-
-/// The image a document may show for `src`: an embedded raster, or nothing. A
-/// remote or file source is never fetched, so a document cannot beacon or read
-/// the host's files.
-fn embedded_image(src: &str) -> Option<Arc<Image>> {
-    let captures = EMBEDDED_IMAGE.captures(src)?;
-    let format = match captures[1].to_ascii_lowercase().as_str() {
-        "png" => ImageFormat::Png,
-        "gif" => ImageFormat::Gif,
-        "webp" => ImageFormat::Webp,
-        _ => ImageFormat::Jpeg,
-    };
-    // A browser decodes a data URL leniently, so a missing pad is not an error.
-    let engine = base64::engine::GeneralPurpose::new(
-        &base64::alphabet::STANDARD,
-        base64::engine::GeneralPurposeConfig::new()
-            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
-    );
-    let bytes = engine.decode(&captures[2]).ok()?;
-    Some(Arc::new(Image::from_bytes(format, bytes)))
-}
-
-/// Decoded once per source, not per frame.
-type Images = Arc<Mutex<HashMap<SharedUri, Option<Arc<Image>>>>>;
-
-fn image_source(images: &Images, uri: &SharedUri) -> ImageSource {
-    let mut images = images.lock().expect("the image cache is never poisoned");
-    // An edited payload is a new key each keystroke; keep the cache small.
-    if images.len() > 64 {
-        images.clear();
-    }
-    let image = images
-        .entry(uri.clone())
-        .or_insert_with(|| embedded_image(uri))
-        .clone();
-    match image {
-        Some(image) => ImageSource::Image(image),
-        None => ImageSource::Custom(Arc::new(|_, _| {
-            Some(Err(ImageCacheError::Asset("image not allowed".into())))
-        })),
-    }
-}
-
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!\[([^\]]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)").expect("a valid pattern")
 });
 
-/// An image the preview will not show, as its alt text in a code span: a browser draws a
-/// blocked image as a box holding the alt text, where Kit's text view leaves blank
-/// space. Fenced code and inline code are left as written.
-fn show_blocked_images(markdown: &str) -> String {
+/// An image the preview will not load: a web image as a link to it, and any
+/// other as its alt text in a code span, as a browser draws a blocked image as
+/// a box holding the alt text where Kit's text view leaves blank space.
+/// Embedded and file images stay, for [`media`] to draw. Fenced code and
+/// inline code are left as written.
+fn show_blocked_images(
+    markdown: &str,
+    document_path: &str,
+    failed: &dyn Fn(&str) -> bool,
+) -> String {
     // The open fence's marker: a fence closes only on the same character, as long.
     let mut fence: Option<(char, usize)> = None;
     let mut out = String::with_capacity(markdown.len());
@@ -123,20 +78,34 @@ fn show_blocked_images(markdown: &str) -> String {
             if index % 2 == 1 {
                 out.push_str(piece);
             } else {
-                out.push_str(&IMAGE.replace_all(piece, alt_text));
+                out.push_str(&IMAGE.replace_all(piece, |found: &regex::Captures| {
+                    // A badge inside a link keeps the link: a link may not hold one.
+                    let start = found.get(0).map_or(0, |m| m.start());
+                    let in_link = piece[..start].ends_with('[');
+                    alt_text(found, document_path, in_link, failed)
+                }));
             }
         }
     }
     out
 }
 
-fn alt_text(found: &regex::Captures) -> String {
-    if EMBEDDED_IMAGE.is_match(&found[2]) {
-        return found[0].to_owned();
-    }
-    match found[1].trim() {
+fn alt_text(
+    found: &regex::Captures,
+    document_path: &str,
+    in_link: bool,
+    failed: &dyn Fn(&str) -> bool,
+) -> String {
+    let alt = || match found[1].trim() {
         "" => String::new(),
         alt => format!("`{alt}`"),
+    };
+    match media::classify(document_path, &found[2]) {
+        _ if failed(&found[2]) => alt(),
+        Source::Embedded | Source::File(_) => found[0].to_owned(),
+        Source::Web(url) if in_link => media::web_label(&found[1], &url),
+        Source::Web(url) => format!("[{}](<{url}>)", media::web_label(&found[1], &url)),
+        Source::Other => alt(),
     }
 }
 
@@ -151,7 +120,11 @@ pub struct PreviewView {
     text: Entity<TextViewState>,
     /// The buffer the text view shows.
     shown: Option<gpui_kit::component::input::Rope>,
-    images: Images,
+    /// The document's images, shared with Live.
+    media: Entity<Media>,
+    /// The images that could not be shown when the text was last set: one
+    /// more is drawn as its alt text.
+    failures: usize,
     /// Where the last left press in the preview landed, to tell a click from
     /// a drag that ends on a link.
     pressed: Arc<Mutex<Option<Point<Pixels>>>>,
@@ -166,7 +139,13 @@ pub struct PreviewView {
 impl PreviewView {
     fn new(record: &AppTabRecord, document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| TextViewState::markdown("", cx));
+        let media = media::of(&document, cx);
         let subscriptions = vec![
+            // A picture arrived.
+            cx.observe(&media, |this, _, cx| {
+                this.refresh(cx);
+                cx.notify();
+            }),
             cx.observe(&document, |this, _, cx| this.refresh(cx)),
             // A selection ending releases a refresh that was waiting on it.
             cx.observe(&text, |this, _, cx| this.refresh(cx)),
@@ -175,7 +154,8 @@ impl PreviewView {
             document,
             text,
             shown: None,
-            images: Images::default(),
+            media,
+            failures: 0,
             pressed: Arc::default(),
             pane_width: Rc::default(),
             title: record.title.clone().into(),
@@ -192,17 +172,22 @@ impl PreviewView {
         let Some(buffer) = self.document.read(cx).text() else {
             return;
         };
-        if self.shown.as_ref() == Some(&buffer) {
+        let path = self.document.read(cx).resource.clone();
+        let failures = self.media.read(cx).failures();
+        if self.shown.as_ref() == Some(&buffer) && self.failures == failures {
             return;
         }
         let state = self.text.read(cx);
         if holds(state.is_selecting(), &state.selected_text()) {
             return;
         }
-        self.text.update(cx, |state, cx| {
-            state.set_text(&show_blocked_images(&buffer.to_string()), cx)
-        });
+        let text = {
+            let media = self.media.read(cx);
+            show_blocked_images(&buffer.to_string(), &path, &|src| media.failed(&path, src))
+        };
+        self.text.update(cx, |state, cx| state.set_text(&text, cx));
         self.shown = Some(buffer);
+        self.failures = failures;
         cx.notify();
     }
 }
@@ -348,7 +333,7 @@ impl Render for PreviewView {
         };
         let pressed = self.pressed.clone();
         let press = self.pressed.clone();
-        let images = self.images.clone();
+        let images = self.media.clone();
         // `clamp(20px, 4vw, 48px)`.
         let gutter = (window.viewport_size().width * 0.04).clamp(px(20.), px(48.));
         // Tauri's column is a centered 720px child of a full-width scroller, so
@@ -410,7 +395,12 @@ impl Render for PreviewView {
                     // Kit labels a block with its language unless it has actions of its
                     // own; Tauri's preview has no label.
                     .code_block_actions(|_, _, _| div())
-                    .image_source(move |uri| image_source(&images, uri))
+                    .image_source(move |uri| {
+                        let (media, src) = (images.clone(), uri.to_string());
+                        ImageSource::Custom(Arc::new(move |_, cx| {
+                            media.update(cx, |media, cx| media.preview_image(&src, cx))
+                        }))
+                    })
                     .on_link_click(
                         move |href: &SharedString, event: &ClickEvent, _window, cx| {
                             let pressed = *pressed.lock().expect("the press is never poisoned");
@@ -438,6 +428,8 @@ pub fn surface(
     let view = window.use_keyed_state(("markdown-preview", document.entity_id()), cx, |_, cx| {
         PreviewView::new(record, document.clone(), cx)
     });
+    let media = view.read(cx).media.clone();
+    media::drawn(&media, "markdown-media-preview", window, cx);
     // The tab record is replaced as the tab is renamed or moved.
     view.update(cx, |view, _| {
         view.title = record.title.clone().into();
@@ -463,24 +455,33 @@ mod tests {
         },
     };
 
-    const PIXEL: &str = "iVBORw0KGgo=";
-
     #[test]
-    fn a_blocked_image_leaves_its_alt_text_and_an_embedded_one_stays() {
+    fn a_web_image_becomes_a_link_an_unloadable_one_its_alt_text_and_the_rest_stay() {
         let embedded = "![dot](data:image/png;base64,iVBORw0KGgo=)";
         let text = format!(
-            "![remote](https://example.com/a.png) and ![](x.png) then {embedded}\n```\n![in code](u)\n```\n"
+            "![remote](https://example.com/a.png) and ![](x.png) ![m](mailto:a@b) then {embedded}\n```\n![in code](https://u.dev/a.png)\n```\n"
         );
         assert_eq!(
-            show_blocked_images(&text),
-            format!("`remote` and  then {embedded}\n```\n![in code](u)\n```\n")
+            show_blocked_images(&text, "/repo/todo.md", &|_| false),
+            format!(
+                "[remote (example.com)](<https://example.com/a.png>) and ![](x.png) `m` then {embedded}\n```\n![in code](https://u.dev/a.png)\n```\n"
+            )
         );
         // A badge inside a link keeps the link; inline code and a longer or other-marker
         // fence are not images.
-        let more = "[![build](b.svg)](ci)\n`![syntax](u)`\n~~~\n```\n![a](u)\n~~~\n![b](u)\n";
+        let more = "[![build](https://ci.dev/b.svg)](ci)\n`![syntax](https://u.dev)`\n~~~\n```\n![a](https://u.dev)\n~~~\n![b](https://u.dev/b)\n";
         assert_eq!(
-            show_blocked_images(more),
-            "[`build`](ci)\n`![syntax](u)`\n~~~\n```\n![a](u)\n~~~\n`b`\n"
+            show_blocked_images(more, "/repo/todo.md", &|_| false),
+            "[build (ci.dev)](ci)\n`![syntax](https://u.dev)`\n~~~\n```\n![a](https://u.dev)\n~~~\n[b (u.dev)](<https://u.dev/b>)\n"
+        );
+    }
+
+    #[test]
+    fn an_image_that_could_not_be_shown_is_its_alt_text() {
+        let text = "![shot](a.png) ![](b.png) ![logo](c.png)";
+        assert_eq!(
+            show_blocked_images(text, "/repo/todo.md", &|src| src != "c.png"),
+            "`shot`  ![logo](c.png)"
         );
     }
 
@@ -500,57 +501,6 @@ mod tests {
         assert_eq!(column_padding(Some(px(1000.)), gutter), px(140.));
         assert_eq!(column_padding(Some(px(800.)), gutter), gutter);
         assert_eq!(column_padding(Some(px(150.)), gutter), gutter);
-    }
-
-    #[test]
-    fn only_embedded_raster_images_are_drawn() {
-        for src in [
-            format!("data:image/png;base64,{PIXEL}"),
-            "data:image/png;base64,iVBORw0KGgo".to_owned(),
-            format!("data:image/JPEG;base64,{PIXEL}"),
-            format!("data:image/jpg;base64,{PIXEL}"),
-            format!("data:image/gif;base64,{PIXEL}"),
-            format!("data:image/webp;base64,{PIXEL}"),
-        ] {
-            assert!(embedded_image(&src).is_some(), "{src}");
-        }
-        for src in [
-            "https://tracker.invalid/pixel.png",
-            "http://tracker.invalid/pixel.png",
-            "file:///etc/passwd",
-            "/etc/passwd",
-            "pixel.png",
-            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
-            "data:image/svg+xml,%3Csvg%3E%3C/svg%3E",
-            "data:text/html;base64,PGI+",
-            // A payload that stops being base64 can smuggle a second URL.
-            "data:image/png;base64,AAAA(\"),url(\"https://example.invalid/x\")/*)",
-            "data:image/png;base64,AAAA\"),url(\"https://tracker.invalid/pixel.png",
-            "data:image/png;base64,AAAA\\evil",
-            "data:image/png;base64,AAAA&#34;),url(https://tracker.invalid/pixel.png)",
-            "data:image/png;base64,AAAA\n",
-            "data:image/png;base64,***",
-        ] {
-            assert!(embedded_image(src).is_none(), "{src}");
-        }
-    }
-
-    #[test]
-    fn the_image_source_draws_embedded_rasters_and_blocks_everything_else() {
-        let images = Images::default();
-        let source = |src: &str| image_source(&images, &SharedUri::from(src.to_owned()));
-        assert!(matches!(
-            source(&format!("data:image/png;base64,{PIXEL}")),
-            ImageSource::Image(_)
-        ));
-        for src in [
-            "https://tracker.invalid/a.png",
-            "file:///etc/passwd",
-            "data:image/svg+xml,%3Csvg%3E",
-        ] {
-            // A custom source never reaches GPUI's HTTP or file loader.
-            assert!(matches!(source(src), ImageSource::Custom(_)), "{src}");
-        }
     }
 
     fn click(button: MouseButton, up: Point<Pixels>) -> ClickEvent {
