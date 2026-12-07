@@ -1324,7 +1324,7 @@ fn a_reply_to_what_woke_the_agent_follows_a_notice_of_it() {
             (Kind::Assistant, "The API agent is back."),
             // Its end, told after its report, sets nothing apart. Another's
             // keeps the name it was given, not why it failed.
-            (Kind::Notice, "Agent \"Audit: tests\" failed"),
+            (Kind::Notice, "Audit: tests failed"),
             (Kind::Assistant, "The tests agent failed."),
             // The user spoke before the agent answered the last agent's end.
             (Kind::User, "Thanks."),
@@ -2080,10 +2080,11 @@ async fn a_background_subagent_runs_on_with_its_figures_and_its_report_is_no_use
     assert!(replay.client.item(report).is_none());
 
     // The agent starts a turn of its own on it, after a notice of the report
-    // that sets it apart from the reply before.
+    // that sets it apart from the reply before: one, made of the task's end
+    // that came before the report.
     replay.play(&mut lines, "message_start");
     assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
-    let woke = format!("woke-{report}");
+    let woke = "woke-77fae2c4-50c6-4535-8b67-64109d5a414f".to_owned();
     let notice = replay.client.item(&woke).unwrap();
     assert_eq!(
         (notice.kind, notice.text.as_str()),
@@ -2939,5 +2940,622 @@ async fn send_now_moves_what_the_turn_runs_to_the_background_then_hands_the_mess
     assert_eq!(
         replay.client.items.last().unwrap().text,
         "The agent could not move its work to the background. It reads your message once its current step ends."
+    );
+}
+
+// --- what woke the agent, as Claude Code 2.1.337 says it ---------------------
+
+/// Recorded headless chats (2.1.337, Sonnet 5.5), driven as the host drives
+/// one, each with the session's record it left. Trimmed (no stream deltas, a
+/// short `init`), with its paths replaced. A background subagent's end is a
+/// `task_notification` and nothing else on the stream: the user message the
+/// record keeps for it is not sent, unless the agent takes the report into a
+/// turn that runs, when it is sent as a replay.
+///
+/// A subagent started in the background reports while the agent is idle,
+/// then SendMessage starts it again and it reports a second time.
+const AGENT_RESUME: (&str, &str) = (
+    include_str!("../fixtures/claude-agent-resume.stream.jsonl"),
+    include_str!("../fixtures/claude-agent-resume.session.jsonl"),
+);
+/// The subagent reports while the agent's turn still runs, and the agent
+/// does not take the report into it: it wakes for it once the turn is over.
+const AGENT_BUSY: (&str, &str) = (
+    include_str!("../fixtures/claude-agent-busy.stream.jsonl"),
+    include_str!("../fixtures/claude-agent-busy.session.jsonl"),
+);
+/// The subagent reports between two of the agent's steps, and the agent
+/// takes the report into the turn: nothing wakes it after.
+const AGENT_TAKEN: (&str, &str) = (
+    include_str!("../fixtures/claude-agent-midturn.stream.jsonl"),
+    include_str!("../fixtures/claude-agent-midturn.session.jsonl"),
+);
+/// Two subagents started side by side report one after the other, each
+/// while the agent is idle. One runs commands in the background of its own,
+/// whose ends are told on the stream too.
+const AGENT_PARALLEL: (&str, &str) = (
+    include_str!("../fixtures/claude-agent-parallel.stream.jsonl"),
+    include_str!("../fixtures/claude-agent-parallel.session.jsonl"),
+);
+
+/// The session a recording is of.
+fn recorded_session(stream: &str) -> String {
+    stream
+        .lines()
+        .find_map(|line| {
+            let message: Value = serde_json::from_str(line).ok()?;
+            let session = string(&message, "session_id");
+            (!session.is_empty()).then(|| session.to_owned())
+        })
+        .unwrap()
+}
+
+/// What the conversation says, tools left out: who said it, and what.
+fn conversation(items: &[v1::ChatItem]) -> Vec<(Kind, String)> {
+    items
+        .iter()
+        .filter(|item| item.tool.is_none())
+        .map(|item| (Kind::try_from(item.kind).unwrap(), item.text.clone()))
+        .filter(|(kind, _)| matches!(kind, Kind::User | Kind::Assistant | Kind::Notice))
+        .collect()
+}
+
+/// The recording played to a chat that has reached its agent, whole.
+fn played_live(stream: &str) -> Replay<Claude> {
+    let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
+    replay.connect(&tag(&recorded_session(stream), ""));
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@initialize", "response": {}}})
+        .to_string(),
+    );
+    for line in stream.lines() {
+        replay.agent(line);
+    }
+    replay
+}
+
+/// The session's record read back.
+fn read_back(stream: &str, record: &str) -> Vec<v1::ChatItem> {
+    let session = recorded_session(stream);
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{session}.jsonl")), record).unwrap();
+    history::load(home.path(), &session, "").items
+}
+
+/// `said` reads as `expected`, each text starting as given.
+#[track_caller]
+fn assert_reads(said: &[(Kind, String)], expected: &[(Kind, &str)]) {
+    let matches = said.len() == expected.len()
+        && said
+            .iter()
+            .zip(expected)
+            .all(|((kind, text), (want, start))| kind == want && text.starts_with(start));
+    assert!(matches, "read:\n{said:#?}\nexpected:\n{expected:#?}");
+}
+
+/// Plays a recording live and reads its record back: both read as
+/// `expected`, with the same notices where they are.
+#[track_caller]
+fn assert_live_and_read_back(recording: (&str, &str), expected: &[(Kind, &str)]) {
+    let (stream, record) = recording;
+    let replay = played_live(stream);
+    replay.client.assert_settled();
+    let live = conversation(&replay.client.items);
+    assert_reads(&live, expected);
+    let read = conversation(&read_back(stream, record));
+    assert_reads(&read, expected);
+    assert_eq!(live, read, "live and read back differ");
+}
+
+#[tokio::test]
+async fn each_report_of_a_subagent_started_again_by_a_message_sets_its_reply_apart() {
+    assert_live_and_read_back(
+        AGENT_RESUME,
+        &[
+            (Kind::User, "Start a general-purpose subagent"),
+            (Kind::Assistant, "The subagent is running in the background"),
+            (Kind::Notice, "Count a.txt lines reported back"),
+            (
+                Kind::Assistant,
+                "The subagent finished: `a.txt` has 3 lines.",
+            ),
+            (Kind::User, "Use SendMessage"),
+            (Kind::Assistant, "I sent the follow-up"),
+            // Started again by SendMessage, under the task it had: named
+            // as it was first asked.
+            (Kind::Notice, "Count a.txt lines reported back"),
+            (
+                Kind::Assistant,
+                "The subagent finished: `b.txt` has 2 lines.",
+            ),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_report_the_turn_did_not_take_sets_apart_the_reply_it_wakes_after_it() {
+    assert_live_and_read_back(
+        AGENT_BUSY,
+        &[
+            (Kind::User, "Start a general-purpose subagent"),
+            (Kind::Assistant, "The subagent is still running"),
+            (Kind::Notice, "Count a.txt lines reported back"),
+            (Kind::Assistant, "The subagent finished and reported"),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_report_taken_between_two_steps_sets_nothing_apart() {
+    assert_live_and_read_back(
+        AGENT_TAKEN,
+        &[
+            (Kind::User, "Start a general-purpose subagent"),
+            (
+                Kind::Assistant,
+                "The subagent reported that `a.txt` has 3 lines",
+            ),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn subagents_started_side_by_side_each_set_their_own_reply_apart() {
+    assert_live_and_read_back(
+        AGENT_PARALLEL,
+        &[
+            (
+                Kind::User,
+                "In one message, start two general-purpose subagents",
+            ),
+            (Kind::Assistant, "Both agents are running in the background"),
+            (Kind::Notice, "Count a.txt lines reported back"),
+            (Kind::Assistant, "The first agent counted a.txt"),
+            // The commands the second ran in the background of its own end
+            // in between, and wake nothing of this agent's.
+            (Kind::Notice, "Count b.txt lines reported back"),
+            (Kind::Assistant, "The second agent counted b.txt"),
+        ],
+    );
+}
+
+/// The notice comes before the reply, as the reply starts: not when the
+/// subagent ends, and not once the reply is over.
+#[tokio::test]
+async fn the_notice_of_a_report_comes_as_the_reply_to_it_starts() {
+    let (stream, _) = AGENT_RESUME;
+    let mut lines = stream.lines().peekable();
+    let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
+    replay.connect(&tag(&recorded_session(stream), ""));
+    replay.agent(
+        &json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "@initialize", "response": {}}})
+        .to_string(),
+    );
+    let notices = |replay: &Replay<Claude>| {
+        replay
+            .client
+            .items
+            .iter()
+            .filter(|item| item.kind == i32::from(Kind::Notice))
+            .count()
+    };
+    replay.play(&mut lines, "\"subtype\":\"task_notification\"");
+    assert_eq!(notices(&replay), 0, "{:#?}", replay.client.outline());
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Idle));
+    replay.play_before(&mut lines, "The subagent finished: `a.txt`");
+    assert_eq!(notices(&replay), 0, "{:#?}", replay.client.outline());
+    replay.play(&mut lines, "The subagent finished: `a.txt`");
+    let said = conversation(&replay.client.items);
+    let [.., (Kind::Notice, notice), (Kind::Assistant, reply)] = said.as_slice() else {
+        panic!("{said:#?}");
+    };
+    assert_eq!(notice, "Count a.txt lines reported back");
+    assert!(reply.starts_with("The subagent finished"));
+    let notice = replay
+        .client
+        .items
+        .iter()
+        .find(|item| item.kind == i32::from(Kind::Notice))
+        .unwrap();
+    assert!(notice.at_unix_millis > 0);
+    assert!(notice.id.starts_with("woke-"));
+}
+
+/// A subagent whose end comes while a turn runs and is not taken into it,
+/// and the user writes before the agent wakes for it: the user's message
+/// opens the next turn, and nothing is set apart.
+#[tokio::test]
+async fn a_report_the_user_writes_before_sets_nothing_apart() {
+    let mut replay = ready();
+    for line in [
+        json!({"type": "system", "subtype": "task_started", "task_id": "a1",
+               "tool_use_id": "toolu_a1", "description": "Audit", "subagent_type": "Explore",
+               "is_backgrounded": true, "task_type": "local_agent", "spawn_depth": 1}),
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+            "id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "Working."}]}}),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
+               "tool_use_id": "toolu_a1", "status": "completed", "summary": "done",
+               "uuid": "n1"}),
+        json!({"type": "result", "subtype": "success", "is_error": false}),
+    ] {
+        replay.agent(&line.to_string());
+    }
+    replay.send(M1, "Something else.");
+    replay.agent(
+        &json!({"type": "user", "parent_tool_use_id": null, "isReplay": true,
+            "uuid": message_uuid(M1),
+            "message": {"role": "user", "content": "Something else."}})
+        .to_string(),
+    );
+    replay.agent(
+        &json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+            "id": "msg_2", "role": "assistant", "content": [{"type": "text", "text": "Sure."}]}})
+        .to_string(),
+    );
+    assert!(
+        replay.client.item("woke-n1").is_none(),
+        "{:#?}",
+        replay.client.outline()
+    );
+}
+
+/// Only the end of a subagent this agent started in the background wakes
+/// it: not a command's, not a subagent's in the foreground, not one a
+/// subagent started; and one that failed or was stopped says so.
+#[tokio::test]
+async fn only_a_background_subagent_of_the_agents_own_sets_a_reply_apart() {
+    let mut replay = ready();
+    let started = |id: &str, kind: &str, background: bool, depth: u64| {
+        json!({"type": "system", "subtype": "task_started", "task_id": id,
+               "tool_use_id": format!("toolu_{id}"), "description": format!("Task {id}"),
+               "subagent_type": "general-purpose", "is_backgrounded": background,
+               "task_type": kind, "spawn_depth": depth})
+    };
+    let ended = |id: &str, status: &str| {
+        json!({"type": "system", "subtype": "task_notification", "task_id": id,
+               "tool_use_id": format!("toolu_{id}"), "status": status, "summary": "s",
+               "uuid": format!("n-{id}")})
+    };
+    for line in [
+        started("cmd", "local_bash", true, 1),
+        started("fg", "local_agent", false, 1),
+        started("deep", "local_agent", true, 2),
+        started("bad", "local_agent", true, 1),
+        started("cut", "local_agent", true, 1),
+        json!({"type": "result", "subtype": "success", "is_error": false}),
+        ended("cmd", "completed"),
+        ended("fg", "completed"),
+        ended("deep", "completed"),
+        ended("bad", "failed"),
+        ended("cut", "killed"),
+        // The end of one told twice is told once.
+        ended("cut", "killed"),
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+            "id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "Back."}]}}),
+    ] {
+        replay.agent(&line.to_string());
+    }
+    assert_reads(
+        &conversation(&replay.client.items),
+        &[
+            (Kind::Notice, "Task bad failed"),
+            (Kind::Notice, "Task cut was stopped"),
+            (Kind::Assistant, "Back."),
+        ],
+    );
+}
+
+// --- the real Claude Code -----------------------------------------------------
+
+/// The real Claude Code, started as the host starts a chat's, in a folder of
+/// its own: what it says goes to the dialect as it says it. Then its session's
+/// record, read back.
+fn live_claude(
+    steps: Vec<super::super::tests::replay::LiveStep>,
+) -> (Replay<Claude>, Vec<v1::ChatItem>) {
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(work.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(work.path().join("b.txt"), "x\ny\n").unwrap();
+    let launch = Launch {
+        program: vec!["claude".into()],
+        model: "sonnet".into(),
+        full_access: true,
+        ..Launch::default()
+    };
+    let argv = ClaudeProvider
+        .pane_command(&launch, Path::new("/unused"))
+        .unwrap()
+        .argv;
+    let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
+    replay.connect(&Tag {
+        adapter: ADAPTER_ID.into(),
+        launch,
+        ..Default::default()
+    });
+    replay.run_live(
+        &argv,
+        work.path(),
+        |message| string(message, "type") == "result",
+        steps,
+        std::time::Duration::from_secs(600),
+    );
+    let session = replay.client.state.native_session_id.clone();
+    assert!(!session.is_empty());
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".claude");
+    let read = history::load(&home, &session, "").items;
+    (replay, read)
+}
+
+/// Each notice is followed by the reply it sets apart.
+#[track_caller]
+fn assert_each_notice_starts_a_reply(said: &[(Kind, String)]) {
+    for (at, (kind, text)) in said.iter().enumerate() {
+        if *kind == Kind::Notice {
+            assert!(
+                matches!(said.get(at + 1), Some((Kind::Assistant, _))),
+                "{text:?} sets nothing apart:\n{said:#?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs the real Claude Code, which costs: cargo test -- --ignored live_"]
+async fn live_claude_code_sets_apart_each_reply_a_background_subagent_wakes() {
+    use super::super::tests::replay::LiveStep;
+    use std::time::Duration;
+    let (replay, read) = live_claude(vec![
+        LiveStep {
+            after: 0,
+            quiet: Duration::from_secs(2),
+            text: Some(
+                "Start a general-purpose subagent with run_in_background set to true and \
+                 description 'Count a.txt lines'. Its task: run `wc -l a.txt` with Bash and \
+                 report the number in one sentence. After starting it, end your turn right \
+                 away with one short sentence; do not wait for it.",
+            ),
+        },
+        LiveStep {
+            after: 2,
+            quiet: Duration::from_secs(8),
+            text: Some(
+                "Use SendMessage to send that same subagent this: 'Now run wc -l b.txt and \
+                 report the number in one sentence.' Then end your turn right away with one \
+                 short sentence; do not wait for it.",
+            ),
+        },
+        LiveStep {
+            after: 4,
+            quiet: Duration::from_secs(10),
+            text: None,
+        },
+    ]);
+    replay.client.assert_settled();
+    let live = conversation(&replay.client.items);
+    let notices: Vec<&str> = live
+        .iter()
+        .filter(|(kind, _)| *kind == Kind::Notice)
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            "Count a.txt lines reported back",
+            "Count a.txt lines reported back"
+        ],
+        "{live:#?}"
+    );
+    assert_each_notice_starts_a_reply(&live);
+    assert_eq!(live, conversation(&read), "live and read back differ");
+}
+
+#[tokio::test]
+#[ignore = "runs the real Claude Code, which costs: cargo test -- --ignored live_"]
+async fn live_claude_code_sets_apart_nothing_for_a_report_taken_into_its_turn() {
+    use super::super::tests::replay::LiveStep;
+    use std::time::Duration;
+    let (replay, read) = live_claude(vec![
+        LiveStep {
+            after: 0,
+            quiet: Duration::from_secs(2),
+            text: Some(
+                "Start a general-purpose subagent with run_in_background set to true and \
+                 description 'Count a.txt lines'. Its task: run `wc -l a.txt` with Bash and \
+                 report the number in one sentence. Then, in the foreground, run these as four \
+                 separate Bash calls one after another: `sleep 6; echo 1`, `sleep 6; echo 2`, \
+                 `sleep 6; echo 3`, `sleep 6; echo 4`. Then answer with one sentence including \
+                 the subagent's number.",
+            ),
+        },
+        LiveStep {
+            after: 1,
+            quiet: Duration::from_secs(20),
+            text: None,
+        },
+    ]);
+    replay.client.assert_settled();
+    let live = conversation(&replay.client.items);
+    assert_each_notice_starts_a_reply(&live);
+    // The report came in the turn, or after it: either way the record and
+    // the live chat agree on whether a reply was set apart.
+    assert_eq!(live, conversation(&read), "live and read back differ");
+}
+
+/// The lines of a background subagent `id` started, and of its end.
+fn background_agent(id: &str) -> (Value, Value) {
+    (
+        json!({"type": "system", "subtype": "task_started", "task_id": id,
+               "tool_use_id": format!("toolu_{id}"), "description": format!("Task {id}"),
+               "subagent_type": "general-purpose", "is_backgrounded": true,
+               "task_type": "local_agent", "spawn_depth": 1}),
+        json!({"type": "system", "subtype": "task_notification", "task_id": id,
+               "tool_use_id": format!("toolu_{id}"), "status": "completed", "summary": "s",
+               "uuid": format!("n-{id}")}),
+    )
+}
+
+fn says(id: &str, text: &str) -> Value {
+    json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+        "id": id, "role": "assistant", "content": [{"type": "text", "text": text}]}})
+}
+
+/// A subagent that ends after the user's message started a turn, before the
+/// agent's first word: its notice does not come between the message and
+/// its answer, and the report taken into that turn sets nothing apart.
+#[tokio::test]
+async fn a_subagent_ending_as_the_users_turn_starts_does_not_cut_in() {
+    let mut replay = ready();
+    let (started, ended) = background_agent("a1");
+    replay.agent(&started.to_string());
+    replay.agent(&json!({"type": "result", "subtype": "success", "is_error": false}).to_string());
+    replay.send(M1, "Something else.");
+    for line in [
+        json!({"type": "system", "subtype": "init", "session_id": SESSION}),
+        json!({"type": "user", "parent_tool_use_id": null, "isReplay": true,
+               "uuid": message_uuid(M1),
+               "message": {"role": "user", "content": "Something else."}}),
+        ended,
+        json!({"type": "user", "parent_tool_use_id": null, "isReplay": true,
+               "uuid": "r1", "origin": {"kind": "task-notification"},
+               "message": {"role": "user",
+                   "content": "<task-notification>\n<task-id>a1</task-id>\n</task-notification>"}}),
+        says("msg_1", "Sure, and the task is back."),
+        json!({"type": "result", "subtype": "success", "is_error": false}),
+    ] {
+        replay.agent(&line.to_string());
+    }
+    assert_reads(
+        &conversation(&replay.client.items),
+        &[
+            (Kind::User, "Something else."),
+            (Kind::Assistant, "Sure, and the task is back."),
+        ],
+    );
+    // Nothing is left to set apart a turn the agent starts later.
+    replay.agent(&json!({"type": "system", "subtype": "init", "session_id": SESSION}).to_string());
+    replay.agent(&says("msg_2", "Another thing ended.").to_string());
+    assert!(
+        replay.client.item("woke-n-a1").is_none(),
+        "{:#?}",
+        replay.client.outline()
+    );
+}
+
+/// Two subagents that end close together, while the agent is idle: the
+/// first wakes it, the second ends as that turn starts. Each is set apart
+/// once, before the reply it wakes; one taken into the first turn is not.
+#[tokio::test]
+async fn subagents_ending_close_together_are_each_set_apart_once() {
+    let wake = |taken: bool| {
+        let mut replay = ready();
+        let (first, first_end) = background_agent("a1");
+        let (second, second_end) = background_agent("a2");
+        replay.agent(&first.to_string());
+        replay.agent(&second.to_string());
+        replay
+            .agent(&json!({"type": "result", "subtype": "success", "is_error": false}).to_string());
+        replay.agent(&first_end.to_string());
+        replay.agent(
+            &json!({"type": "system", "subtype": "init", "session_id": SESSION}).to_string(),
+        );
+        replay.agent(&second_end.to_string());
+        if taken {
+            replay.agent(
+                &json!({"type": "user", "parent_tool_use_id": null, "isReplay": true,
+                    "uuid": "r2", "origin": {"kind": "task-notification"},
+                    "message": {"role": "user",
+                        "content": "<task-notification>\n<task-id>a2</task-id>\n</task-notification>"}})
+                .to_string(),
+            );
+        }
+        replay.agent(&says("msg_1", "The first is back.").to_string());
+        replay
+            .agent(&json!({"type": "result", "subtype": "success", "is_error": false}).to_string());
+        if !taken {
+            replay.agent(
+                &json!({"type": "system", "subtype": "init", "session_id": SESSION}).to_string(),
+            );
+            replay.agent(&says("msg_2", "The second is back.").to_string());
+            replay.agent(
+                &json!({"type": "result", "subtype": "success", "is_error": false}).to_string(),
+            );
+        }
+        conversation(&replay.client.items)
+    };
+    assert_reads(
+        &wake(false),
+        &[
+            (Kind::Notice, "Task a1 reported back"),
+            (Kind::Assistant, "The first is back."),
+            (Kind::Notice, "Task a2 reported back"),
+            (Kind::Assistant, "The second is back."),
+        ],
+    );
+    assert_reads(
+        &wake(true),
+        &[
+            (Kind::Notice, "Task a1 reported back"),
+            (Kind::Assistant, "The first is back."),
+        ],
+    );
+}
+
+/// Recorded (2.1.337): a subagent started in the background is stopped from
+/// the chat while the agent is idle. Its end, `stopped` on the stream and
+/// `killed` in the record, wakes the agent like a report does.
+const AGENT_STOPPED: (&str, &str) = (
+    include_str!("../fixtures/claude-agent-stopped.stream.jsonl"),
+    include_str!("../fixtures/claude-agent-stopped.session.jsonl"),
+);
+
+#[tokio::test]
+async fn a_subagent_stopped_while_the_agent_is_idle_sets_apart_the_reply_it_wakes() {
+    assert_live_and_read_back(
+        AGENT_STOPPED,
+        &[
+            (Kind::User, "Start a general-purpose subagent"),
+            (Kind::Assistant, "The \"Slow count\" subagent is running"),
+            (Kind::Notice, "Slow count was stopped"),
+            (Kind::Assistant, "The \"Slow count\" subagent was stopped"),
+        ],
+    );
+}
+
+/// A subagent that ends as the user's turn starts, whose report the turn
+/// does not take: the agent wakes for it after, and only that reply is set
+/// apart.
+#[tokio::test]
+async fn a_subagent_ending_as_the_users_turn_starts_wakes_the_agent_after_it() {
+    let mut replay = ready();
+    let (started, ended) = background_agent("a1");
+    replay.agent(&started.to_string());
+    replay.agent(&json!({"type": "result", "subtype": "success", "is_error": false}).to_string());
+    replay.send(M1, "Something else.");
+    for line in [
+        json!({"type": "system", "subtype": "init", "session_id": SESSION}),
+        json!({"type": "user", "parent_tool_use_id": null, "isReplay": true,
+               "uuid": message_uuid(M1),
+               "message": {"role": "user", "content": "Something else."}}),
+        ended,
+        says("msg_1", "Sure."),
+        json!({"type": "result", "subtype": "success", "is_error": false}),
+        json!({"type": "system", "subtype": "init", "session_id": SESSION}),
+        says("msg_2", "The task is back."),
+        json!({"type": "result", "subtype": "success", "is_error": false}),
+    ] {
+        replay.agent(&line.to_string());
+    }
+    assert_reads(
+        &conversation(&replay.client.items),
+        &[
+            (Kind::User, "Something else."),
+            (Kind::Assistant, "Sure."),
+            (Kind::Notice, "Task a1 reported back"),
+            (Kind::Assistant, "The task is back."),
+        ],
     );
 }

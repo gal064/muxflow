@@ -463,8 +463,10 @@ pub(super) struct Reader {
     /// notification of their end that follows it says nothing new.
     reported: BTreeSet<String>,
     /// Notices of what woke the agent, held until it answers: a report or a
-    /// notification it lets pass unanswered has no reply to set apart.
-    woken: Vec<v1::ChatItem>,
+    /// notification it lets pass unanswered has no reply to set apart. Each
+    /// with the task it tells of, if any: a task's end is told once, however
+    /// many ways the agent says it.
+    woken: Vec<(String, v1::ChatItem)>,
 }
 
 impl Reader {
@@ -609,7 +611,7 @@ impl Reader {
         if uuid.is_empty() {
             return;
         }
-        let text = match string(origin, "kind") {
+        let (task, text) = match string(origin, "kind") {
             "peer" if origin["handback"].as_bool() == Some(true) => {
                 let task = string(origin, "senderTaskId");
                 if !task.is_empty() {
@@ -620,16 +622,13 @@ impl Reader {
                 }
                 let name = match self.agents.get(task) {
                     Some(description) => description.as_str(),
-                    None => match string(origin, "name") {
-                        "" => "A subagent",
-                        name => name,
-                    },
+                    None => string(origin, "name"),
                 };
-                format!("{name} reported back")
+                (task, ended(name, "completed"))
             }
             "peer" => match string(origin, "name") {
-                "" => "Message from another session".to_owned(),
-                name => format!("Message from {name}"),
+                "" => ("", "Message from another session".to_owned()),
+                name => ("", format!("Message from {name}")),
             },
             "task-notification" => {
                 let content = match &entry["message"]["content"] {
@@ -640,37 +639,50 @@ impl Reader {
                 if self.reported.remove(task) {
                     return;
                 }
-                // "Agent "Audit: docs" finished", and after a colon past the
+                // `Agent "Audit: docs" finished`, and after a colon past the
                 // quoted name why it failed, when it did. Only a subagent's:
                 // a command the agent ran in the background mostly ends
                 // while it still works, and a notice would cut its turn.
                 let summary = between(content, "<summary>", "</summary>").unwrap_or_default();
-                if !self.agents.contains_key(task) && !summary.starts_with("Agent \"") {
-                    return;
-                }
-                let named = summary
-                    .match_indices('"')
-                    .nth(1)
-                    .map_or(0, |(at, _)| at + 1);
-                let summary = match summary[named..].find(": ") {
-                    Some(at) => &summary[..named + at],
-                    None => summary,
+                let quoted = summary
+                    .strip_prefix("Agent \"")
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(name, _)| name);
+                let name = match (self.agents.get(task), quoted) {
+                    (Some(description), _) => description.as_str(),
+                    (None, Some(name)) => name,
+                    (None, None) => return,
                 };
-                match summary.trim() {
-                    "" => "A subagent ended".to_owned(),
-                    summary => summary.to_owned(),
-                }
+                let status = between(content, "<status>", "</status>").unwrap_or_default();
+                (task, ended(name, status))
             }
             _ => return,
         };
         let mut item = items::text(format!("woke-{uuid}"), Kind::Notice, text);
         item.at_unix_millis = items::unix_millis(string(entry, "timestamp"));
-        self.woken.push(item);
+        self.hold(task, item);
+    }
+
+    /// Holds `notice` of what woke the agent until it answers, unless the
+    /// end of `task` it tells of is held already.
+    pub(super) fn hold(&mut self, task: &str, notice: v1::ChatItem) {
+        if !task.is_empty() && self.woken.iter().any(|(held, _)| held == task) {
+            return;
+        }
+        self.woken.push((task.to_owned(), notice));
+    }
+
+    /// The end of `task` was taken into a turn: nothing wakes for it.
+    pub(super) fn forget(&mut self, task: &str) {
+        self.woken.retain(|(held, _)| held != task);
     }
 
     /// The notices of what woke the agent, now that it answers.
     pub(super) fn take_woken(&mut self) -> Vec<v1::ChatItem> {
         std::mem::take(&mut self.woken)
+            .into_iter()
+            .map(|(_, notice)| notice)
+            .collect()
     }
 
     /// The user spoke before the agent answered what woke it.
@@ -839,6 +851,21 @@ fn said_in(entry: &Value, staging: Option<&std::path::Path>) -> Said {
         Said::Nothing
     } else {
         Said::User(text.to_owned(), attachments)
+    }
+}
+
+/// The notice of a subagent's end, by what it was asked to do and how its
+/// task ended: `completed`, `failed`, or stopped (`killed`, `stopped`). A
+/// report handed back says no status, and is its completion.
+fn ended(name: &str, status: &str) -> String {
+    let name = match name.trim() {
+        "" => "A subagent",
+        name => name,
+    };
+    match status {
+        "" | "completed" => format!("{name} reported back"),
+        "failed" => format!("{name} failed"),
+        _ => format!("{name} was stopped"),
     }
 }
 
@@ -1109,6 +1136,13 @@ pub(super) struct Claude {
     /// The conversation is being read for this link: until it has been, the
     /// first message the chat holds may not be the conversation's.
     history_pending: bool,
+    /// Notices of background subagents that ended while a turn ran, by task:
+    /// the agent may take the report into that turn, or wake for it once
+    /// the turn is over.
+    deferred: Vec<(String, v1::ChatItem)>,
+    /// The agent has said a turn starts (`system/init`) and not yet that it
+    /// ended: what comes before its first word is part of it.
+    turn_open: bool,
 }
 
 /// A task the agent has said started, or listed as running.
@@ -1120,6 +1154,10 @@ struct Task {
     tool_use_id: String,
     /// The list of what runs in the background has held it.
     listed: bool,
+    /// What a subagent the agent started in the background was asked to
+    /// do: its end wakes the agent, and the reply is set apart by a notice.
+    /// Empty for any other task.
+    agent: String,
 }
 
 type Output = Out<Job>;
@@ -1641,11 +1679,17 @@ impl Claude {
         let uuid = string(message, "uuid");
         let at = items::unix_millis(string(message, "timestamp"));
         // Only what wakes an idle agent starts a reply of its own. One that
-        // comes while it works is taken into its turn, and the session's
-        // record keeps it as an attachment, not a message, so the history
-        // read back has no notice of it either.
-        if !self.busy {
+        // comes while it works and is taken into its turn is replayed, and
+        // the session's record keeps it as an attachment, not a message, so
+        // the history read back has no notice of it either. A subagent's end
+        // the turn does not take wakes the agent after it: see `agent_ended`.
+        if !self.busy && self.outstanding.is_empty() {
             self.reader.woke(message);
+        } else if message["isReplay"].as_bool() == Some(true)
+            && string(&message["origin"], "kind") == "task-notification"
+        {
+            // What the agent read between two steps (2.1.337).
+            self.taken_in_turn(&message["message"]["content"]);
         }
         match said(message) {
             Said::User(text, read) if message["isReplay"].as_bool() == Some(true) => {
@@ -1693,6 +1737,9 @@ impl Claude {
         let nested = !message["parent_tool_use_id"].is_null();
         match string(message, "subtype") {
             "init" => {
+                if !nested {
+                    self.turn_open = true;
+                }
                 let names = |name: &str| -> BTreeSet<String> {
                     message[name]
                         .as_array()
@@ -1738,7 +1785,9 @@ impl Claude {
             "task_notification" => {
                 self.task_figures(message, out);
                 self.task_ended(message, out);
-                self.tasks.remove(string(message, "task_id"));
+                if let Some(task) = self.tasks.remove(string(message, "task_id")) {
+                    self.agent_ended(&task, message);
+                }
             }
             "background_tasks_changed" => self.background_changed(message, out),
             // Sent while the model thinks, also when it streams no thinking.
@@ -1774,6 +1823,12 @@ impl Claude {
 
     fn result(&mut self, message: &Value, out: &mut Output) {
         self.busy = false;
+        self.turn_open = false;
+        // The subagents that ended in the turn and whose report it did not
+        // take: each wakes the agent now.
+        for (task, notice) in std::mem::take(&mut self.deferred) {
+            self.reader.hold(&task, notice);
+        }
         self.state.turns_ended += 1;
         // A compaction is over with its turn, however it ended.
         self.state.compacting = false;
@@ -1920,11 +1975,25 @@ impl Claude {
     /// row. A command run in the foreground starts a task too; its row is
     /// left as it is.
     fn task_started(&mut self, message: &Value, out: &mut Output) {
-        if let Some(task) = self.task(string(message, "task_id")) {
-            string(message, "tool_use_id").clone_into(&mut task.tool_use_id);
-        }
         let kind = string(message, "subagent_type").to_owned();
         let backgrounded = message["is_backgrounded"].as_bool() == Some(true);
+        // Only a subagent of this agent's, not one a subagent started: its
+        // end wakes the subagent (2.1.337 says `spawn_depth: 1`). One that a
+        // message started again is started anew, under the same task.
+        let woken_by = backgrounded
+            && task_kind(string(message, "task_type")) == v1::ChatTaskKind::Subagent
+            && message["spawn_depth"].as_u64().unwrap_or(1) <= 1;
+        if let Some(task) = self.task(string(message, "task_id")) {
+            string(message, "tool_use_id").clone_into(&mut task.tool_use_id);
+            task.agent = if woken_by {
+                match string(message, "description") {
+                    "" => kind.clone(),
+                    description => description.to_owned(),
+                }
+            } else {
+                String::new()
+            };
+        }
         if let Some(row) = self.subagent_row(string(message, "tool_use_id")) {
             let tool = row.tool.get_or_insert_default();
             if !kind.is_empty() {
@@ -1995,6 +2064,52 @@ impl Claude {
         }
         finish(&mut row, string(message, "status"));
         out.publish(Change::Item(row));
+    }
+
+    /// A subagent started in the background has ended (`message`, its
+    /// `task_notification`). Its end wakes the agent once no turn runs, and
+    /// the reply it then starts by itself follows a notice of it. Since
+    /// 2.1.337 that is all the stream says: the user message the record keeps
+    /// for it is not sent. One that ends while a turn runs waits for the turn
+    /// to be over, as the agent may take its report into it.
+    fn agent_ended(&mut self, task: &Task, message: &Value) {
+        if task.agent.is_empty() {
+            return;
+        }
+        let uuid = string(message, "uuid");
+        let id = string(message, "task_id");
+        if uuid.is_empty() {
+            return;
+        }
+        let text = ended(&task.agent, string(message, "status"));
+        let mut notice = items::text(format!("woke-{uuid}"), Kind::Notice, text);
+        notice.at_unix_millis = match items::unix_millis(string(message, "written_at")) {
+            0 => super::now_unix_millis(),
+            at => at,
+        };
+        // A turn has started when the agent says so, or when it has a
+        // message of the user's: not only once it says its first word.
+        if self.busy || self.turn_open || !self.outstanding.is_empty() {
+            if self.deferred.len() >= MAX_TASKS {
+                self.deferred.remove(0);
+            }
+            self.deferred.push((id.to_owned(), notice));
+        } else {
+            self.reader.hold(id, notice);
+        }
+    }
+
+    /// The agent took the report of the task `content` names into the turn
+    /// that runs: no reply of its own will answer it.
+    fn taken_in_turn(&mut self, content: &Value) {
+        let content = match content {
+            Value::String(text) => text.as_str(),
+            _ => "",
+        };
+        if let Some(task) = between(content, "<task-id>", "</task-id>") {
+            self.deferred.retain(|(held, _)| held != task);
+            self.reader.forget(task);
+        }
     }
 
     /// Closes the row of the subagent that ran on after its tool call `id`
@@ -2079,6 +2194,7 @@ impl Claude {
     fn forget_tasks(&mut self, out: &mut Output) {
         self.stop_detached(out);
         self.tasks.clear();
+        self.deferred.clear();
         self.state.background.clear();
         self.state.compacting = false;
     }
@@ -2422,6 +2538,8 @@ impl Dialect for Claude {
             self.rewind = None;
         }
         self.reader = Reader::default();
+        self.deferred.clear();
+        self.turn_open = false;
         // A subagent that ran on may have ended unheard: its row is read
         // again with the rest.
         self.stop_detached(out);

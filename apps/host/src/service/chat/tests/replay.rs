@@ -553,3 +553,98 @@ impl<D: Dialect + Wire> Replay<D> {
             .unwrap_or_else(|| panic!("{what} was never asked"))
     }
 }
+
+/// One message for a live agent, sent once it has ended `after` turns and
+/// said nothing for `quiet`. `None` ends the run.
+pub(in crate::service::chat) struct LiveStep {
+    pub(in crate::service::chat) after: usize,
+    pub(in crate::service::chat) quiet: std::time::Duration,
+    pub(in crate::service::chat) text: Option<&'static str>,
+}
+
+impl<D: Dialect + Wire> Replay<D> {
+    /// Runs the real agent `argv` in `cwd` as the chat's agent: what the
+    /// dialect writes goes to its stdin, each line it writes goes to the
+    /// dialect. `ended` says whether a line ends one of the agent's turns.
+    /// The agent is stopped once the steps are done, or after `timeout`.
+    pub(in crate::service::chat) fn run_live(
+        &mut self,
+        argv: &[String],
+        cwd: &std::path::Path,
+        ended: impl Fn(&Value) -> bool,
+        steps: Vec<LiveStep>,
+        timeout: std::time::Duration,
+    ) {
+        use std::io::{BufRead, Write};
+        use std::time::Instant;
+        let mut child = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("{}: {error}", argv[0]));
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (lines, heard) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut forwarded = 0;
+        let mut forward = |replay: &Self, stdin: &mut std::process::ChildStdin| {
+            for message in &replay.written[forwarded..] {
+                writeln!(stdin, "{message}").unwrap();
+            }
+            stdin.flush().unwrap();
+            forwarded = replay.written.len();
+        };
+        forward(self, &mut stdin);
+        let deadline = Instant::now() + timeout;
+        let mut turns = 0;
+        let mut last = Instant::now();
+        let mut steps = steps.into_iter().peekable();
+        let mut sent = 0;
+        while Instant::now() < deadline {
+            match heard.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(line) => {
+                    last = Instant::now();
+                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    turns += usize::from(ended(&message));
+                    self.agent(&line);
+                    forward(self, &mut stdin);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            let Some(&LiveStep { after, quiet, text }) = steps.peek() else {
+                break;
+            };
+            if turns >= after && last.elapsed() >= quiet {
+                let Some(text) = text else {
+                    steps.next();
+                    break;
+                };
+                sent += 1;
+                self.send(&format!("live-{sent}"), text);
+                forward(self, &mut stdin);
+                last = Instant::now();
+                steps.next();
+            }
+        }
+        assert!(
+            steps.peek().is_none(),
+            "the live agent timed out with steps left"
+        );
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
