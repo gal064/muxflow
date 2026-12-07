@@ -371,7 +371,9 @@ pub(super) fn doing(items: &[ChatItem]) -> Doing {
         .find(|item| match item.tool.as_ref() {
             // A subagent has its own row, which says what it does.
             Some(tool) => {
-                status(tool) == ChatToolStatus::Running && tool_kind(tool) != ChatToolKind::Subagent
+                status(tool) == ChatToolStatus::Running
+                    && tool_kind(tool) != ChatToolKind::Subagent
+                    && !tool.background
             }
             None => item.streaming,
         });
@@ -998,6 +1000,8 @@ mod tests {
         let mut busy = agents.to_vec();
         busy.push(running(tool("c", ChatToolKind::Command, "cargo check")));
         assert_eq!(doing(&busy).label, "Running cargo check…");
+        busy.last_mut().unwrap().tool.as_mut().unwrap().background = true;
+        assert_eq!(doing(&busy).label, "Waiting on 2 subagents…");
         // Subagents an earlier run started are still waited on.
         let later = [subagent("g1", "Explore"), says("a"), read("r")];
         assert_eq!(doing(&later).label, "Waiting on 1 subagent…");

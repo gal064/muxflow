@@ -19,7 +19,9 @@ export function doing(items: readonly ChatItem[]): string {
       continue;
     }
     // A subagent is counted below instead.
-    if (item.tool.status === ChatToolStatus.RUNNING && item.tool.kind !== ChatToolKind.SUBAGENT) return running(item.tool);
+    if (item.tool.status === ChatToolStatus.RUNNING && item.tool.kind !== ChatToolKind.SUBAGENT && !item.tool.background) {
+      return running(item.tool);
+    }
   }
   const subagents = items.filter(isRunningSubagent).length;
   if (subagents === 0) return "Working…";

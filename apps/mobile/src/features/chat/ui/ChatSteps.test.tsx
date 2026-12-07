@@ -218,6 +218,30 @@ describe("steps as one line (mobile-chat-mock.html, S2)", () => {
 });
 
 describe("plain rows", () => {
+  it("shows a background command running after the turn ends and updates it when the command exits", () => {
+    const background = tool("bg", {
+      title: "run",
+      detail: "sleep 5",
+      status: ChatToolStatus.RUNNING,
+      resultSummary: "running in background",
+      background: true,
+    });
+    const view = render(chat(idle([user("q"), background, says("a")])));
+    expect(byLabel(view, "run sleep 5, running in background")).toBeDefined();
+    expect(textOf(view.toJSON())).not.toContain("sleep 5 done");
+
+    const finished = tool("bg", {
+      title: "run",
+      detail: "sleep 5",
+      status: ChatToolStatus.OK,
+      resultSummary: "done",
+      background: true,
+    });
+    rerender(view, chat(idle([user("q"), finished, says("a")])));
+    expect(byLabel(view, "run sleep 5, done")).toBeDefined();
+    expect(textOf(view.toJSON())).not.toContain("running in background");
+  });
+
   it("A row with nothing more to show is not a button, however long its command", () => {
     const command = "cargo test -p terminal-interactions links -- --nocapture";
     const view = render(chat(idle([user("q"), tool("c", { title: "run", detail: command, resultSummary: "denied" })])));
