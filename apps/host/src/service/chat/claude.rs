@@ -2633,7 +2633,7 @@ impl Dialect for Claude {
                         tool.result_summary = "exit unconfirmed".to_owned();
                     }
                 }
-                self.reader = history.reader;
+                self.reader = *history.reader;
                 self.state.history_complete = history.complete;
                 self.history_pending = false;
                 // The name the session's file has is the agent's own, and

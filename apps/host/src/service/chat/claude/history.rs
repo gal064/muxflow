@@ -41,7 +41,7 @@ pub(in crate::service::chat) struct History {
     pub(super) complete: bool,
     /// Where the conversation stands: the tools still running, and the
     /// message its last block belongs to.
-    pub(super) reader: Reader,
+    pub(super) reader: Box<Reader>,
     /// The name the session goes by in its file: the newest the user gave
     /// it, else the newest the agent gave it. Empty when it has none.
     pub(super) name: String,
@@ -52,7 +52,7 @@ impl History {
         Self {
             items: Vec::new(),
             complete: false,
-            reader: Reader::default(),
+            reader: Box::default(),
             name: String::new(),
         }
     }
@@ -404,7 +404,7 @@ fn read_chain(
         items,
         // A chain that ran off the part of the file that was read has more.
         complete: rooted,
-        reader,
+        reader: Box::new(reader),
     }
 }
 
