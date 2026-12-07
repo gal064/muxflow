@@ -218,6 +218,8 @@ pub struct ViewState {
     pub follow: Option<String>,
     /// VS Code's escape hatch, reversible from the tree itself.
     pub show_ignored: bool,
+    /// What `show_ignored` starts as on a new root: the Settings default.
+    pub show_ignored_default: bool,
     /// Whether the keyboard moved last: the ring shows only then, as
     /// `:focus-visible` does.
     pub keyboard: bool,
@@ -238,7 +240,8 @@ impl ViewState {
             focus_key: None,
             last_focus_index: 0,
             follow: None,
-            show_ignored: false,
+            show_ignored: crate::settings::get(cx).explorer_show_ignored,
+            show_ignored_default: crate::settings::get(cx).explorer_show_ignored,
             keyboard: false,
             open_error: None,
             rows: Rc::default(),
@@ -248,9 +251,9 @@ impl ViewState {
     }
 
     /// A new root is a new repository; showing its ignored files is a choice
-    /// made again.
+    /// made again, starting from the Settings default.
     pub fn reset_for_root(&mut self) {
-        self.show_ignored = false;
+        self.show_ignored = self.show_ignored_default;
     }
 
     /// The focused row's index. A row that went away leaves the keyboard where
@@ -268,9 +271,10 @@ impl Explorer {
     pub(super) fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let ignored = super::ignored(cx);
         let hidden = (!self.view.show_ignored).then_some(ignored).flatten();
-        self.view.rows = Rc::new(match &self.tree.root {
-            Some(root) => flatten(
-                &root.path,
+        let top = self.tree_top();
+        self.view.rows = Rc::new(match &top {
+            Some(top) => flatten(
+                top,
                 &self.tree.listings,
                 &self.tree.expanded,
                 hidden.as_deref(),
@@ -420,6 +424,19 @@ impl Explorer {
     ) {
         let Some(root) = self.tree.root.clone() else {
             return;
+        };
+        // No directory picked: a new entry goes where the tree starts, which
+        // is not the root when the tree starts at the pane's directory.
+        let creating = matches!(
+            action,
+            MutationAction::NewFile | MutationAction::NewDirectory
+        );
+        let in_directory = entry
+            .as_ref()
+            .is_some_and(|entry| entry.kind == FileKind::Directory);
+        let entry = match self.tree_top().filter(|top| *top != root.path) {
+            Some(top) if creating && !in_directory => Some(top_entry(&top)),
+            _ => entry,
         };
         let scope_identity = self.scope_identity();
         drop(super::dialog::open(
@@ -938,13 +955,15 @@ impl Render for Explorer {
         }
         let palette = theme::palette(cx);
         let root = self.tree.root.clone();
-        let root_name = root
+        // The directory the tree starts at: the root, or the pane's directory
+        // below it when Settings asks for that.
+        let top = self.tree_top();
+        let root_name = top
             .as_ref()
-            .map(|root| {
-                root.path
-                    .split('/')
+            .map(|top| {
+                top.split('/')
                     .rfind(|part| !part.is_empty())
-                    .unwrap_or(&root.path)
+                    .unwrap_or(top)
                     .to_owned()
             })
             .unwrap_or_else(|| "No active root".to_owned());
@@ -963,7 +982,7 @@ impl Render for Explorer {
             .border_b_1()
             .border_color(palette.chrome_hairline)
             .child({
-                let path: Option<SharedString> = root.as_ref().map(|root| root.path.clone().into());
+                let path: Option<SharedString> = top.clone().map(Into::into);
                 div()
                     .id("explorer-root-name")
                     .min_w_0()
@@ -1038,19 +1057,15 @@ impl Render for Explorer {
         });
 
         let rows = self.view.rows.clone();
-        let empty: Option<AnyElement> = match &root {
+        let empty: Option<AnyElement> = match &top {
             None => Some(quiet("Select a live terminal pane.", &palette)),
-            Some(root) if !self.tree.listings.contains_key(&root.path) => self
+            Some(top) if !self.tree.listings.contains_key(top) => self
                 .tree
                 .loading
-                .contains(&root.path)
+                .contains(top)
                 .then(|| quiet("Loading…", &palette)),
-            Some(root) if rows.is_empty() => {
-                let held = self
-                    .tree
-                    .listings
-                    .get(&root.path)
-                    .map_or(0, |l| l.entries.len());
+            Some(top) if rows.is_empty() => {
+                let held = self.tree.listings.get(top).map_or(0, |l| l.entries.len());
                 let hiding = !self.view.show_ignored && has_ignored;
                 Some(quiet(
                     if hiding && held > 0 {
@@ -1321,5 +1336,22 @@ impl Explorer {
                 |this, status| this.child(detail(format!("Cleanup: {}", status.word()))),
             )
             .into_any_element()
+    }
+}
+
+/// The directory the tree starts at, as the entry a new file or folder is made
+/// in when nothing is picked.
+fn top_entry(top: &str) -> FileEntry {
+    FileEntry {
+        path: top.to_owned(),
+        name: top.rsplit('/').next().unwrap_or(top).to_owned(),
+        kind: FileKind::Directory,
+        size_bytes: String::new(),
+        modified_millis: 0,
+        generation: String::new(),
+        executable: false,
+        symlink_target: None,
+        target_kind: None,
+        expandable: true,
     }
 }

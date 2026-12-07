@@ -165,6 +165,15 @@ pub fn start(
         }
     })
     .detach();
+    // Where the tree starts and its ignored-files default follow Settings.
+    cx.observe_global::<crate::settings::Settings>({
+        let explorer = explorer.clone();
+        move |cx| {
+            let prefs = crate::settings::get(cx).clone();
+            explorer.update(cx, |explorer, cx| explorer.apply_settings(&prefs, cx));
+        }
+    })
+    .detach();
     cx.observe(&controller, {
         let explorer = explorer.clone();
         move |controller, cx| {
