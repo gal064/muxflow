@@ -1818,7 +1818,7 @@ fn the_active_subagent_idle_guard_survives_a_daemon_restart() {
 
 /// Ingests one Claude Code hook with a payload written out in full, which is
 /// what the notification and background-work cases turn on.
-fn claude_hook(
+pub(super) fn claude_hook(
     runtime: &AgentRuntime,
     topology: &tmux_control::TmuxSnapshot,
     id: &str,
@@ -3767,7 +3767,7 @@ fn a_new_session_start_is_never_held_by_an_open_prompt() {
     assert_eq!(fixture.lifecycle(), v1::AgentLifecycleState::Idle);
 }
 
-fn wakeup_turn(
+pub(super) fn wakeup_turn(
     runtime: &AgentRuntime,
     topology: &tmux_control::TmuxSnapshot,
     id: &str,
@@ -3783,7 +3783,7 @@ fn wakeup_turn(
     )
 }
 
-fn claude_stop_with_work_left(
+pub(super) fn claude_stop_with_work_left(
     runtime: &AgentRuntime,
     topology: &tmux_control::TmuxSnapshot,
     id: &str,

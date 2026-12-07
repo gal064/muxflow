@@ -254,7 +254,11 @@ fn announce_woke(profile_id: &str, event: &HistoryEvent, cx: &mut App) {
                 attention_generation: 0,
             },
         };
-        let shown = effects.notify(&notification);
+        let tag = format!(
+            "woke\0{profile_id}\0{}\0{}",
+            entry.adapter_id, entry.native_session_id
+        );
+        let shown = effects.notify(&tag, &notification);
         cx.background_executor()
             .spawn(async move {
                 if let Err(error) = shown.await {

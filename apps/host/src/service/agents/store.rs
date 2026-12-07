@@ -190,6 +190,10 @@ pub(super) struct StoredAgent {
     /// origin for a completed agent's post-read Recent window.
     #[serde(default)]
     pub attention_seen_at_unix_millis: i64,
+    /// When this agent finished a turn whose "done" is not announced yet, or
+    /// zero. See `COMPLETION_SETTLE_MILLIS`.
+    #[serde(default)]
+    pub completion_pending_since_unix_millis: i64,
 }
 
 fn deserialize_codex_running_subagents<'de, D>(
@@ -336,8 +340,11 @@ impl StoredState {
     pub(super) fn push_codex_predecessor(
         &mut self,
         foreground_agent_id: &str,
-        predecessor: StoredAgent,
+        mut predecessor: StoredAgent,
     ) -> Vec<String> {
+        // Announced on its return, it would say "done" about a turn that
+        // ended long before.
+        predecessor.completion_pending_since_unix_millis = 0;
         self.codex_predecessors
             .insert(foreground_agent_id.to_owned(), predecessor);
         let mut cursor = foreground_agent_id.to_owned();
@@ -872,6 +879,7 @@ mod tests {
                 attention_kind: "completed".into(),
                 seen_generation: 1,
                 attention_seen_at_unix_millis: 1,
+                completion_pending_since_unix_millis: 0,
                 updated_at_unix_millis: 1,
                 hook_authority_expires_at_unix_millis: 1,
                 detected_manually: false,

@@ -184,7 +184,7 @@ impl AgentRuntime {
         let payload: serde_json::Value = serde_json::from_slice(&event.payload_json)
             .context("parse hook JSON")
             .map_err(HookIngestFailure::Permanent)?;
-        let parsed = adapter
+        let mut parsed = adapter
             .parse_hook(&payload)
             .map_err(anyhow::Error::msg)
             .map_err(HookIngestFailure::Permanent)?;
@@ -587,6 +587,7 @@ impl AgentRuntime {
                     &duplicate_id,
                     &payload,
                     observed_now,
+                    self.completion_settle_millis,
                 )
             {
                 if let Err(error) = self.persist_locked(&state) {
@@ -726,6 +727,21 @@ impl AgentRuntime {
             .as_ref()
             .and_then(|record| v1::AgentLifecycleState::try_from(record.lifecycle).ok())
             .unwrap_or(v1::AgentLifecycleState::Unknown);
+        // Claude Code and Codex report a compacted context as a new
+        // `SessionStart`. It is the same agent carrying on, in the middle of
+        // its turn when the compaction was automatic, so it changes nothing
+        // about what the agent is doing. Taken for a start, it ended the turn
+        // and announced a "done" that was not.
+        if parsed.event_name == "SessionStart"
+            && previous.is_some()
+            && payload
+                .get(adapters::SESSION_START_SOURCE_FIELD)
+                .and_then(serde_json::Value::as_str)
+                == Some("compact")
+        {
+            parsed.event_name = COMPACTED_EVENT.into();
+            parsed.lifecycle = previous_lifecycle;
+        }
         let attention = previous
             .as_ref()
             .map_or(0, |record| record.attention_generation);
@@ -1241,23 +1257,58 @@ impl AgentRuntime {
                 && lifecycle == v1::AgentLifecycleState::Idle
                 && !quiet_wakeup_stop
             || codex_tool_free_continuation_completed;
-        let attention_generation = if attention_transition {
+        // A finished turn is announced only once it has stayed finished; see
+        // `COMPLETION_SETTLE_MILLIS`. A block is announced at once.
+        let completion_deferred = attention_transition
+            && lifecycle != v1::AgentLifecycleState::Blocked
+            && self.completion_settle_millis > 0;
+        let attention_announced = attention_transition && !completion_deferred;
+        let attention_generation = if attention_announced {
             attention.saturating_add(1)
         } else {
             attention
         };
+        // Claude delivers a background task's report into a turn that is
+        // still running as one more prompt. Only the prompt that opens a turn
+        // says who started it; a later one can hand the turn to the user but
+        // never to a background task.
+        let task_report = payload
+            .get(adapters::TASK_WAKEUP_FIELD)
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let wakeup_turn = super::quiet_wakeups::applies(adapter.id())
+            && match parsed.event_name.as_str() {
+                "UserPromptSubmit" => task_report && (!previous_turn_open || previous_wakeup_turn),
+                "SessionStart" | "StopFailure" => false,
+                _ => previous_wakeup_turn,
+            };
+        // A prompt from the user means they have seen what the agent last
+        // said, wherever they typed it, so a "done" still unread on the phone
+        // is taken off it. A background task reporting in, a Codex subagent's
+        // prompt or a late one from an old turn is not the user, and an agent
+        // still blocked still needs them.
+        let acknowledged_by_prompt = parsed.event_name == "UserPromptSubmit"
+            && !task_report
+            && !codex_child_event
+            && !codex_ignored_lifecycle_event
+            && lifecycle != v1::AgentLifecycleState::Blocked;
+        let previous_seen_generation = previous.as_ref().map_or(0, |record| record.seen_generation);
+        let seen_generation = if acknowledged_by_prompt {
+            previous_seen_generation.max(attention)
+        } else {
+            previous_seen_generation
+        };
         let resolved_seen_block = previous_lifecycle == v1::AgentLifecycleState::Blocked
             && lifecycle == v1::AgentLifecycleState::Idle
             && previous.as_ref().is_some_and(|record| {
-                record.attention_kind == "blocked"
-                    && record.seen_generation >= record.attention_generation
+                record.attention_kind == "blocked" && seen_generation >= record.attention_generation
             });
         let superseded_seen_completion = lifecycle == v1::AgentLifecycleState::Working
             && previous.as_ref().is_some_and(|record| {
                 record.attention_kind == "completed"
-                    && record.seen_generation >= record.attention_generation
+                    && seen_generation >= record.attention_generation
             });
-        let attention_kind = if attention_transition {
+        let attention_kind = if attention_announced {
             if lifecycle == v1::AgentLifecycleState::Blocked {
                 "blocked".into()
             } else {
@@ -1334,22 +1385,18 @@ impl AgentRuntime {
         } else {
             previous_claude_has_running_subagent
         };
-        // Claude delivers a background task's report into a turn that is
-        // still running as one more prompt. Only the prompt that opens a turn
-        // says who started it; a later one can hand the turn to the user but
-        // never to a background task.
-        let wakeup_turn = super::quiet_wakeups::applies(adapter.id())
-            && match parsed.event_name.as_str() {
-                "UserPromptSubmit" => {
-                    let task_report = payload
-                        .get(adapters::TASK_WAKEUP_FIELD)
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true);
-                    task_report && (!previous_turn_open || previous_wakeup_turn)
-                }
-                "SessionStart" | "StopFailure" => false,
-                _ => previous_wakeup_turn,
-            };
+        let completion_pending_since_unix_millis = if completion_deferred {
+            observed_now
+        } else if (lifecycle == v1::AgentLifecycleState::Idle
+            || super::quiet_wakeups::keeps_pending_completion(wakeup_turn))
+            && !attention_announced
+        {
+            previous
+                .as_ref()
+                .map_or(0, |record| record.completion_pending_since_unix_millis)
+        } else {
+            0
+        };
         let turn_open = super::quiet_wakeups::applies(adapter.id())
             && match parsed.event_name.as_str() {
                 "UserPromptSubmit" => true,
@@ -1367,7 +1414,7 @@ impl AgentRuntime {
             && (previous_claude_parent_blocked
                 || !claude_subagent_event
                     && parsed.lifecycle == v1::AgentLifecycleState::Blocked
-                    && parsed.event_name != "Notification");
+                    && !matches!(parsed.event_name.as_str(), "Notification" | COMPACTED_EVENT));
         let mut codex_parent_stopped_for_subagents = if adapter.id() != "codex" {
             false
         } else if codex_ignored_lifecycle_event {
@@ -1456,8 +1503,8 @@ impl AgentRuntime {
             state_generation: generation,
             attention_generation,
             attention_kind,
-            seen_generation: previous.as_ref().map_or(0, |record| record.seen_generation),
-            attention_seen_at_unix_millis: if attention_transition || superseded_seen_completion {
+            seen_generation,
+            attention_seen_at_unix_millis: if attention_announced || superseded_seen_completion {
                 0
             } else {
                 previous
@@ -1499,6 +1546,7 @@ impl AgentRuntime {
                 observed_now
             },
             lifecycle_changed_at_unix_millis: lifecycle_changed_at,
+            completion_pending_since_unix_millis,
         };
         state.agents.insert(agent_id.clone(), record.clone());
         if adapter.id() == "codex"
@@ -1634,6 +1682,9 @@ impl AgentRuntime {
                     "root_authority_ignored"
                 } else if quiet_wakeup_stop && lifecycle == v1::AgentLifecycleState::Idle {
                     "quiet_wakeup_held"
+                } else if completion_deferred {
+                    // Announced later as `CompletionSettled`.
+                    "completion_pending"
                 } else {
                     reason
                 },
@@ -1645,7 +1696,7 @@ impl AgentRuntime {
             event: v1::AgentEvent {
                 agent: Some(snapshot::record(&record)),
                 generation,
-                notify: attention_transition,
+                notify: attention_announced,
                 reason: reason.into(),
                 retired_agent_ids,
             },
@@ -1697,6 +1748,9 @@ fn turn_relation(
     }
 }
 
+/// What ingest calls a `SessionStart` that only says the context was compacted.
+const COMPACTED_EVENT: &str = "SessionCompacted";
+
 fn diagnostic_hook_boundary(
     event_name: &str,
     child: bool,
@@ -1710,12 +1764,14 @@ fn diagnostic_hook_boundary(
             event_name,
             "SessionStart" | "UserPromptSubmit" | "Stop" | "Interrupt" | "SessionEnd"
         )
+        || event_name == COMPACTED_EVENT
         || child && matches!(event_name, "SubagentStart" | "SubagentStop")
 }
 
 fn diagnostic_event_name(event_name: &str) -> &'static str {
     match event_name {
         "SessionStart" => "SessionStart",
+        COMPACTED_EVENT => COMPACTED_EVENT,
         "UserPromptSubmit" => "UserPromptSubmit",
         "Stop" => "Stop",
         "Interrupt" => "Interrupt",
@@ -1794,6 +1850,7 @@ fn reconcile_duplicate_transcript_child_states(
     record_id: &str,
     payload: &serde_json::Value,
     now: i64,
+    completion_settle_millis: i64,
 ) -> Option<v1::AgentEvent> {
     let before = state.agents.get(record_id)?.clone();
     let transitions = sanitized_child_terminals_for_root(
@@ -1883,13 +1940,13 @@ fn reconcile_duplicate_transcript_child_states(
     if previous_lifecycle != lifecycle {
         record.lifecycle_changed_at_unix_millis = now;
     }
-    let notify = previous_lifecycle == v1::AgentLifecycleState::Working
+    let completed_now = previous_lifecycle == v1::AgentLifecycleState::Working
         && lifecycle == v1::AgentLifecycleState::Idle;
-    if notify {
-        record.attention_generation = record.attention_generation.saturating_add(1);
-        record.attention_kind = "completed".into();
-        record.attention_seen_at_unix_millis = 0;
-    } else if lifecycle == v1::AgentLifecycleState::Working
+    let notify = completed_now && super::record_completion(record, now, completion_settle_millis);
+    if lifecycle != v1::AgentLifecycleState::Idle {
+        record.completion_pending_since_unix_millis = 0;
+    }
+    if lifecycle == v1::AgentLifecycleState::Working
         && record.attention_kind == "completed"
         && record.seen_generation >= record.attention_generation
     {
@@ -1900,7 +1957,7 @@ fn reconcile_duplicate_transcript_child_states(
         agent: Some(snapshot::record(record)),
         generation,
         notify,
-        reason: if notify {
+        reason: if completed_now {
             "completed"
         } else {
             "transcript_child_state"

@@ -35,7 +35,7 @@ pub(crate) const LAST_ASSISTANT_MESSAGE_FIELD: &str = "last_assistant_message";
 pub(crate) const LAST_ASSISTANT_MESSAGE_TRUNCATED_FIELD: &str = "last_assistant_message_truncated";
 /// How a `SessionStart` began, as the agent reports it (`startup`, `resume`,
 /// `fork`, `clear`, `compact`). Chat mode resumes the named session when it
-/// is `resume`.
+/// is `resume`; agent ingest takes a `compact` one for no change at all.
 pub(crate) const SESSION_START_SOURCE_FIELD: &str = "source";
 pub(crate) const MANAGED_OWNER: &str = "muxflow";
 /// Bumped whenever the managed event set or entry configuration changes. An

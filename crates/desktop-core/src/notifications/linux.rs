@@ -38,6 +38,8 @@ trait FreedesktopNotifications {
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
 
+    fn close_notification(&self, id: u32) -> zbus::Result<()>;
+
     #[zbus(signal)]
     fn action_invoked(&self, id: u32, action_key: String) -> zbus::Result<()>;
 
@@ -50,6 +52,10 @@ pub struct NativeNotifications {
     connection: Result<Connection, String>,
     routes: Arc<Mutex<PendingNotificationRoutes>>,
     action_listener_healthy: Arc<AtomicBool>,
+    /// The daemon's ID for the notification each tag has on screen. One the
+    /// daemon closes is dropped at once: the daemon may give its ID to
+    /// another notification, which a later close must not take down.
+    tags: Arc<Mutex<HashMap<String, u32>>>,
 }
 
 const MAX_PENDING_ROUTES: usize = 512;
@@ -202,6 +208,7 @@ impl NativeNotifications {
         let connection = Connection::session().map_err(|error| error.to_string());
         let routes = Arc::new(Mutex::new(PendingNotificationRoutes::default()));
         let action_listener_healthy = Arc::new(AtomicBool::new(false));
+        let tags = Arc::new(Mutex::new(HashMap::new()));
         if let Ok(listener_connection) = connection.clone() {
             let (ready_tx, ready_rx) = mpsc::sync_channel(1);
             let action_routes = Arc::clone(&routes);
@@ -222,21 +229,28 @@ impl NativeNotifications {
                 let _ = ready_rx.recv_timeout(LISTENER_START_TIMEOUT);
             }
             let closed_routes = Arc::clone(&routes);
+            let closed_tags = Arc::clone(&tags);
             if let Ok(closed_connection) = connection.clone() {
                 let _ = thread::Builder::new()
                     .name("notification-closures".into())
-                    .spawn(move || listen_for_closures(closed_connection, closed_routes));
+                    .spawn(move || {
+                        listen_for_closures(closed_connection, closed_routes, closed_tags)
+                    });
             }
         }
         Self {
             connection,
             routes,
             action_listener_healthy,
+            tags,
         }
     }
 
+    /// Shows a notification under `tag`, replacing the one already shown
+    /// under it.
     pub fn notify(
         &self,
+        tag: &str,
         title: &str,
         body: &str,
         route: NotificationRoute,
@@ -247,7 +261,29 @@ impl NativeNotifications {
         // ignored here so the command has one shape on every platform.
         _present_in_foreground: bool,
     ) -> Result<NotificationReceipt, String> {
-        self.post(title, body, request_action.then_some(route))
+        let receipt = self.post(title, body, request_action.then_some(route))?;
+        let replaced = self.tags.lock().unwrap().insert(tag.to_owned(), receipt.id);
+        if let Some(replaced) = replaced.filter(|replaced| *replaced != receipt.id) {
+            self.close(replaced);
+        }
+        Ok(receipt)
+    }
+
+    /// Takes the notification shown under `tag` off the screen.
+    pub fn withdraw(&self, tag: &str) {
+        let id = self.tags.lock().unwrap().remove(tag);
+        if let Some(id) = id {
+            self.close(id);
+        }
+    }
+
+    fn close(&self, id: u32) {
+        if let Ok(connection) = self.connection.as_ref()
+            && let Ok(proxy) = FreedesktopNotificationsProxyBlocking::new(connection)
+        {
+            // Already gone is the same outcome.
+            let _ = proxy.close_notification(id);
+        }
     }
 
     /// The one notification a person can ask for directly. No route: "did a
@@ -363,7 +399,11 @@ fn notification_actionable(
     request_action && listener_actionable(server_supports_actions, health)
 }
 
-fn listen_for_closures(connection: Connection, routes: Arc<Mutex<PendingNotificationRoutes>>) {
+fn listen_for_closures(
+    connection: Connection,
+    routes: Arc<Mutex<PendingNotificationRoutes>>,
+    tags: Arc<Mutex<HashMap<String, u32>>>,
+) {
     let Ok(proxy) = FreedesktopNotificationsProxyBlocking::new(&connection) else {
         return;
     };
@@ -372,10 +412,9 @@ fn listen_for_closures(connection: Connection, routes: Arc<Mutex<PendingNotifica
     };
     for closed in &mut closures {
         if let Ok(arguments) = closed.args() {
-            routes
-                .lock()
-                .unwrap()
-                .close(*arguments.id(), Instant::now());
+            let id = *arguments.id();
+            routes.lock().unwrap().close(id, Instant::now());
+            tags.lock().unwrap().retain(|_, shown| *shown != id);
         }
     }
 }

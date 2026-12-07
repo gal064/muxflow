@@ -21,6 +21,7 @@ impl NativeNotifications {
 
     pub fn notify(
         &self,
+        _tag: &str,
         _title: &str,
         _body: &str,
         _route: NotificationRoute,
@@ -29,6 +30,8 @@ impl NativeNotifications {
     ) -> Result<NotificationReceipt, String> {
         Err(UNIMPLEMENTED.into())
     }
+
+    pub fn withdraw(&self, _tag: &str) {}
 
     pub fn send_test_notification(&self) -> Result<NotificationReceipt, String> {
         Err(UNIMPLEMENTED.into())
