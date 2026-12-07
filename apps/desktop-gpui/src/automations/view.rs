@@ -5,17 +5,20 @@ use std::cell::Cell;
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window,
+    assets::IconName,
     base::{RootPlugin, Selectable, TestSupportExt},
     component::{
-        Disableable, Sizable, WindowExt,
+        Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         dialog::DialogFooter,
         h_flex,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::DropdownMenu,
+        scroll::{Scrollbar, ScrollbarMode},
         switch::Switch,
+        tooltip::Tooltip,
         v_flex,
     },
     div,
@@ -674,6 +677,7 @@ impl AutomationsPanel {
 /// The editor's fields, each pushing its value into the panel's draft.
 pub struct EditorView {
     panel: Entity<AutomationsPanel>,
+    scroll: ScrollHandle,
     name: Entity<InputState>,
     command: Entity<InputState>,
     preset: Entity<InputState>,
@@ -764,6 +768,7 @@ impl EditorView {
         subscriptions.push(cx.observe(&panel, |_, _, cx| cx.notify()));
         Self {
             panel,
+            scroll: ScrollHandle::new(),
             name,
             command,
             preset,
@@ -841,12 +846,32 @@ fn label(text: &'static str, invalid: bool, palette: &Palette) -> impl IntoEleme
         .child(text)
 }
 
-fn hint(text: impl Into<SharedString>, palette: &Palette) -> impl IntoElement {
-    div()
-        .text_size(ui(TYPE_META))
-        .line_height(relative(1.4))
-        .text_color(palette.chrome_faint)
-        .child(text.into())
+fn label_with_help(
+    text: &'static str,
+    invalid: bool,
+    help: impl Into<SharedString>,
+    palette: &Palette,
+) -> impl IntoElement {
+    let help = help.into();
+    h_flex()
+        .gap(ui(5.))
+        .child(label(text, invalid, palette))
+        .child(
+            div()
+                .id(SharedString::from(format!("automation-help-{text}")))
+                .role(Role::Note)
+                .aria_label(format!("{text} help"))
+                .aria_description(help.clone())
+                .flex_none()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(help.clone()).max_w(ui(320.)).build(window, cx)
+                })
+                .child(
+                    Icon::new(IconName::Info)
+                        .size(ui(14.))
+                        .text_color(palette.chrome_dim),
+                ),
+        )
 }
 
 impl Render for EditorView {
@@ -923,11 +948,10 @@ impl Render for EditorView {
                     cx.listener(move |this, _, window, cx| this.choose_agent(agent, window, cx)),
                 )
         });
-        v_flex()
-            .id("automation-editor")
+        let fields = v_flex()
+            .w_full()
+            .flex_none()
             .gap(ui(8.))
-            .max_h(ui(520.))
-            .overflow_y_scroll()
             .child(label("Name", invalid(Missing::Name), &palette))
             .child(Input::new(&self.name).aria_label("Name"))
             .child(label("Runs", false, &palette))
@@ -939,24 +963,23 @@ impl Render for EditorView {
                     .gap(ui(4.))
                     .children(segments),
             )
-            .child(label("Command", invalid(Missing::Command), &palette))
+            .child(label_with_help("Command", invalid(Missing::Command), agent_hint, &palette))
             .child(if custom {
                 Input::new(&self.command).aria_label("Command").into_any_element()
             } else {
                 Input::new(&self.preset).aria_label("Command").disabled(true).into_any_element()
             })
-            .child(hint(agent_hint, &palette))
             .child(label("Prompt", invalid(Missing::Prompt), &palette))
             .child(Textarea::new(&self.prompt).aria_label("Prompt"))
-            .child(label("Check (optional)", false, &palette))
-            .child(Input::new(&self.script).aria_label("Check"))
-            .child(hint(
+            .child(label_with_help(
+                "Check (optional)",
+                false,
                 "A one-line shell command run in the tab first. If it exits 0 the run ends there. If it fails or runs past its time limit (10 minutes unless the file sets scriptTimeoutMinutes), the agent starts with the prompt and the end of the check's output. With a check and no prompt, a failed check marks the run failed.",
                 &palette,
             ))
-            .child(label("Working directory", invalid(Missing::Cwd), &palette))
+            .child(Input::new(&self.script).aria_label("Check"))
+            .child(label_with_help("Working directory", invalid(Missing::Cwd), cwd_hint, &palette))
             .child(Input::new(&self.cwd).aria_label("Working directory"))
-            .child(hint(cwd_hint, &palette))
             .when(draft.agent == "claude" && is_home(&draft.cwd), |this| {
                 this.child(
                     div()
@@ -989,21 +1012,27 @@ impl Render for EditorView {
                         v_flex()
                             .flex_1()
                             .gap(ui(4.))
-                            .child(label("Keep tabs", false, &palette))
+                            .child(label_with_help(
+                                "Keep tabs",
+                                false,
+                                "The newest runs stay open; older tabs close once their run is done.",
+                                &palette,
+                            ))
                             .child(Input::new(&self.keep_tabs).aria_label("Keep tabs")),
                     )
                     .child(
                         v_flex()
                             .flex_1()
                             .gap(ui(4.))
-                            .child(label("Overlap limit (minutes)", false, &palette))
+                            .child(label_with_help(
+                                "Overlap limit (minutes)",
+                                false,
+                                "A run is skipped while the last one is still working, for up to the overlap limit.",
+                                &palette,
+                            ))
                             .child(Input::new(&self.overlap).aria_label("Overlap limit (minutes)")),
                     ),
             )
-            .child(hint(
-                "The newest runs stay open; older tabs close once their run is done. A run is skipped while the last one is still working, for up to the overlap limit.",
-                &palette,
-            ))
             .child(
                 v_flex()
                     .gap(ui(4.))
@@ -1015,7 +1044,22 @@ impl Render for EditorView {
                             .child("WHAT RUNS"),
                     )
                     .child(code(preview_line, &palette)),
+            );
+        v_flex()
+            .id("automation-editor")
+            .relative()
+            .min_h_0()
+            .max_h(ui(520.))
+            .child(
+                v_flex()
+                    .id("automation-editor-fields")
+                    .flex_1()
+                    .pr(ui(12.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(fields),
             )
+            .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always))
     }
 }
 
@@ -1136,7 +1180,11 @@ impl AutomationsSurface {
                         escaped.update(cx, |panel, cx| panel.close_editor(cx));
                     }
                 })
-                .child(view.clone())
+                // The editor owns the scroll area so its thumb can stay visible.
+                .content({
+                    let view = view.clone();
+                    move |content, _, _| content.min_h_0().overflow_hidden().child(view.clone())
+                })
                 .footer(
                     v_flex()
                         .w_full()
