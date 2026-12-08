@@ -314,6 +314,34 @@ fn decline(key: &PaneKey, pid: u32) {
     work.declined.insert((key.clone(), pid));
 }
 
+/// Says in the daemon's log what became of `candidate`: why it was left in
+/// its terminal, why its start as a chat failed, or that it was started.
+fn note(candidate: &Candidate, outcome: &str, agent_age: Option<Duration>) {
+    let trigger = match candidate.trigger {
+        Trigger::Seen { .. } => "seen",
+        Trigger::Hooked { resumed: true, .. } => "resumed",
+        Trigger::Hooked { .. } => "hooked",
+    };
+    crate::diagnostics::write_chat_conversion_log(
+        &candidate.key.pane_id,
+        candidate.adapter_id,
+        trigger,
+        outcome,
+        agent_age,
+        ChatRuntime::global().chat_mode_age(),
+    );
+}
+
+/// What to log of a start as a chat that failed: the outermost message of
+/// the error, when it is one of this crate's fixed ones. Any other may
+/// quote tmux or name a path.
+fn failure_class(error: &anyhow::Error) -> &'static str {
+    error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("failed")
+}
+
 fn convert(candidate: &Candidate) {
     let runtime = ChatRuntime::global();
     let Candidate {
@@ -334,7 +362,9 @@ fn convert(candidate: &Candidate) {
     let processes = processes::system();
     let seen = matches!(trigger, Trigger::Seen { .. });
     // Every look at tmux sees the same agents again: one that was left alone
-    // is known by its process, before anything is asked of tmux.
+    // is known by its process, before anything is asked of tmux. For the
+    // same reason a seen agent's outcome is logged only once it is declined,
+    // which it is once: until then the next look tries it again.
     if let Trigger::Seen { pane_pid } = trigger {
         let known = find_agent(&processes, *pane_pid, adapter_id)
             .is_some_and(|agent| work().declined.contains(&(key.clone(), agent.pid)));
@@ -342,12 +372,21 @@ fn convert(candidate: &Candidate) {
             return;
         }
     }
-    // A pane that is a chat already is never made one again: its headless
-    // agent starts a session too, and says so.
-    let Some(tag) = pane::read(&key.pane_id).filter(|tag| tag.adapter.is_empty()) else {
+    let Some(tag) = pane::read(&key.pane_id) else {
+        if !seen {
+            note(candidate, "pane-unreadable", None);
+        }
         return;
     };
+    // A pane that is a chat already is never made one again: its headless
+    // agent starts a session too, and says so.
+    if !tag.adapter.is_empty() {
+        return;
+    }
     let Some(agent) = find_agent(&processes, tag.pid, adapter_id) else {
+        if !seen {
+            note(candidate, "agent-not-found", None);
+        }
         return;
     };
     let awaiting_start = if let Trigger::Hooked {
@@ -359,6 +398,7 @@ fn convert(candidate: &Candidate) {
         let Some(waiting) =
             work().take_start(key, *sequence, *occurred_at, super::now_unix_millis())
         else {
+            note(candidate, "startup-superseded", agent.age);
             return;
         };
         agent
@@ -378,14 +418,20 @@ fn convert(candidate: &Candidate) {
         awaiting_start,
     }) {
         Verdict::Replace => {}
-        Verdict::Leave => return,
+        // The ages logged with these say why.
+        Verdict::Leave => {
+            note(candidate, "left", agent.age);
+            return;
+        }
         Verdict::AwaitStart => {
             decline(key, agent.pid);
             work().await_start(key, &agent, super::now_unix_millis());
+            note(candidate, "awaiting-start", agent.age);
             return;
         }
         Verdict::Decline => {
             decline(key, agent.pid);
+            note(candidate, "declined", agent.age);
             return;
         }
     }
@@ -397,12 +443,16 @@ fn convert(candidate: &Candidate) {
     let resumed = matches!(trigger, Trigger::Hooked { resumed: true, .. } if !session.is_empty())
         .then_some(session);
     let Some((program, arguments)) = split_program(&agent.argv) else {
+        if !seen {
+            note(candidate, "program-unreadable", agent.age);
+        }
         return;
     };
     let Some(mut launch) = provider.launch(arguments, resumed) else {
         if seen {
             decline(key, agent.pid);
         }
+        note(candidate, "arguments-unreadable", agent.age);
         return;
     };
     launch.program = program.to_vec();
@@ -448,12 +498,14 @@ fn convert(candidate: &Candidate) {
         );
         Ok((work, mode))
     };
-    if replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", guard).is_err() {
+    if let Err(error) = replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", guard) {
         if seen {
             decline(key, agent.pid);
         }
+        note(candidate, failure_class(&error), agent.age);
         return;
     }
+    note(candidate, "replaced", agent.age);
     // The pane goes by the agent's name until its conversation names it:
     // the title it has is the terminal's.
     if let Some(adapter) = adapters::by_id(adapter_id) {
@@ -1111,6 +1163,31 @@ mod tests {
         observe(&[("convert-kept", "%902"), ("fork-later", "%903")]);
         assert!(!listed("fork-terminal") && !listed("fork-chat"));
         assert!(listed("fork-later"));
+    }
+
+    /// A failed start is logged by the outermost message of its error only
+    /// when that is one of this crate's own fixed ones.
+    #[test]
+    fn only_a_fixed_message_names_a_failed_start_in_the_log() {
+        use anyhow::{Context, anyhow, ensure};
+        let ensured = || -> anyhow::Result<()> {
+            ensure!(false, "startup was superseded");
+            Ok(())
+        };
+        assert_eq!(
+            failure_class(&ensured().unwrap_err()),
+            "startup was superseded"
+        );
+        let missing: Option<()> = None;
+        let error = missing.context("the agent exited").unwrap_err();
+        assert_eq!(failure_class(&error), "the agent exited");
+        let refused: std::io::Result<()> = Err(std::io::Error::other("/work/a project/x"));
+        let error = refused.context("write the environment").unwrap_err();
+        assert_eq!(failure_class(&error), "write the environment");
+        // What tmux said, or a path, is not logged.
+        let path = "/work/a project/x";
+        assert_eq!(failure_class(&anyhow!("tmux refused: {path}")), "failed");
+        assert_eq!(failure_class(&std::io::Error::other(path).into()), "failed");
     }
 
     #[test]
