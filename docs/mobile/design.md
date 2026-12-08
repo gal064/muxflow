@@ -1622,7 +1622,7 @@ when an `ACTIVE_ROOT` event arrives for that pane.
 | Sequence gap | §7.4 | silent reconnect; log |
 | Request timeout | 20 s | toast `"The host didn't answer in time."`; the initiating screen shows its own Retry. Three in a row with 15 s of silence → silent reconnect (§7.5) |
 | Host `error` frame, `retryable=false` | §7.4 | toast with `displayMessage`; reconnect |
-| Android kills the process despite the service | on next launch, `lastHostId` is set | auto-connect to `lastHostId` on cold start; no notification is lost that was already posted |
+| Android kills the process despite the service | on next launch, `lastHostId` is set | auto-connect to `lastHostId` on cold start and go to `/home` as a tap on its row does (not when another screen is already over Hosts); no notification is lost that was already posted |
 | Window at the laptop's size while the phone types | topology snapshot vs the grid last sent (§7.6 step 7) | none; the next input here takes the size back, rate-limited (D6) |
 
 Logging: `console.log` prefixed `[muxflow]`; one always-on, memory-only flight

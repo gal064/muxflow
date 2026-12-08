@@ -5,6 +5,7 @@ import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { ConnectionChrome } from "../src/features/hosts/ConnectionChrome";
 import { ConnectionDot } from "../src/features/hosts/ConnectionDot";
 import { useHosts } from "../src/features/hosts/hooks";
+import { useAutoConnect } from "../src/features/hosts/useAutoConnect";
 import { connectHost } from "../src/session/connectionManager";
 import { hostAddress, hostsStore, type SavedHost } from "../src/store/hostsStore";
 import { sessionStore } from "../src/store/sessionStore";
@@ -167,22 +168,6 @@ function isLive(hostId: string): boolean {
   const { state, host } = sessionStore.getState().connection;
   if (host?.id !== hostId) return false;
   return state !== "idle" && state !== "failed" && state !== "incompatible";
-}
-
-/**
- * §12's last row: after Android kills the process, `lastHostId` is still set,
- * so a cold start reconnects on its own. Once per process.
- */
-let autoConnected = false;
-function useAutoConnect(hydrated: boolean): void {
-  useEffect(() => {
-    if (!hydrated || autoConnected) return;
-    autoConnected = true;
-    const { hosts, lastHostId } = hostsStore.getState();
-    const host = hosts.find((candidate) => candidate.id === lastHostId);
-    if (!host || sessionStore.getState().connection.state !== "idle") return;
-    void connectHost(host).catch(() => undefined);
-  }, [hydrated]);
 }
 
 const styles = StyleSheet.create({
