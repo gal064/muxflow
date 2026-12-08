@@ -143,10 +143,12 @@ describe("ChatClient", () => {
     const release = client.acquire(PANE);
     release();
     client.acquire(PANE);
-    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
-    // The first OPEN's late answer does not clear the second's.
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE]);
+    client.onEvent(snapshotEvent(9n, chatItems()));
+    expect(store.getState().panes[PANE]?.status).toBe("opening");
     answers[0]!(create(ResponseSchema, { ok: true }));
     await flush();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
     client.onEvent(snapshotEvent(10n, chatItems()));
     expect(store.getState().panes[PANE]?.status).toBe("open");
   });
