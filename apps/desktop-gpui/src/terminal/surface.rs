@@ -20,9 +20,7 @@ use tmux_control::{Pane, TmuxSnapshot, Window as TmuxWindow};
 use crate::{
     chat::{self, ChatPane},
     connection_ui::{
-        connection_reducer::ConnectionPhase,
-        controller::ConnectionController,
-        host_links::{HostLink, show_focus},
+        connection_reducer::ConnectionPhase, controller::ConnectionController, host_links::HostLink,
     },
     fonts,
     theme::{self, metrics::ui},
@@ -273,47 +271,22 @@ impl TerminalSurface {
             .and_then(|link| controller.terminal_link(&link.profile_id));
         let (target, wanted): (Option<SurfaceTarget>, Vec<Pane>) = match active.as_ref() {
             Some(link) => {
-                let snapshot = link.host_state.snapshot.clone();
-                let window_id = active_window(&snapshot, link).map(|window| window.id.clone());
-                let (zoomed, window_name, session_id) = window_id
-                    .as_deref()
-                    .and_then(|id| snapshot.windows.iter().find(|window| window.id == id))
-                    .map_or((false, None, None), |window| {
-                        (
-                            window.zoomed,
-                            Some(window.name.clone()),
-                            Some(window.session_id.clone()),
-                        )
-                    });
-                let panes = window_id.as_deref().map_or(Vec::new(), |id| {
-                    // A pane move painted ahead of the host shows its pane
-                    // focused.
-                    let mut in_window: Vec<Pane> = snapshot
-                        .panes
-                        .iter()
-                        .filter(|pane| pane.window_id == id)
-                        .cloned()
-                        .collect();
-                    if let Some(focused) = link.optimistic_pane(id) {
-                        show_focus(&mut in_window, focused);
-                    }
-                    mounted_panes(&in_window, id, zoomed)
-                        .into_iter()
-                        .cloned()
-                        .collect()
+                let snapshot = &link.host_state.snapshot;
+                let shown = active_window(snapshot, link);
+                let panes = shown.map_or_else(Vec::new, |window| {
+                    mounted_panes(&snapshot.panes, window, link.optimistic_pane(&window.id))
                 });
-                self.actual = window_id
-                    .as_deref()
-                    .and_then(|id| window_cell_size(&snapshot.panes, id));
+                self.actual =
+                    shown.and_then(|window| window_cell_size(&snapshot.panes, &window.id));
                 self.grid = window_grid(&panes.iter().collect::<Vec<_>>());
                 (
                     Some(SurfaceTarget {
                         profile_id: link.profile_id.clone(),
                         client_id: link.client_id.clone(),
-                        session_id,
-                        window_id,
-                        window_name,
-                        zoomed,
+                        session_id: shown.map(|w| w.session_id.clone()),
+                        window_id: shown.map(|w| w.id.clone()),
+                        window_name: shown.map(|w| w.name.clone()),
+                        zoomed: shown.is_some_and(|w| w.zoomed),
                         can_mutate: link.host_state.can_mutate,
                         server_identity: link.host_state.server_identity.clone(),
                     }),
@@ -902,12 +875,12 @@ impl TerminalSurface {
             return;
         }
         let action = json!({
-            "kind": "focusPane",
+            "kind": "focusPaneInPlace",
             "session_id": mounted.geometry.session_id,
             "window_id": mounted.geometry.window_id,
             "pane_id": pane_id,
         });
-        // Following focus is navigation, which the Tauri app did silently.
+        // A delayed hover must leave another client's newer tab selection alone.
         self.tmux_action(action, true, cx);
     }
 

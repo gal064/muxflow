@@ -533,6 +533,8 @@ enum TmuxActionKind {
   TMUX_ACTION_KIND_JOIN_PANE = 22;
   // Moves pane_id out of its window into a new window in target_session_id.
   TMUX_ACTION_KIND_BREAK_PANE = 23;
+  // A split took keyboard focus. Select its pane without switching windows or clients.
+  TMUX_ACTION_KIND_FOCUS_PANE_IN_PLACE = 24;
 }
 
 message TmuxAction {

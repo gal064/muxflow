@@ -131,6 +131,7 @@ fn a_stale_generation_refuses_every_action_but_a_selection() {
         v1::TmuxActionKind::SelectSession,
         v1::TmuxActionKind::SelectWindow,
         v1::TmuxActionKind::FocusPane,
+        v1::TmuxActionKind::FocusPaneInPlace,
     ] {
         assert_eq!(stale(kind), None, "{kind:?}");
         assert!(selection_only(kind), "{kind:?}");
@@ -707,18 +708,47 @@ fn every_action_has_an_identity_relative_authoritative_postcondition() {
             after,
         );
     }
-    let mut after = before.clone();
-    after.panes[0].active = false;
-    after.panes[1].active = true;
-    check(
-        v1::TmuxActionKind::FocusPane,
-        v1::TmuxAction {
-            pane_id: "%2".into(),
-            ..Default::default()
-        },
-        Default::default(),
-        after,
+    // A focus is judged on its window being the one its workspace shows too.
+    let focus = v1::TmuxAction {
+        pane_id: "%2".into(),
+        ..Default::default()
+    };
+    let focused = v1::TmuxActionResult {
+        session_id: "$1".into(),
+        window_id: "@2".into(),
+        pane_id: "%2".into(),
+        ..Default::default()
+    };
+    assert!(
+        !action_postcondition(
+            v1::TmuxActionKind::FocusPane,
+            &focus,
+            &focused,
+            &before,
+            &before
+        ),
+        "the pane is active in its window, but the workspace still shows @1"
     );
+    let mut after = before.clone();
+    after.windows[0].active = false;
+    after.windows[1].active = true;
+    assert!(action_postcondition(
+        v1::TmuxActionKind::FocusPaneInPlace,
+        &focus,
+        &focused,
+        &before,
+        &before
+    ));
+    let mut moved = after.clone();
+    moved.panes[1].window_id = "@1".into();
+    assert!(!action_postcondition(
+        v1::TmuxActionKind::FocusPane,
+        &focus,
+        &focused,
+        &before,
+        &moved
+    ));
+    check(v1::TmuxActionKind::FocusPane, focus, focused, after);
     for kind in [
         v1::TmuxActionKind::ResizePaneLeft,
         v1::TmuxActionKind::ResizePaneRight,
@@ -1099,7 +1129,12 @@ fn ordinary_client_undo_never_reports_false_success() {
             pane_id: "%1".into(),
             ..Default::default()
         },
-        &Default::default(),
+        &v1::TmuxActionResult {
+            session_id: "$1".into(),
+            window_id: "@1".into(),
+            pane_id: "%1".into(),
+            ..Default::default()
+        },
         &before,
         &focus_undone,
     ));
@@ -1150,4 +1185,142 @@ fn a_window_rename_locks_the_name_before_setting_it() {
             "Release notes",
         ]
     );
+}
+
+/// A window linked into two sessions lists its pane under each, and a focus
+/// goes to the one in the session the caller named.
+#[test]
+fn a_focus_targets_the_pane_in_the_session_it_names() {
+    let mut snapshot = topology();
+    snapshot.panes.push(tmux_control::Pane {
+        session_id: "$2".into(),
+        ..pane("%2", "@2", true)
+    });
+    let target = |session: &str| {
+        focus_target(
+            &snapshot,
+            &v1::TmuxAction {
+                session_id: session.into(),
+                pane_id: "%2".into(),
+                ..Default::default()
+            },
+        )
+        .map(|pane| pane.session_id.clone())
+    };
+    assert_eq!(target("$2").as_deref(), Some("$2"));
+    assert_eq!(target("$1").as_deref(), Some("$1"));
+    assert_eq!(target("").as_deref(), Some("$1"), "named none");
+    assert_eq!(target("$9"), None, "the pane left the requested session");
+    let moved = v1::TmuxAction {
+        session_id: "$1".into(),
+        window_id: "@1".into(),
+        pane_id: "%2".into(),
+        ..Default::default()
+    };
+    assert!(focus_target(&snapshot, &moved).is_none());
+    let gone = v1::TmuxAction {
+        pane_id: "%9".into(),
+        ..Default::default()
+    };
+    assert!(focus_target(&snapshot, &gone).is_none());
+}
+
+#[test]
+fn focusing_in_the_shown_window_only_selects_the_pane() {
+    let mut snapshot = topology();
+    snapshot.windows.insert(
+        0,
+        tmux_control::Window {
+            session_id: "$2".into(),
+            ..window("@1", 0, false)
+        },
+    );
+    let mut command = std::process::Command::new("tmux");
+    configure_focus_pane(&mut command, &snapshot, &snapshot.panes[0]);
+    assert!(command.get_args().eq(["select-pane", "-t", "%1"]));
+}
+
+/// A tmux server of the test's own, on a private socket, with `/bin/sh` and
+/// a scratch home so no profile of the user's runs in its panes.
+struct PrivateTmux {
+    socket: String,
+    home: tempfile::TempDir,
+}
+
+impl PrivateTmux {
+    fn new(name: &str) -> Self {
+        Self {
+            socket: format!("ade-{name}-{}", std::process::id()),
+            home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new("tmux");
+        command
+            .args(["-L", &self.socket, "-f", "/dev/null"])
+            .env_remove("TMUX")
+            .env("SHELL", "/bin/sh")
+            .env("HOME", self.home.path());
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> String {
+        let output = self
+            .command()
+            .args(arguments)
+            .output()
+            .expect("tmux must be installed for this test");
+        assert!(
+            output.status.success(),
+            "tmux {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn show(&self, target: &str, format: &str) -> String {
+        self.run(&["display-message", "-p", "-t", target, format])
+    }
+}
+
+impl Drop for PrivateTmux {
+    fn drop(&mut self) {
+        let _ = self.command().arg("kill-server").output();
+    }
+}
+
+/// tmux on a private socket, for what only tmux decides: one focus, with no
+/// selection before it, leaves the pane's workspace on the pane's window and
+/// the pane active there.
+#[test]
+fn a_lone_focus_selects_the_window_of_a_pane_in_another_workspace() {
+    let tmux = PrivateTmux::new("focus-test");
+    tmux.run(&["new-session", "-d", "-s", "here"]);
+    tmux.run(&["new-session", "-d", "-s", "there"]);
+    // The first pane of `there`'s first window, which a split leaves inactive
+    // and a newer window takes off screen.
+    let target = tmux.show("there:", "#{pane_id}");
+    tmux.run(&["split-window", "-t", &target]);
+    tmux.run(&["new-window", "-t", "there:"]);
+    let session = tmux.show(&target, "#{session_id}");
+    let window = tmux.show(&target, "#{window_id}");
+    let shown = |session: &str| tmux.show(&format!("{session}:"), "#{window_id}");
+    assert_ne!(shown(&session), window);
+    assert_eq!(tmux.show(&target, "#{pane_active}"), "0");
+
+    let mut command = tmux.command();
+    configure_focus_pane(
+        &mut command,
+        &tmux_control::discover_with_socket_name(&tmux.socket).unwrap(),
+        &tmux_control::Pane {
+            id: target.clone(),
+            session_id: session.clone(),
+            ..pane("", &window, false)
+        },
+    );
+    assert!(command.status().unwrap().success());
+
+    assert_eq!(shown(&session), window);
+    assert_eq!(tmux.show(&target, "#{pane_active}"), "1");
 }
