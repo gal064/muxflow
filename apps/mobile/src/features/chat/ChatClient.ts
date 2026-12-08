@@ -73,12 +73,14 @@ const KEPT_ITEMS = 200;
 
 export class ChatClient {
   private readonly holders = new Map<string, number>();
-  /** Each OPEN belongs to one hold. Its snapshot arrives before its answer. */
-  private readonly opening = new Map<string, { hold: symbol }>();
+  /** The OPEN on its way per pane; a newer one replaces it, so an older answer does not clear it. */
+  private readonly opening = new Map<string, symbol>();
   /** Panes that asked for a fresh snapshot while an OPEN was on its way; it goes when that one is answered. */
   private readonly reopenWanted = new Set<string>();
   /** One token per hold of a pane, from its first holder to its last. */
   private readonly holds = new Map<string, symbol>();
+  /** A previous visit's CLOSE must be answered before another OPEN. A lost answer can be retried. */
+  private readonly closing = new Map<string, Promise<Response> | undefined>();
   private readonly retries = new Map<string, number>();
   /**
    * Chats no screen holds, least recently let go first, shaped as after a
@@ -130,10 +132,12 @@ export class ChatClient {
     this.dropUnsure(paneId);
     this.retries.delete(paneId);
     this.reopenWanted.delete(paneId);
+    // A screen that comes back before this OPEN is answered needs its own OPEN after the CLOSE.
+    this.opening.delete(paneId);
     const pane = this.pane(paneId);
     this.remove(paneId);
     if (!pane || pane.status === "gone") return;
-    this.fireAndForget(chatClose(this.target(pane)), "close", paneId);
+    this.close(pane);
     if (pane.status === "open") this.keep(pane);
   }
 
@@ -180,10 +184,31 @@ export class ChatClient {
     }
   }
 
+  private close(pane: ChatPane): void {
+    const id = pane.paneId;
+    const connection = this.live();
+    if (!connection || this.closing.get(id)) return;
+    const closing = connection.request(chatClose(this.target(pane)));
+    this.closing.set(id, closing);
+    closing.then(
+      () => {
+        if (this.closing.get(id) !== closing) return;
+        this.closing.delete(id);
+        this.open(id);
+      },
+      (error: unknown) => {
+        if (this.closing.get(id) !== closing) return;
+        this.log(`chat.close.failed pane=${id}`);
+        // Without an answer we cannot tell which visit a delayed snapshot belongs to.
+        this.closing.set(id, undefined);
+        this.onOpenRefused(id, error);
+      },
+    );
+  }
+
   /** Sends OPEN unless one is already on its way; the snapshot arrives as an event. */
   open(paneId: string): void {
-    const hold = this.holds.get(paneId);
-    if (!hold) return;
+    if (!this.holders.has(paneId)) return;
     if (this.opening.has(paneId)) {
       // Its snapshot may already be applied (it comes before the answer): ask again once answered.
       this.reopenWanted.add(paneId);
@@ -191,10 +216,14 @@ export class ChatClient {
     }
     const pane = this.pane(paneId);
     if (!pane || pane.status === "gone") return;
+    if (this.closing.has(paneId)) {
+      this.close(pane);
+      return;
+    }
     const connection = this.live();
     // Not connected: `onConnected` opens every held pane.
     if (!connection) return;
-    const token = { hold };
+    const token = Symbol(paneId);
     this.opening.set(paneId, token);
     this.log(`chat.open pane=${paneId} reason=${pane.revision === undefined ? "first" : "again"}`);
     connection.request(chatOpen(this.target(pane))).then(
@@ -207,9 +236,8 @@ export class ChatClient {
       (error: unknown) => {
         if (this.opening.get(paneId) !== token) return;
         this.opening.delete(paneId);
-        const reopen = this.reopenWanted.delete(paneId);
-        if (this.holds.get(paneId) === hold) this.onOpenRefused(paneId, error);
-        else if (reopen) this.open(paneId);
+        this.reopenWanted.delete(paneId);
+        this.onOpenRefused(paneId, error);
       },
     );
   }
@@ -250,10 +278,8 @@ export class ChatClient {
   }
 
   onEvent(event: ChatEvent): void {
-    // A fast revisit can still receive the earlier visit's snapshot. The new
-    // OPEN waits for that request to finish, so none of its events are current.
-    const opening = this.opening.get(event.paneId);
-    if (opening && opening.hold !== this.holds.get(event.paneId)) return;
+    // This includes full history replacements the host sent before it processed CLOSE.
+    if (this.closing.has(event.paneId)) return;
     const pane = this.pane(event.paneId);
     if (!pane || !this.holders.has(event.paneId) || pane.status === "gone") return;
     const outcome = applyChatEvent(pane, event);
@@ -269,6 +295,7 @@ export class ChatClient {
   /** Every reconnect is a new connection: subscriptions are per connection. */
   onConnected(): void {
     this.opening.clear();
+    this.closing.clear();
     this.reopenWanted.clear();
     const current = this.options.serverIdentity();
     if (current) this.dropKept(current);
@@ -317,6 +344,7 @@ export class ChatClient {
    */
   reset(): void {
     this.opening.clear();
+    this.closing.clear();
     this.reopenWanted.clear();
     this.kept.clear();
     for (const paneId of Object.keys(this.options.store.getState().panes)) this.dropUnsure(paneId);

@@ -870,7 +870,9 @@ No wire change. What the phone does, and where it departs from the mock:
   Retry; `chat_server_changed` ends the chat. The five chats let go most
   recently are kept in memory, unsubscribed: opened again on the same pane
   and tmux server, with no other agent session known in it, a chat shows
-  its newest 200 items at most until the fresh snapshot. Older pages can be
+  its newest 200 items at most until the fresh snapshot. If the previous
+  CLOSE is still in flight, its answer precedes the next OPEN so a snapshot
+  from the earlier visit cannot be mistaken for a fresh one. Older pages can be
   loaded again once the snapshot arrives. Stop waits for catch-up because
   the host interrupts the current turn. Edit and resend also waits, so the
   user can see which later messages it would remove.

@@ -153,6 +153,24 @@ describe("ChatClient", () => {
     expect(store.getState().panes[PANE]?.status).toBe("open");
   });
 
+  it("retries an unanswered CLOSE before accepting another visit's snapshot", async () => {
+    const { client, answers, actions } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    answers[ChatAction.CLOSE] = () => { throw new Error("Request timed out."); };
+    release();
+    client.acquire(PANE);
+    await flush();
+    expect(client.pane(PANE)?.status).toBe("error");
+    client.onEvent(snapshotEvent(17n, chatItems()));
+    expect(client.pane(PANE)?.revision).toBe(10n);
+    delete answers[ChatAction.CLOSE];
+    client.retry(PANE);
+    await flush();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.CLOSE, ChatAction.OPEN]);
+    expect(client.pane(PANE)?.resyncing).toBe(false);
+  });
+
   it("asks again for a snapshot wanted while an OPEN was still unanswered", async () => {
     const { client, actions, connection } = setup();
     const answers: (() => void)[] = [];
@@ -458,10 +476,14 @@ describe("ChatClient", () => {
 
     holdSnapshots();
     client.acquire(PANE);
-    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
     const kept = store.getState().panes[PANE]!;
     expect(kept).toMatchObject({ status: "open", resyncing: true, revision: 10n, outgoing: [] });
     expect(kept.items.map((item) => item.id)).toEqual(chatItems().map((item) => item.id));
+    // Even an unsolicited snapshot from the old subscription can be in transit.
+    client.onEvent(snapshotEvent(12n, [text("old", ChatItemKind.NOTICE, "Earlier visit")]));
+    expect(client.pane(PANE)).toBe(kept);
+    await flush();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
     // Changes before the snapshot are ignored; the snapshot replaces everything.
     client.onEvent(itemEvent(11n, text("late", ChatItemKind.NOTICE, "late")));
     expect(store.getState().panes[PANE]?.items).toBe(kept.items);
@@ -484,6 +506,7 @@ describe("ChatClient", () => {
     client.acquire(PANE);
     expect(client.pane(PANE)!.items).toEqual(items.slice(-200));
     expect(client.pane(PANE)!.olderCursor).toBe("");
+    await flush();
     client.onEvent(snapshotEvent(11n, chatItems(), { olderCursor: "fresh" }));
     expect(client.pane(PANE)!.olderCursor).toBe("fresh");
   });
