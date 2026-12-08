@@ -41,6 +41,11 @@ use super::{
 /// per token for every connection that has the chat open.
 const FLUSH: Duration = Duration::from_millis(50);
 const RETRY: Duration = Duration::from_millis(200);
+/// How often a chat that is starting looks for its socket between tries.
+/// Its agent was started just before, so the first try mostly comes before
+/// the socket is there. A try asks tmux; a look at the file costs next to
+/// nothing.
+const SOCKET_LOOK: Duration = Duration::from_millis(25);
 /// How long an agent that was just started has to listen.
 const START_WAIT: Duration = Duration::from_secs(45);
 /// How long an agent that stopped answering has to be back. Its socket goes
@@ -484,6 +489,24 @@ fn beside<D: Dialect>(shared: &Arc<Mutex<Shared<D>>>, job: D::Job) {
     });
 }
 
+/// Waits out the pause before the next try to reach the agent. A chat that
+/// is `starting`, with no socket yet, is tried again as soon as its socket is
+/// there.
+async fn until_retry(socket: &std::path::Path, starting: bool) {
+    let retry = tokio::time::sleep(RETRY);
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            () = &mut retry => return,
+            () = tokio::time::sleep(SOCKET_LOOK), if starting => {
+                if std::fs::symlink_metadata(socket).is_ok() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Titles the pane, and has every connection look at tmux again: a title
 /// alone is a change tmux tells nobody of.
 async fn retitle(key: &PaneKey, title: String) {
@@ -527,7 +550,7 @@ async fn drive<D: Dialect>(
                 break None;
             }
             listened |= listens;
-            let retry = tokio::time::sleep(RETRY);
+            let retry = until_retry(&socket, matches!(wait, Wait::Start) && !listens);
             tokio::pin!(retry);
             loop {
                 tokio::select! {
@@ -699,5 +722,25 @@ mod tests {
             messages.push(message);
         }
         assert_eq!(messages, ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"]);
+    }
+
+    #[tokio::test]
+    async fn a_starting_chat_is_tried_again_as_soon_as_its_socket_is_there() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("s.sock");
+        // There by the first look.
+        std::fs::write(&path, "").unwrap();
+        let started = Instant::now();
+        until_retry(&path, true).await;
+        assert!(started.elapsed() < RETRY, "{:?}", started.elapsed());
+
+        // A link that was lost is looked for again at the usual pace.
+        let started = Instant::now();
+        until_retry(&path, false).await;
+        assert!(started.elapsed() >= RETRY);
+        // So is a chat whose socket never comes.
+        let started = Instant::now();
+        until_retry(&directory.path().join("none.sock"), true).await;
+        assert!(started.elapsed() >= RETRY);
     }
 }
