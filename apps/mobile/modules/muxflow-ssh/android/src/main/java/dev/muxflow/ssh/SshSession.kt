@@ -178,7 +178,15 @@ internal class SshTransport(
     }
     SshSecurity.ensureBouncyCastle()
     verifierReason = null
-    val fresh = SSHClient(DefaultConfig().apply { keepAliveProvider = KeepAliveProvider.KEEP_ALIVE })
+    val fresh = object : SSHClient(DefaultConfig().apply { keepAliveProvider = KeepAliveProvider.KEEP_ALIVE }) {
+      // sshj leaves Nagle on. Off, as OpenSSH does for interactive sessions: otherwise a keystroke
+      // or credit ack waits behind an earlier unacknowledged small packet for up to a round trip.
+      // Set on the connected socket before the handshake that onConnect runs.
+      override fun onConnect() {
+        socket.tcpNoDelay = true
+        super.onConnect()
+      }
+    }
     try {
       fresh.addHostKeyVerifier(hostKeyVerifier(connectionId, trustedFingerprint))
       fresh.connectTimeout = CONNECT_TIMEOUT_MS

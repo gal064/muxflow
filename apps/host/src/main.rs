@@ -26,8 +26,26 @@ mod remote_helper;
 mod service;
 mod voice_cli;
 
+fn main() -> anyhow::Result<()> {
+    // glibc gives each thread that allocates its own arena, up to eight per
+    // core, and an arena never returns what it freed below one live object.
+    // The daemon runs bursty work (a chat's history read) on many
+    // blocking-pool threads at once, so over days most of its memory was
+    // freed pages held in those arenas. With two, freed space is reused
+    // instead of spread over a heap per thread, and the periodic trim in
+    // `daemon::run` hands back the rest. Set before the runtime starts any
+    // thread: glibc reads the limit once, when the first thread needs an
+    // arena. The short-lived subcommands keep glibc's default.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::args().nth(1).as_deref() == Some("daemon") {
+        // SAFETY: takes no pointers, and no other thread exists yet.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("daemon") => {
             let outcome =
