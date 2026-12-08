@@ -641,6 +641,59 @@ pub fn write_codex_config_skipped_log(reason: &str) {
     eprintln!("{line}");
 }
 
+/// Names what became of an agent that Chat mode would start again as a chat:
+/// why it was left in its terminal, why its start as a chat failed, or that
+/// it was started. Without it a switch that did not happen cannot be told
+/// from one that was never tried.
+///
+/// `pane_id` is tmux's own ordinal and `adapter_id` an adapter's fixed id;
+/// `trigger` and `outcome` are fixed classes of this crate's, and the two
+/// ages are durations, so no command line, path or text is in this line.
+pub fn write_chat_conversion_log(
+    pane_id: &str,
+    adapter_id: &str,
+    trigger: &str,
+    outcome: &str,
+    agent_age: Option<Duration>,
+    chat_mode_age: Option<Duration>,
+) {
+    eprintln!(
+        "{}",
+        chat_conversion_line(
+            now_epoch_millis(),
+            pane_id,
+            adapter_id,
+            trigger,
+            outcome,
+            agent_age,
+            chat_mode_age
+        )
+    );
+}
+
+fn chat_conversion_line(
+    at_unix_millis: i64,
+    pane_id: &str,
+    adapter_id: &str,
+    trigger: &str,
+    outcome: &str,
+    agent_age: Option<Duration>,
+    chat_mode_age: Option<Duration>,
+) -> String {
+    serde_json::json!({
+        "atUnixMillis": at_unix_millis,
+        "subsystem": "host_daemon",
+        "event": "chatConversion",
+        "paneId": pane_id,
+        "adapterId": adapter_id,
+        "trigger": trigger,
+        "outcome": outcome,
+        "agentAgeMs": agent_age.map(whole_millis),
+        "chatModeAgeMs": chat_mode_age.map(whole_millis),
+    })
+    .to_string()
+}
+
 /// How long an ordered control operation may run before it is worth retaining.
 const SLOW_ORDERED_REQUEST_THRESHOLD: Duration = Duration::from_millis(250);
 
@@ -3124,6 +3177,22 @@ mod tests {
         assert_same_json(
             serialized,
             r#"{"atUnixMillis":1700000000000,"event":"connectionEnded","lifetimeMs":9000,"msSinceLastClientFrame":120,"msSinceLastHostFrame":7,"reason":"writer-deadline","subsystem":"host_daemon"}"#,
+        );
+    }
+
+    #[test]
+    fn the_chat_conversion_line_carries_only_fixed_classes_and_ages() {
+        assert_same_json(
+            chat_conversion_line(
+                1_700_000_000_000,
+                "%7",
+                "claude-code",
+                "seen",
+                "declined",
+                Some(Duration::from_millis(12_000)),
+                None,
+            ),
+            r#"{"adapterId":"claude-code","agentAgeMs":12000,"atUnixMillis":1700000000000,"chatModeAgeMs":null,"event":"chatConversion","outcome":"declined","paneId":"%7","subsystem":"host_daemon","trigger":"seen"}"#,
         );
     }
 

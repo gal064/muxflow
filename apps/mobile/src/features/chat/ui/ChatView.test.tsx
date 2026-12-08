@@ -424,17 +424,18 @@ describe("phone chat mocks", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(connection.of(Operation.VOICE_SESSION)).toHaveLength(0);
       const reply = "Added a boxed-output fixture. All fourteen link tests pass.";
-      await controller.speakReply(reply, 1_767_225_660_000);
+      await controller.syncChatReply(true, "a", reply, 1_767_225_660_000);
       const message = voiceStore.getState().sessions["chat-voice-test"]!.messages.at(-1)!;
       expect(message.fileUri).toBeDefined();
       // Auto-played: replies are read aloud in voice mode.
       expect(player.calls).toContain("play");
 
-      const pane = paneFrom([snapshotEvent(5n, [text("q", ChatItemKind.USER, "Add the fixture and run the tests."), text("a", ChatItemKind.ASSISTANT, reply)])]);
+      const pane = paneFrom([snapshotEvent(5n, [text("q", ChatItemKind.USER, "Add the fixture and run the tests."), text("a", ChatItemKind.ASSISTANT, reply), text("notice", ChatItemKind.NOTICE, "A later notice.")])]);
       const calls = newCalls();
       const stops: string[] = [];
       const voice = {
         status: null,
+        replyItemId: message.chatItemId,
         reply: <ChatReplyRow controller={controller} message={message} />,
         pane: <ChatVoicePane controller={controller} hint="" onKeyboard={() => stops.push("keyboard")} onStop={() => stops.push("stop")} onTipDone={() => stops.push("tipDone")} phase="idle" stopping={false} tip working />,
         ready: true,
@@ -451,10 +452,11 @@ describe("phone chat mocks", () => {
       expect(stops).toContain("tipDone");
       byLabel(view, /^Playback speed /);
       expect(byLabel(view, "Autoplay replies").props.accessibilityRole).toBe("switch");
-      // The reply's player is the conversation's last row, without a speed of its own.
-      const last = listOf(view).children.at(-1);
+      // The audio belongs in the answer's cell even with a notice after it.
       const row = byLabel(view, "Reply read aloud");
-      expect(typeof last === "object" && within(row, last)).toBe(true);
+      const answer = view.root.find((node) => node.props.source === reply);
+      expect(view.root.findAll((node) => isHost(node, "Pressable") && within(answer, node) && within(row, node))).toHaveLength(1);
+      expect(textOf(view.toJSON()).indexOf(reply)).toBeLessThan(textOf(view.toJSON()).indexOf("A later notice."));
       expect(row.findAll((node) => typeof node.props.accessibilityLabel === "string" && node.props.accessibilityLabel.startsWith("Playback speed"))).toHaveLength(0);
       expect(allByLabel(view, "Message")).toHaveLength(0);
       byLabel(view, /^Pause reply|^Play reply/);
@@ -462,6 +464,28 @@ describe("phone chat mocks", () => {
       press(byLabel(view, "Stop the agent"));
       press(byLabel(view, "Keyboard"));
       expect(stops).toEqual(["tipDone", "stop", "keyboard"]);
+      // Even if React still has the old voice state, the timeline hides it on send and under another answer.
+      const sending = { ...pane, outgoing: [{ id: "u2", text: "Again?", acked: false }] };
+      rerender(view, <Harness calls={calls} pane={sending} voice={voice} voiceMode />);
+      expect(allByLabel(view, "Reply read aloud")).toHaveLength(0);
+      const answered = { ...pane, items: [...pane.items, text("u2", ChatItemKind.USER, "Again?"), text("a2", ChatItemKind.ASSISTANT, "Second.")] };
+      rerender(view, <Harness calls={calls} pane={answered} voice={voice} voiceMode />);
+      expect(allByLabel(view, "Reply read aloud")).toHaveLength(0);
+
+      connection.answer(Operation.VOICE_SPEAK, () => speechResponse(new Uint8Array(), "Second."));
+      const synthesis = controller.syncChatReply(true, "a2", "Second.", 1_767_225_720_000);
+      const drawAudio = () => {
+        const current = voiceStore.getState().sessions[controller.sessionKey]!.messages.at(-1)!;
+        const parts = { ...voice, replyItemId: current.chatItemId, reply: <ChatReplyRow controller={controller} message={current} /> };
+        rerender(view, <Harness calls={calls} pane={answered} voice={parts} voiceMode />);
+      };
+      drawAudio();
+      expect(textOf(view.toJSON())).toContain("Preparing audio…");
+      expect(allByLabel(view, "Retry synthesizing this reply")).toHaveLength(0);
+      await synthesis;
+      drawAudio();
+      byLabel(view, "Retry synthesizing this reply");
+      expect(textOf(view.toJSON())).toContain("Audio unavailable");
       controller.dispose();
     } finally {
       vi.useRealTimers();
