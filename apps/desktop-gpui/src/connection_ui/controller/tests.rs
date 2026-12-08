@@ -2851,6 +2851,34 @@ fn a_terminal_desktop_opens_a_terminal_host_at_once_and_saves_the_choice(cx: &mu
     assert_eq!(harness.fake.state().mode_requests.len(), 1);
 }
 
+#[gpui_kit::test]
+fn a_late_background_save_preserves_a_newer_explicit_choice(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    cx.update(|cx| {
+        crate::chat::start(
+            harness.controller.clone(),
+            Arc::new(harness.fake.clone()),
+            cx,
+        )
+    });
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("terminal"), state_frame("connected")],
+    );
+    let initialization = harness.fake.state().mode_answers.remove(0);
+    cx.update(|cx| crate::chat::set_agent_mode(true, cx));
+    answer_mode(&harness, cx, ChatAgentMode::Chat);
+    initialization
+        .send(Ok(desktop_core::connection::chat::ChatResponse {
+            mode: ChatAgentMode::Terminal.into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(crate::chat::agent_mode("remote-a", cx), Some(true)));
+}
+
 /// Terminal may mean unset, and a desktop preferring Chat would set it: the
 /// first answer still comes before the client.
 #[gpui_kit::test]

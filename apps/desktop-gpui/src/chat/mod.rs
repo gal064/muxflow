@@ -341,6 +341,9 @@ fn finish_mode_change(
         modes.remembered_change = change.serial;
         settings::remember_agent_mode(chat, cx);
     }
+    controller.update(cx, |controller, _| {
+        controller.agent_mode_saved(&change.profile_id)
+    });
     Ok(())
 }
 

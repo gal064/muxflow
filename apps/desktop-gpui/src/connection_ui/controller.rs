@@ -2021,6 +2021,18 @@ impl ConnectionController {
         }
     }
 
+    /// A successful explicit choice supersedes any pending first-run answer.
+    pub(crate) fn agent_mode_saved(&mut self, profile_id: &str) {
+        if let Some(bridge) = self
+            .runtimes
+            .get_mut(profile_id)
+            .and_then(|host| host.bridge.as_mut())
+        {
+            bridge.mode_saved = true;
+            bridge.mode_pending = false;
+        }
+    }
+
     /// Finishes the host's first-run preference before exposing a writable
     /// client, unless its answer is already known. The host atomically keeps
     /// any saved choice, including a choice made by another desktop, and only
