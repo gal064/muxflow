@@ -215,7 +215,7 @@ pub fn agent_mode(profile_id: &str, cx: &App) -> Option<bool> {
         .or_else(|| modes.chat.get(profile_id).copied())
 }
 
-/// The connection handshake's effective mode, before its client is writable.
+/// The host's answer to initializing its agent mode as a connection opens.
 pub(crate) fn host_mode_received(profile_id: &str, chat: bool, cx: &mut App) {
     cx.default_global::<AgentModes>()
         .chat
@@ -223,7 +223,7 @@ pub(crate) fn host_mode_received(profile_id: &str, chat: bool, cx: &mut App) {
 }
 
 /// The `agentMode` of an agent snapshot.
-fn snapshot_mode(payload: &str) -> Option<bool> {
+pub(crate) fn snapshot_mode(payload: &str) -> Option<bool> {
     let snapshot: serde_json::Value = serde_json::from_str(payload).ok()?;
     match snapshot.get("agentMode")?.as_str()? {
         "chat" => Some(true),

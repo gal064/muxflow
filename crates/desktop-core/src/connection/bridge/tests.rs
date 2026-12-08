@@ -180,6 +180,20 @@ fn stable_connection_resets_the_backoff_run() {
     assert_eq!(next_reconnect_attempt(9, Some(STABLE_CONNECTION_RESET)), 1);
 }
 
+/// Only the first retry of a run skips the wait: a host that fails again at
+/// once, or soon after it connected, waits before the next.
+#[test]
+fn only_the_first_retry_of_a_run_is_immediate() {
+    let first = next_reconnect_attempt(0, None);
+    assert_eq!(reconnect_delay_millis("client-a", first), 0);
+    let after_a_long_link = next_reconnect_attempt(4, Some(STABLE_CONNECTION_RESET));
+    assert_eq!(reconnect_delay_millis("client-a", after_a_long_link), 0);
+    for connected_for in [None, Some(Duration::from_millis(50))] {
+        let second = next_reconnect_attempt(first, connected_for);
+        assert!(reconnect_delay_millis("client-a", second) >= 800);
+    }
+}
+
 const TEST_EPOCH: u64 = 7;
 
 fn os_pipe() -> (File, File) {
