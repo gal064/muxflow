@@ -10,10 +10,10 @@ vi.mock("../voice/useVoiceMode", () => ({ useVoiceMode: () => ({ controller }) }
 vi.mock("./chatRuntime", () => ({}));
 vi.mock("../../session/connectionManager", () => ({}));
 
-function Screen({ pane, focused = true }: { pane: ChatPane; focused?: boolean }) {
+function Screen({ pane, focused = true, connected = true }: { pane: ChatPane; focused?: boolean; connected?: boolean }) {
   useChatVoice({
     pane, focused, paneId: PANE, sessionId: "$1", serverIdentity: SERVER,
-    voiceMode: true, connected: true, stopping: false,
+    voiceMode: true, connected, stopping: false,
     onStop() {}, onKeyboard() {}, dictate: async () => {},
   });
   return null;
@@ -32,6 +32,13 @@ it("speaks only a turn seen working on this visit, including across a reconnect"
   rerender(view, <Screen pane={working} />);
   rerender(view, <Screen focused={false} pane={working} />);
   rerender(view, <Screen focused={false} pane={idle} />);
+  rerender(view, <Screen pane={idle} />);
+  expect(controller.speakReply).not.toHaveBeenCalled();
+
+  rerender(view, <Screen pane={working} />);
+  rerender(view, <Screen focused={false} connected={false} pane={working} />);
+  rerender(view, <Screen connected={false} pane={working} />);
+  rerender(view, <Screen pane={kept} />);
   rerender(view, <Screen pane={idle} />);
   expect(controller.speakReply).not.toHaveBeenCalled();
 

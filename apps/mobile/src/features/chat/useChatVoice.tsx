@@ -68,7 +68,7 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
       previousTurn.current = ChatTurnState.UNSPECIFIED;
       return;
     }
-    if (!hasCurrentSnapshot(pane)) return;
+    if (!connected || !hasCurrentSnapshot(pane)) return;
     const before = previousTurn.current;
     previousTurn.current = turnOf(pane);
     if (!voiceMode || !controller || controller.isDisposed) return;
@@ -76,7 +76,7 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
     if (!spoken) return;
     lastSpoken.current = spoken.id;
     void controller.speakReply(spoken.text, Number(spoken.atUnixMillis) || Date.now());
-  }, [controller, focused, pane, voiceMode]);
+  }, [connected, controller, focused, pane, voiceMode]);
 
   return parts;
 }
