@@ -41,6 +41,11 @@ use super::{
 /// per token for every connection that has the chat open.
 const FLUSH: Duration = Duration::from_millis(50);
 const RETRY: Duration = Duration::from_millis(200);
+/// How often a chat that is starting looks for its socket between tries.
+/// Its agent was started just before, so the first try mostly comes before
+/// the socket is there. A try asks tmux; a look at the file costs next to
+/// nothing.
+const SOCKET_LOOK: Duration = Duration::from_millis(25);
 /// How long an agent that was just started has to listen.
 const START_WAIT: Duration = Duration::from_secs(45);
 /// How long an agent that stopped answering has to be back. Its socket goes
@@ -102,8 +107,9 @@ pub(super) trait Dialect: Sized + Send + 'static {
     fn run(job: Self::Job) -> Self::Done;
     fn done(&mut self, done: Self::Done, out: &mut Out<Self::Job>);
 
-    /// The agent is listening. `tag` is the pane's as it was just read.
-    fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>);
+    /// The socket is connected. An optional job needs the agent process:
+    /// run it when that process is visible, or before applying its first message.
+    fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>) -> Option<Self::Job>;
     fn message(&mut self, message: &str, out: &mut Out<Self::Job>);
     fn command(
         &mut self,
@@ -511,6 +517,24 @@ fn beside<D: Dialect>(shared: &Arc<Mutex<Shared<D>>>, job: D::Job) {
     });
 }
 
+/// Waits out the pause before the next try to reach the agent. A chat that
+/// is `starting`, with no socket yet, is tried again as soon as its socket is
+/// there.
+async fn until_retry(socket: &std::path::Path, starting: bool) {
+    let retry = tokio::time::sleep(RETRY);
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            () = &mut retry => return,
+            () = tokio::time::sleep(SOCKET_LOOK), if starting => {
+                if std::fs::symlink_metadata(socket).is_ok() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Titles the pane, and has every connection look at tmux again: a title
 /// alone is a change tmux tells nobody of.
 async fn retitle(key: &PaneKey, title: String) {
@@ -554,7 +578,7 @@ async fn drive<D: Dialect>(
                 break None;
             }
             listened |= listens;
-            let retry = tokio::time::sleep(RETRY);
+            let retry = until_retry(&socket, matches!(wait, Wait::Start) && !listens);
             tokio::pin!(retry);
             loop {
                 tokio::select! {
@@ -610,8 +634,27 @@ async fn drive<D: Dialect>(
                 return;
             }
         }
-        if with(&shared, |dialect, out| dialect.connected(&tag, out)).is_none() {
+        let Some((mut first_message_job, _)) =
+            with(&shared, |dialect, out| dialect.connected(&tag, out))
+        else {
             return;
+        };
+        // On a daemon restart the agent is usually already there. Its
+        // transcript can be read even if it never answers initialize.
+        if let Some(job) = first_message_job.take() {
+            let pid = tag.pid;
+            let running = blocking(move || {
+                super::convert::find_any_agent(&super::processes::system(), pid)
+                    .is_some_and(|(kind, _)| kind == adapter_id)
+            })
+            .await;
+            if running == Some(true) {
+                if with(&shared, |_, out| out.job(job)).is_none() {
+                    return;
+                }
+            } else {
+                first_message_job = Some(job);
+            }
         }
         let linked = Instant::now();
 
@@ -652,7 +695,16 @@ async fn drive<D: Dialect>(
                 },
                 inbound = link.inbound.recv() => match inbound {
                     Some(Inbound::Message(message)) => {
-                        with(&shared, |dialect, out| dialect.message(&message, out))
+                        let done = match first_message_job.take() {
+                            Some(job) => blocking(move || D::run(job)).await,
+                            None => None,
+                        };
+                        with(&shared, |dialect, out| {
+                            if let Some(done) = done {
+                                dialect.done(done, out);
+                            }
+                            dialect.message(&message, out);
+                        })
                     }
                     Some(Inbound::Ping(payload)) => {
                         if !link.write(&websocket::pong(&payload)).await {
@@ -734,5 +786,25 @@ mod tests {
             messages,
             ["{\"a\":1}", "{\"b\":2}", large.as_str(), "{\"c\":3}"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_starting_chat_is_tried_again_as_soon_as_its_socket_is_there() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("s.sock");
+        // There by the first look.
+        std::fs::write(&path, "").unwrap();
+        let started = Instant::now();
+        until_retry(&path, true).await;
+        assert!(started.elapsed() < RETRY, "{:?}", started.elapsed());
+
+        // A link that was lost is looked for again at the usual pace.
+        let started = Instant::now();
+        until_retry(&path, false).await;
+        assert!(started.elapsed() >= RETRY);
+        // So is a chat whose socket never comes.
+        let started = Instant::now();
+        until_retry(&directory.path().join("none.sock"), true).await;
+        assert!(started.elapsed() >= RETRY);
     }
 }

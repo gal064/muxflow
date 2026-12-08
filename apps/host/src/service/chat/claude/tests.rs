@@ -497,12 +497,17 @@ async fn the_recorded_session_reads_as_the_conversation_it_was() {
 
     // The agent is reached. Its session has said nothing yet.
     replay.connect(&tag(SESSION, ""));
-    assert!(matches!(replay.jobs.as_slice(), [Job::History { session, .. }] if session == SESSION));
-    replay.done(Done::History(history::load(empty.path(), SESSION, "")));
+    assert!(
+        replay.jobs.is_empty(),
+        "the pipe can listen before Claude starts"
+    );
     assert_eq!(
         replay.client.state.connection,
         i32::from(Connection::Connecting)
     );
+    replay.play(&mut lines, "@initialize");
+    assert!(matches!(replay.jobs.as_slice(), [Job::History { session, .. }] if session == SESSION));
+    replay.done(Done::History(history::load(empty.path(), SESSION, "")));
     replay.play(&mut lines, "@get_settings");
     replay.client.assert_settled();
     assert!(replay.client.state.history_complete);
@@ -1607,6 +1612,7 @@ fn a_fork_with_nothing_said_in_it_shows_its_source_up_to_the_cut() {
         },
         ..tag(copy, "")
     });
+    replay.agent(STREAM.lines().next().unwrap());
     assert!(matches!(
         replay.jobs.as_slice(),
         [Job::History { session, copied: Some((source, cut)), .. }]
@@ -1615,6 +1621,7 @@ fn a_fork_with_nothing_said_in_it_shows_its_source_up_to_the_cut() {
     // A plain resume copies nothing.
     let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
     replay.connect(&tag(SESSION, ""));
+    replay.agent(STREAM.lines().next().unwrap());
     assert!(matches!(
         replay.jobs.as_slice(),
         [Job::History { copied: None, .. }]

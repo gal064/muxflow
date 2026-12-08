@@ -58,6 +58,7 @@ export interface ChatViewProps {
   attach?: Pick<ChatAttachments, "entries" | "choose" | "remove"> | undefined;
   /** A send, answer or option change is on its way. */
   busy: boolean;
+  retryingReplacement?: boolean;
   onSend: () => void;
   onStop: () => void;
   /** Stop was pressed and the turn has not stopped yet. */
@@ -239,7 +240,7 @@ export function ChatView(props: ChatViewProps) {
           onSend={props.onSend}
           onStop={props.onStop}
           sending={props.busy}
-          sideQuestion={props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
+          sideQuestion={!props.retryingReplacement && props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
           stopping={props.stopping || !usable || !hasCurrentSnapshot(pane)}
           waiting={pending !== undefined}
           working={working}

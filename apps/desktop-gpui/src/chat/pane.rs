@@ -1170,13 +1170,6 @@ impl ChatPane {
             self.attachments
                 .retain(|attachment| !resend.chips.contains(&attachment.id));
         }
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|id| self.chat.item(id).is_none())
-        {
-            self.editing = None;
-        }
         let pending = self.pending().map(|request| request.request_id.as_str());
         let drafted = self.answer.as_ref().map(|draft| draft.request_id.as_str()) == pending;
         let answered = self.answering.as_deref() == pending;
@@ -1483,6 +1476,9 @@ impl ChatPane {
 
     /// Why nothing at all can be asked of the agent now.
     pub(super) fn agent_refusal(&self) -> Option<&'static str> {
+        if self.ending {
+            return Some("Returning to the terminal…");
+        }
         if !self.is_live() {
             return Some("The host is not connected.");
         }
@@ -1640,7 +1636,15 @@ impl ChatPane {
         self.notice = None;
         // A side question goes to a fork, so the turn here need not be idle.
         // It takes the text alone: the files wait for the next message.
-        let side = slash::side_question(&self.chat.catalog, &text).map(str::to_owned);
+        let retry = self
+            .resend
+            .as_ref()
+            .is_some_and(|resend| resend.text == text);
+        let side = if self.editing.is_none() && !retry {
+            slash::side_question(&self.chat.catalog, &text).map(str::to_owned)
+        } else {
+            None
+        };
         // Sent while a file uploads, it goes once the last is up; whatever
         // stops it then is said then.
         if side.is_none() && self.send_refusal().is_none() && self.waits_for_uploads() {
@@ -1759,7 +1763,7 @@ impl ChatPane {
         // Before any added since, as the text goes before what was typed.
         let added = std::mem::replace(&mut self.attachments, attachments);
         self.attachments.extend(added);
-        if let Some(item_id) = editing.filter(|id| self.chat.item(id).is_some()) {
+        if let Some(item_id) = editing {
             self.editing = Some(item_id);
         }
         self.refused(error, cx);
