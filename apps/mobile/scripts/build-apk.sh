@@ -23,6 +23,11 @@ if [[ "${CI:-}" == true ]]; then
   # and 2 GiB of heap ran out while merging dex. Out of memory has to end the
   # JVM: otherwise Gradle hangs waiting for its dead workers until the timeout.
   gradle_args+=(--no-daemon --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+ExitOnOutOfMemoryError")
+  if [[ "$APK_VARIANT" == release ]]; then
+    # Published APKs run on phones, which are all ARM. Compiling the native
+    # code for the two x86 emulator ABIs as well doubled the release build.
+    gradle_args+=(-PreactNativeArchitectures=armeabi-v7a,arm64-v8a)
+  fi
 fi
 (cd android && ./gradlew "${gradle_args[@]}")
 

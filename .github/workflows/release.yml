@@ -169,12 +169,31 @@ jobs:
       MUXFLOW_NOTARY_KEY_ID: ${{ secrets.MUXFLOW_NOTARY_KEY_ID }}
       MUXFLOW_NOTARY_ISSUER: ${{ secrets.MUXFLOW_NOTARY_ISSUER }}
       MUXFLOW_RELEASE_TAG: ${{ github.ref_name }}
+      # The package's Rust build, cached: see the macos-package job in
+      # ci-full.yml, which keeps this cache warm from main. Its env must match
+      # this job's (Swatinem/rust-cache hashes every CARGO_* and RUST* variable
+      # into the key), or a release misses the cache and builds cold.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/work/cache/release-target/macos
+      VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
+      VENDOR_BUILD_PROFILE: release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: rustup show active-toolchain || rustup toolchain install
+      # Only main writes this cache (its nightly ci-full run); a tag reads it.
+      # Pinned to a commit (what v2 pointed at): it runs in the signing job.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: v1-rust
+          shared-key: macos-package
+          key: vendor-${{ hashFiles('vendor/**') }}
+          workspaces: ". -> tmp/work/cache/release-target/macos"
+          cache-directories: ${{ env.VENDOR_BUILD_STORE }}
+          save-if: false
+      - name: Restore the vendor crates' build output
+        run: .github/scripts/vendor-build-cache.sh restore
       # The packages' licence notices (release/third-party-licenses.mjs). Same pin
       # there. The action is pinned to a commit (v2.88.0): it runs in the signing job.
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
