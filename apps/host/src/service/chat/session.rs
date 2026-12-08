@@ -384,6 +384,9 @@ async fn read_lines(mut read: OwnedReadHalf, sender: mpsc::Sender<Inbound>) {
             if !std::mem::take(&mut skipping) {
                 let message = String::from_utf8_lossy(&line).trim_end().to_owned();
                 line.clear();
+                if line.capacity() > websocket::MAX_KEPT_READ_BYTES {
+                    line = Vec::new();
+                }
                 if !message.is_empty() && sender.send(Inbound::Message(message)).await.is_err() {
                     return;
                 }
@@ -713,6 +716,10 @@ mod tests {
         tokio::spawn(async move {
             server.write_all(b"{\"a\":1}\n\n{\"b\":").await.unwrap();
             server.write_all(b"2}\r\n").await.unwrap();
+            // Past the room a line keeps, and still read whole.
+            let large = vec![b'w'; 2 * websocket::MAX_KEPT_READ_BYTES];
+            server.write_all(&large).await.unwrap();
+            server.write_all(b"\n").await.unwrap();
             let long = vec![b'x'; MAX_MESSAGE_BYTES + 10];
             server.write_all(&long).await.unwrap();
             server.write_all(b"\n{\"c\":3}\n").await.unwrap();
@@ -721,7 +728,11 @@ mod tests {
         while let Some(Inbound::Message(message)) = inbound.recv().await {
             messages.push(message);
         }
-        assert_eq!(messages, ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"]);
+        let large = "w".repeat(2 * websocket::MAX_KEPT_READ_BYTES);
+        assert_eq!(
+            messages,
+            ["{\"a\":1}", "{\"b\":2}", large.as_str(), "{\"c\":3}"]
+        );
     }
 
     #[tokio::test]

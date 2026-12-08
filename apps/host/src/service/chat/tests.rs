@@ -1853,6 +1853,25 @@ async fn what_a_provider_publishes_is_bounded_and_numbered() {
     assert_eq!(appended, streamed);
 }
 
+/// A history's items are kept as they were cut, so what was cut off must not
+/// stay allocated behind them.
+#[test]
+fn a_cut_item_holds_only_what_it_keeps() {
+    let mut item = item("t1", v1::ChatItemKind::Tool, "");
+    item.text = "x".repeat(4 * MAX_ITEM_TEXT_BYTES);
+    item.tool = Some(v1::ChatTool {
+        detail: "é".repeat(MAX_DETAIL_BYTES),
+        output_preview: "y".repeat(64 * MAX_OUTPUT_PREVIEW_BYTES),
+        ..Default::default()
+    });
+    assert!(bound_item(&mut item));
+    let tool = item.tool.as_ref().unwrap();
+    for text in [&item.text, &tool.detail, &tool.output_preview] {
+        assert!(text.len() <= MAX_ITEM_TEXT_BYTES);
+        assert!(text.capacity() < text.len() + 1024, "{}", text.capacity());
+    }
+}
+
 /// What a publish answers is the title its pane is to be given: nothing
 /// else sets one on a chat's pane.
 #[tokio::test]

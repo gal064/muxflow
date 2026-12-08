@@ -55,7 +55,7 @@ export function reconnectingNotificationText(label: string): string {
   return `Reconnecting to ${label}`;
 }
 
-/** §7.2's backoff, so the strip can count the same seconds down. */
+/** §7.2's backoff, so the strip can count the same seconds down. The first try goes at once. */
 export function backoffSeconds(attempt: number): number {
-  return Math.min(2 ** Math.max(0, attempt - 1), 30);
+  return attempt <= 1 ? 0 : Math.min(2 ** (attempt - 1), 30);
 }

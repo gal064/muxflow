@@ -1318,12 +1318,15 @@ fn title_line(text: &str, max_chars: usize) -> Option<String> {
 }
 
 /// Cuts `text` to at most `limit` bytes, on a character boundary. True when it
-/// cut anything.
+/// cut anything. What was cut off is freed: a history's items go into the pane's
+/// timeline as they were cut, and a 1 MB tool result cut to its preview would
+/// otherwise hold the whole megabyte for as long as the pane lives.
 fn cut(text: &mut String, limit: usize) -> bool {
     if text.len() <= limit {
         return false;
     }
     text.truncate(text.floor_char_boundary(limit));
+    text.shrink_to_fit();
     true
 }
 
