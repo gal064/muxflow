@@ -470,7 +470,7 @@ mod tests {
         };
 
         assert_eq!(outcome(request(Action::Open, OLD, PANE)), Ok(()));
-        assert_eq!(snapshot().items.len(), 200);
+        assert_eq!(snapshot().items.len(), 50);
         assert_eq!(outcome(send(OLD, PANE)), Ok(()));
         // Another server's pane, and a pane this server does not have.
         assert_eq!(outcome(send(NEW, PANE)), Err("chat_server_changed"));
@@ -488,7 +488,7 @@ mod tests {
         // message sent to the old one.
         assert_eq!(outcome(request(Action::Open, NEW, PANE)), Ok(()));
         let reopened = snapshot();
-        assert_eq!(reopened.items.len(), 200);
+        assert_eq!(reopened.items.len(), 50);
         assert!(reopened.items.iter().all(|item| item.id != "m1"));
         assert_eq!(outcome(send(NEW, PANE)), Ok(()));
 

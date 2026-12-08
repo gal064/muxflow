@@ -51,14 +51,24 @@ use provider::{Change, ChatProvider, ChatSession, ChatSink};
 pub(crate) use provider::{ChatError, SessionCommand};
 pub(crate) use terminal_commands::terminal_commands;
 
-/// The most items one snapshot or one older page carries.
+/// The most items one older page carries.
 const MAX_PAGE_ITEMS: usize = 200;
 /// How long an ended chat's agent has to go: `chat-pipe` gives it three
 /// seconds before it kills it.
 const END_WAIT: Duration = Duration::from_secs(5);
-/// The most a snapshot's or a page's items weigh, so the frame that carries
-/// them stays far under `MAX_FRAME_BYTES`. One item always fits.
+/// The most a page's items weigh, so the frame that carries them stays far
+/// under `MAX_FRAME_BYTES`. One item always fits.
 const MAX_PAGE_BYTES: usize = 1024 * 1024;
+/// The most items a snapshot carries, and the most they weigh: less than a
+/// page. A chat shows nothing until its snapshot is in, and everything else
+/// on the connection, a terminal's echo too, comes after it, so on a slow
+/// link a smaller one is a chat that shows sooner. The clients load the pages
+/// before it on their own while the top of the chat is in view, and a short
+/// snapshot leaves it in view. One item always fits. It reaches further back,
+/// as far as a page would, for the user's newest message: the clients time a
+/// running turn, and count its steps, from it.
+const MAX_SNAPSHOT_ITEMS: usize = 50;
+const MAX_SNAPSHOT_BYTES: usize = 128 * 1024;
 /// The most text one item holds; text past it is dropped.
 const MAX_ITEM_TEXT_BYTES: usize = 256 * 1024;
 /// The most of a tool's output an item carries.
@@ -551,7 +561,7 @@ impl ChatRuntime {
                         "Those messages are no longer available. Reopen the chat.",
                     )
                 })?;
-            let (older, older_cursor) = pane.page(end);
+            let (older, older_cursor) = pane.page(end, MAX_PAGE_ITEMS, MAX_PAGE_BYTES);
             Ok(v1::ChatResponse {
                 older,
                 older_cursor,
@@ -958,14 +968,15 @@ impl Pane {
         !std::mem::replace(&mut self.trimmed, true)
     }
 
-    /// The newest page ending before `items[end]`, and the cursor for the page
-    /// before it: the id of the page's first item, or empty at the start.
-    fn page(&self, end: usize) -> (Vec<v1::ChatItem>, String) {
+    /// The newest page of at most `max_items` items and `max_bytes` ending
+    /// before `items[end]`, and the cursor for the page before it: the id of
+    /// the page's first item, or empty at the start.
+    fn page(&self, end: usize, max_items: usize, max_bytes: usize) -> (Vec<v1::ChatItem>, String) {
         let mut start = end;
         let mut bytes = 0;
-        while start > 0 && end - start < MAX_PAGE_ITEMS {
+        while start > 0 && end - start < max_items {
             bytes += self.items[start - 1].encoded_len();
-            if bytes > MAX_PAGE_BYTES && start < end {
+            if bytes > max_bytes && start < end {
                 break;
             }
             start -= 1;
@@ -979,7 +990,14 @@ impl Pane {
     }
 
     fn snapshot(&self) -> v1::ChatSnapshot {
-        let (items, older_cursor) = self.page(self.items.len());
+        let user = i32::from(v1::ChatItemKind::User);
+        let since_user = self
+            .items
+            .iter()
+            .rposition(|item| item.kind == user)
+            .map_or(0, |at| self.items.len() - at);
+        let max_items = since_user.clamp(MAX_SNAPSHOT_ITEMS, MAX_PAGE_ITEMS);
+        let (items, older_cursor) = self.page(self.items.len(), max_items, MAX_SNAPSHOT_BYTES);
         v1::ChatSnapshot {
             revision: self.revision,
             state: Some(self.state.clone()),
