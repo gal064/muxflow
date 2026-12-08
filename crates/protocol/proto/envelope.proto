@@ -160,7 +160,7 @@ enum Operation {
   // caller today.
   // Readiness probe; never spawns anything. `warm` may pre-load the sidecar.
   OPERATION_VOICE_STATUS = 49;
-  // Consent-gated 697 MiB model download; progress arrives by VOICE_PROVISION
+  // Consent-gated 564 MiB model download; progress arrives by VOICE_PROVISION
   // events, and the response is the READY status.
   OPERATION_VOICE_PROVISION = 50;
   // Audio bytes -> one-line transcript. The phone types it into the pane.
@@ -1390,7 +1390,7 @@ message AgentEvent {
   repeated string retired_agent_ids = 5;
 }
 
-// Voice mode: speech-to-text (Parakeet) and text-to-speech (Piper) run
+// Voice mode: speech-to-text (Cohere Transcribe) and text-to-speech (Piper) run
 // locally on the host, in a Python sidecar the host spawns with uv; the phone
 // only records and plays. Audio crosses the wire as one payload, never
 // chunked. See docs/mobile/voice-mode-plan.md.

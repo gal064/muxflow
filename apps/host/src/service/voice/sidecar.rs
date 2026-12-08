@@ -23,7 +23,7 @@ use tokio::{
 };
 
 pub(crate) const PYTHON_PIN: &str = "3.12";
-pub(crate) const TRANSCRIBE_CPP_PIN: &str = "0.2.3";
+pub(crate) const TRANSCRIBE_CPP_PIN: &str = "0.6.0";
 pub(crate) const PIPER_TTS_PIN: &str = "1.9.0";
 pub(crate) const LAMEENC_PIN: &str = "1.9.0";
 /// The largest body the sidecar may answer with: the reply MP3 cap (§2b).
