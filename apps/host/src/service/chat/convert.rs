@@ -102,18 +102,19 @@ impl Work {
         self.next_hook
     }
 
-    fn await_start(&mut self, key: &PaneKey, agent: &Agent, now: i64) {
+    fn await_start(&mut self, key: &PaneKey, agent: &Agent, now: i64) -> &'static str {
         let (Some(age), Some(stamp)) = (agent.age, agent.start_stamp) else {
-            return;
+            return "process-start-unknown";
         };
         let born = now.saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX));
         if self.hooks.get(key).is_some_and(|(_, at)| *at >= born) {
-            return;
+            return "hook-already-seen";
         }
         if self.awaiting.len() >= MAX_DECLINED {
             self.awaiting.clear();
         }
         self.awaiting.insert(key.clone(), (agent.pid, stamp));
+        "awaiting-start"
     }
 
     fn take_start(
@@ -122,16 +123,25 @@ impl Work {
         sequence: u64,
         occurred_at: i64,
         now: i64,
-    ) -> Option<Option<(u32, u64)>> {
-        if !self.current_start(key, sequence, occurred_at, now) {
-            return None;
-        }
-        Some(self.awaiting.remove(key))
+    ) -> Result<Option<(u32, u64)>, &'static str> {
+        self.current_start(key, sequence, occurred_at, now)?;
+        Ok(self.awaiting.remove(key))
     }
 
-    fn current_start(&self, key: &PaneKey, sequence: u64, occurred_at: i64, now: i64) -> bool {
-        hook_is_fresh(occurred_at, now)
-            && self.hooks.get(key).map(|(latest, _)| *latest) == Some(sequence)
+    fn current_start(
+        &self,
+        key: &PaneKey,
+        sequence: u64,
+        occurred_at: i64,
+        now: i64,
+    ) -> Result<(), &'static str> {
+        if !hook_is_fresh(occurred_at, now) {
+            return Err("startup-expired");
+        }
+        if self.hooks.get(key).map(|(latest, _)| *latest) != Some(sequence) {
+            return Err("startup-superseded");
+        }
+        Ok(())
     }
 }
 /// One conversion at a time: each reads a pane and then replaces what runs
@@ -195,10 +205,10 @@ pub(crate) fn agent_hooked(event: &v1::AgentHookEvent, active_server_identity: &
         pane_id: event.pane_id.clone(),
     };
     let source = text(adapters::SESSION_START_SOURCE_FIELD).unwrap_or("startup");
-    let starts = text("hook_event_name") == Some("SessionStart")
-        && is_start(source)
-        && hook_is_fresh(event.occurred_at_unix_millis, super::now_unix_millis());
-    let sequence = work().hook(&key, super::now_unix_millis(), starts);
+    let starts = text("hook_event_name") == Some("SessionStart") && is_start(source);
+    let now = super::now_unix_millis();
+    let fresh = hook_is_fresh(event.occurred_at_unix_millis, now);
+    let sequence = work().hook(&key, now, starts && fresh);
     if !starts {
         // Once a process has done anything beyond startup, a later resume
         // or nested session must not take over its terminal.
@@ -209,7 +219,7 @@ pub(crate) fn agent_hooked(event: &v1::AgentHookEvent, active_server_identity: &
     } else {
         &event.native_session_id
     };
-    submit(Candidate {
+    let candidate = Candidate {
         key,
         adapter_id,
         trigger: Trigger::Hooked {
@@ -218,7 +228,12 @@ pub(crate) fn agent_hooked(event: &v1::AgentHookEvent, active_server_identity: &
             occurred_at: event.occurred_at_unix_millis,
             sequence,
         },
-    });
+    };
+    if fresh {
+        submit(candidate);
+    } else {
+        note(&candidate, "startup-expired", None, runtime.chat_mode_age());
+    }
 }
 
 /// Whether a `SessionStart` that gives this as its source is an agent
@@ -314,6 +329,39 @@ fn decline(key: &PaneKey, pid: u32) {
     work.declined.insert((key.clone(), pid));
 }
 
+/// Says in the daemon's log what became of `candidate`: why it was left in
+/// its terminal, why its start as a chat failed, or that it was started.
+fn note(
+    candidate: &Candidate,
+    outcome: &str,
+    agent_age: Option<Duration>,
+    chat_mode_age: Option<Duration>,
+) {
+    let trigger = match candidate.trigger {
+        Trigger::Seen { .. } => "seen",
+        Trigger::Hooked { resumed: true, .. } => "resumed",
+        Trigger::Hooked { .. } => "hooked",
+    };
+    crate::diagnostics::write_chat_conversion_log(
+        &candidate.key.pane_id,
+        candidate.adapter_id,
+        trigger,
+        outcome,
+        agent_age,
+        chat_mode_age,
+    );
+}
+
+/// What to log of a start as a chat that failed: the outermost message of
+/// the error, when it is one of this crate's fixed ones. Any other may
+/// quote tmux or name a path.
+fn failure_class(error: &anyhow::Error) -> &'static str {
+    error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("failed")
+}
+
 fn convert(candidate: &Candidate) {
     let runtime = ChatRuntime::global();
     let Candidate {
@@ -334,7 +382,9 @@ fn convert(candidate: &Candidate) {
     let processes = processes::system();
     let seen = matches!(trigger, Trigger::Seen { .. });
     // Every look at tmux sees the same agents again: one that was left alone
-    // is known by its process, before anything is asked of tmux.
+    // is known by its process, before anything is asked of tmux. For the
+    // same reason a seen agent's outcome is logged only once it is declined,
+    // which it is once: until then the next look tries it again.
     if let Trigger::Seen { pane_pid } = trigger {
         let known = find_agent(&processes, *pane_pid, adapter_id)
             .is_some_and(|agent| work().declined.contains(&(key.clone(), agent.pid)));
@@ -342,25 +392,39 @@ fn convert(candidate: &Candidate) {
             return;
         }
     }
+    let Some(tag) = pane::read(&key.pane_id) else {
+        if !seen {
+            note(candidate, "pane-unreadable", None, runtime.chat_mode_age());
+        }
+        return;
+    };
     // A pane that is a chat already is never made one again: its headless
     // agent starts a session too, and says so.
-    let Some(tag) = pane::read(&key.pane_id).filter(|tag| tag.adapter.is_empty()) else {
+    if !tag.adapter.is_empty() {
         return;
-    };
+    }
     let Some(agent) = find_agent(&processes, tag.pid, adapter_id) else {
+        if !seen {
+            note(candidate, "agent-not-found", None, runtime.chat_mode_age());
+        }
         return;
     };
+    let chat_mode_age = runtime.chat_mode_age();
+    let log = |outcome| note(candidate, outcome, agent.age, chat_mode_age);
     let awaiting_start = if let Trigger::Hooked {
         occurred_at,
         sequence,
         ..
     } = trigger
     {
-        let Some(waiting) =
-            work().take_start(key, *sequence, *occurred_at, super::now_unix_millis())
-        else {
-            return;
-        };
+        let waiting =
+            match work().take_start(key, *sequence, *occurred_at, super::now_unix_millis()) {
+                Ok(waiting) => waiting,
+                Err(reason) => {
+                    log(reason);
+                    return;
+                }
+            };
         agent
             .start_stamp
             .is_some_and(|stamp| waiting == Some((agent.pid, stamp)))
@@ -373,19 +437,25 @@ fn convert(candidate: &Candidate) {
     match verdict(&Facts {
         seen,
         age: agent.age,
-        chat_mode_age: runtime.chat_mode_age(),
+        chat_mode_age,
         announces: seen && provider.announces_start() && hook_installed(adapter_id),
         awaiting_start,
     }) {
         Verdict::Replace => {}
-        Verdict::Leave => return,
+        // The ages logged with these say why.
+        Verdict::Leave => {
+            log("left");
+            return;
+        }
         Verdict::AwaitStart => {
             decline(key, agent.pid);
-            work().await_start(key, &agent, super::now_unix_millis());
+            let outcome = work().await_start(key, &agent, super::now_unix_millis());
+            log(outcome);
             return;
         }
         Verdict::Decline => {
             decline(key, agent.pid);
+            log("declined");
             return;
         }
     }
@@ -397,12 +467,16 @@ fn convert(candidate: &Candidate) {
     let resumed = matches!(trigger, Trigger::Hooked { resumed: true, .. } if !session.is_empty())
         .then_some(session);
     let Some((program, arguments)) = split_program(&agent.argv) else {
+        if !seen {
+            log("program-unreadable");
+        }
         return;
     };
     let Some(mut launch) = provider.launch(arguments, resumed) else {
         if seen {
             decline(key, agent.pid);
         }
+        log("arguments-unreadable");
         return;
     };
     launch.program = program.to_vec();
@@ -429,10 +503,8 @@ fn convert(candidate: &Candidate) {
             ..
         } = trigger
         {
-            ensure!(
-                work.current_start(key, *sequence, *occurred_at, super::now_unix_millis()),
-                "startup was superseded"
-            );
+            work.current_start(key, *sequence, *occurred_at, super::now_unix_millis())
+                .map_err(anyhow::Error::msg)?;
         }
         let current_tag = pane::read(&key.pane_id)
             .filter(|tag| tag.adapter.is_empty())
@@ -448,12 +520,14 @@ fn convert(candidate: &Candidate) {
         );
         Ok((work, mode))
     };
-    if replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", guard).is_err() {
+    if let Err(error) = replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", guard) {
         if seen {
             decline(key, agent.pid);
         }
+        log(failure_class(&error));
         return;
     }
+    log("replaced");
     // The pane goes by the agent's name until its conversation names it:
     // the title it has is the terminal's.
     if let Some(adapter) = adapters::by_id(adapter_id) {
@@ -1019,15 +1093,25 @@ mod tests {
         assert_eq!(work.awaiting.get(&key), Some(&(42, 123)));
         let startup = work.hook(&key, 90_000, true);
         let newer = work.hook(&key, 90_001, true);
-        assert_eq!(work.take_start(&key, startup, 90_000, 90_002), None);
+        assert_eq!(
+            work.take_start(&key, startup, 90_000, 90_002),
+            Err("startup-superseded")
+        );
+        assert_eq!(
+            work.take_start(&key, newer, 90_001, 110_002),
+            Err("startup-expired")
+        );
         assert_eq!(
             work.take_start(&key, newer, 90_001, 90_002),
-            Some(Some((42, 123)))
+            Ok(Some((42, 123)))
         );
         // Activity after launch preparation also cancels the final guard.
-        assert!(work.current_start(&key, newer, 90_001, 90_002));
+        assert!(work.current_start(&key, newer, 90_001, 90_002).is_ok());
         work.hook(&key, 90_003, false);
-        assert!(!work.current_start(&key, newer, 90_001, 90_004));
+        assert_eq!(
+            work.current_start(&key, newer, 90_001, 90_004),
+            Err("startup-superseded")
+        );
         // It is consumed once; a later resume cannot reuse it.
         assert_eq!(work.awaiting.remove(&key), None);
 
@@ -1041,11 +1125,11 @@ mod tests {
             "same-millisecond activity supersedes startup"
         );
         // A detection queued before the hook cannot reinstate eligibility.
-        work.await_start(&key, &agent, 90_001);
+        assert_eq!(work.await_start(&key, &agent, 90_001), "hook-already-seen");
         assert!(!work.awaiting.contains_key(&key));
 
         // A fresh process in the same pane can wait again.
-        work.await_start(&key, &agent, 100_000);
+        assert_eq!(work.await_start(&key, &agent, 100_000), "awaiting-start");
         let waiting = work.awaiting.remove(&key);
         assert_ne!(waiting, Some((43, 123)), "different PID");
         assert_ne!(waiting, Some((42, 124)), "reused PID");
@@ -1111,6 +1195,31 @@ mod tests {
         observe(&[("convert-kept", "%902"), ("fork-later", "%903")]);
         assert!(!listed("fork-terminal") && !listed("fork-chat"));
         assert!(listed("fork-later"));
+    }
+
+    /// A failed start is logged by the outermost message of its error only
+    /// when that is one of this crate's own fixed ones.
+    #[test]
+    fn only_a_fixed_message_names_a_failed_start_in_the_log() {
+        use anyhow::{Context, anyhow, ensure};
+        let ensured = || -> anyhow::Result<()> {
+            ensure!(false, "startup was superseded");
+            Ok(())
+        };
+        assert_eq!(
+            failure_class(&ensured().unwrap_err()),
+            "startup was superseded"
+        );
+        let missing: Option<()> = None;
+        let error = missing.context("the agent exited").unwrap_err();
+        assert_eq!(failure_class(&error), "the agent exited");
+        let refused: std::io::Result<()> = Err(std::io::Error::other("/work/a project/x"));
+        let error = refused.context("write the environment").unwrap_err();
+        assert_eq!(failure_class(&error), "write the environment");
+        // What tmux said, or a path, is not logged.
+        let path = "/work/a project/x";
+        assert_eq!(failure_class(&anyhow!("tmux refused: {path}")), "failed");
+        assert_eq!(failure_class(&std::io::Error::other(path).into()), "failed");
     }
 
     #[test]
