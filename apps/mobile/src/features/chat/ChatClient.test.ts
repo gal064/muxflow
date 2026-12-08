@@ -15,6 +15,7 @@ function setup() {
   let revision = 10n;
   let server = SERVER;
   let session = "";
+  let adapter = "scripted";
   let snapshotOnOpen = true;
   const resendRefused: string[] = [];
   const client = new ChatClient({
@@ -22,6 +23,7 @@ function setup() {
     getConnection: () => connection,
     serverIdentity: () => server,
     nativeSessionId: () => session,
+    chatAdapterId: () => adapter,
     onUnconfirmed: (_paneId, body, error) => resendRefused.push(error === undefined ? `unconfirmed: ${body}` : body),
     retryDelayMs: 1,
     setTimer: (_ms, run) => timers.push(run),
@@ -45,6 +47,7 @@ function setup() {
     setRevision: (next: bigint) => { revision = next; },
     setServer: (next: string) => { server = next; },
     setSession: (next: string) => { session = next; },
+    setAdapter: (next: string) => { adapter = next; },
     /** OPEN is answered without its snapshot, as if the snapshot were still on its way. */
     holdSnapshots: () => { snapshotOnOpen = false; },
     refuse: (error: HostError | undefined) => { refuseOpen = error; },
@@ -511,6 +514,19 @@ describe("ChatClient", () => {
     expect(client.pane(PANE)!.olderCursor).toBe("fresh");
   });
 
+  it("keeps a shorter preview for large replies", async () => {
+    const { client, holdSnapshots } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    const body = "x".repeat(256 * 1024);
+    const items = ["a", "b", "c"].map((id) => text(id, ChatItemKind.ASSISTANT, body));
+    client.onEvent(snapshotEvent(11n, items));
+    release();
+    holdSnapshots();
+    client.acquire(PANE);
+    expect(client.pane(PANE)!.items.map((item) => item.id)).toEqual(["b", "c"]);
+  });
+
   it("starts a chat afresh when the kept one may be another conversation", async () => {
     const opened = async (prepare: (env: ReturnType<typeof setup>) => void) => {
       const env = setup();
@@ -529,6 +545,12 @@ describe("ChatClient", () => {
     expect(await opened(({ client }) => client.reset())).toMatchObject(fresh);
     // Another agent session known in the pane now; the same one, or none known, keeps it.
     expect(await opened(({ setSession }) => setSession("other-session"))).toMatchObject(fresh);
+    expect(await opened(({ setAdapter }) => setAdapter("codex"))).toMatchObject(fresh);
+    expect(await opened(({ setAdapter, client }) => {
+      setAdapter("");
+      client.reconcilePanes(SERVER, new Set([PANE]));
+      setAdapter("scripted");
+    })).toMatchObject(fresh);
     expect(await opened(({ setSession }) => setSession(`scripted-${PANE}`))).toMatchObject({ resyncing: true, revision: 10n });
   });
 

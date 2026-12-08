@@ -8,7 +8,7 @@
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MessageInitShape } from "@bufbuild/protobuf";
-import type { ChatAnswerSchema, ChatEvent, ChatOptionsSchema } from "../../protocol/gen/chat_pb";
+import type { ChatAnswerSchema, ChatEvent, ChatItem, ChatOptionsSchema } from "../../protocol/gen/chat_pb";
 import type { Request, Response } from "../../protocol/gen/envelope_pb";
 import { HostError } from "../../protocol/HostConnection";
 import {
@@ -50,6 +50,8 @@ export interface ChatClientOptions {
   getConnection: () => ChatConnection | null;
   /** The tmux server the phone is following now. */
   serverIdentity: () => string;
+  /** The pane's chat adapter in the latest topology, or "" for a terminal. */
+  chatAdapterId?: (paneId: string) => string;
   /** The agent session the phone knows in `paneId` now, or "" when it knows none. */
   nativeSessionId?: (paneId: string) => string;
   log?: (line: string) => void;
@@ -70,6 +72,20 @@ export const OPEN_ATTEMPTS = 5;
 export const KEPT_CHATS = 5;
 /** One snapshot's maximum item count, even if the screen loaded older pages. */
 const KEPT_ITEMS = 200;
+/** At most 1 MiB of UTF-16 in the message and tool payloads the host's timeline limit counts. */
+const KEPT_TEXT_UNITS = 512 * 1024;
+
+function keptItems(items: ChatItem[]): ChatItem[] {
+  let start = items.length;
+  let units = 0;
+  while (start > 0 && items.length - start < KEPT_ITEMS) {
+    const item = items[start - 1]!;
+    units += item.text.length + (item.tool?.detail.length ?? 0) + (item.tool?.outputPreview.length ?? 0);
+    if (units > KEPT_TEXT_UNITS && start < items.length) break;
+    start--;
+  }
+  return items.slice(start);
+}
 
 export class ChatClient {
   private readonly holders = new Map<string, number>();
@@ -138,7 +154,7 @@ export class ChatClient {
     this.remove(paneId);
     if (!pane || pane.status === "gone") return;
     this.close(pane);
-    if (pane.status === "open") this.keep(pane);
+    if (pane.status === "open" && this.sameConversation(pane)) this.keep(pane);
   }
 
   /**
@@ -150,7 +166,7 @@ export class ChatClient {
     this.kept.delete(pane.paneId);
     this.kept.set(pane.paneId, {
       ...pane,
-      items: pane.items.slice(-KEPT_ITEMS),
+      items: keptItems(pane.items),
       olderCursor: "", // The fresh snapshot supplies the cursor for paging.
       resyncing: true,
       loadingOlder: false,
@@ -172,15 +188,20 @@ export class ChatClient {
     const pane = this.kept.get(paneId);
     this.kept.delete(paneId);
     if (!pane || server === "" || pane.serverIdentity !== server) return undefined;
-    const known = this.options.nativeSessionId?.(paneId) ?? "";
+    return this.sameConversation(pane) ? pane : undefined;
+  }
+
+  private sameConversation(pane: ChatPane): boolean {
+    if (this.options.chatAdapterId && this.options.chatAdapterId(pane.paneId) !== pane.state?.adapterId) return false;
+    const known = this.options.nativeSessionId?.(pane.paneId) ?? "";
     const held = pane.state?.nativeSessionId ?? "";
-    return known !== "" && held !== "" && known !== held ? undefined : pane;
+    return known === "" || held === "" || known === held;
   }
 
   /** Forgets kept chats on another tmux server than `serverIdentity`, or whose pane is not in `livePaneIds`. */
   private dropKept(serverIdentity: string, livePaneIds?: ReadonlySet<string>): void {
     for (const [paneId, pane] of this.kept) {
-      if (pane.serverIdentity !== serverIdentity || (livePaneIds && !livePaneIds.has(paneId))) this.kept.delete(paneId);
+      if (pane.serverIdentity !== serverIdentity || (livePaneIds && !livePaneIds.has(paneId)) || !this.sameConversation(pane)) this.kept.delete(paneId);
     }
   }
 

@@ -869,8 +869,10 @@ No wire change. What the phone does, and where it departs from the mock:
   the new pane. An `OPEN` the host does not answer shows
   Retry; `chat_server_changed` ends the chat. The five chats let go most
   recently are kept in memory, unsubscribed: opened again on the same pane
-  and tmux server, with no other agent session known in it, a chat shows
-  its newest 200 items at most until the fresh snapshot. If the previous
+  and tmux server, with the same chat adapter and no other agent session known
+  in it, a chat shows up to its newest 200 items until the fresh snapshot.
+  Long messages and tool output shorten that preview to about 1 MiB of text.
+  A pane seen returning to terminal mode loses its preview. If the previous
   CLOSE is still in flight, its answer precedes the next OPEN so a snapshot
   from the earlier visit cannot be mistaken for a fresh one. Older pages can be
   loaded again once the snapshot arrives. Stop waits for catch-up because
