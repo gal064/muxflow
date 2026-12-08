@@ -138,16 +138,21 @@ fn next_reconnect_attempt(previous: u32, connected_for: Option<Duration>) -> u32
     }
 }
 
-/// Backs off from 400 ms to a one-minute ceiling.
+/// Retries at once, then backs off from 800 ms to a one-minute ceiling.
 ///
-/// The early attempts are unchanged, because the common case is a blip that
-/// clears in a second and the user should not notice it. The ceiling used to be
-/// 6.4 s, which means a machine that is asleep, off the network, or away for an
-/// afternoon reconnects roughly ten times a minute forever; a minute is long
-/// enough to stop being a cost and short enough that a returning laptop comes
-/// back promptly.
+/// The first retry does not wait, because the common case is a blip that has
+/// already cleared and the user should not notice it. Every failure that comes
+/// before a stable connection moves to the next attempt, so a host that fails
+/// at once waits from the second retry on and cannot be retried in a loop. The
+/// ceiling used to be 6.4 s, which means a machine that is asleep, off the
+/// network, or away for an afternoon reconnects roughly ten times a minute
+/// forever; a minute is long enough to stop being a cost and short enough that
+/// a returning laptop comes back promptly.
 pub(super) fn reconnect_delay_millis(client_id: &str, attempt: u32) -> u64 {
     const CEILING_MILLIS: u64 = 60_000;
+    if attempt <= 1 {
+        return 0;
+    }
     // Saturating arithmetic is what bounds a long outage: the doubling runs
     // away to u64::MAX and the ceiling below is what the caller actually sleeps.
     let backoff = 200_u64.saturating_mul(2_u64.saturating_pow(attempt));
@@ -259,24 +264,7 @@ fn serve_bridge(
                 authoritative: true,
             },
         )?;
-        if let Some(agent_snapshot) = initial.agent_snapshot {
-            let host_profile_id = client.host_profile_id.lock().unwrap().clone();
-            let payload = serde_json::to_vec(&super::agent::with_connection_epoch(
-                super::agent::snapshot_json(&agent_snapshot, &host_profile_id),
-                terminal_epoch,
-            ))
-            .map_err(|error| error.to_string())?;
-            // Paired with the topology frame above at the same accepted
-            // sequence, which is why the encoder stamps this one zero.
-            send_protocol_event(
-                channel,
-                sequence,
-                TerminalEvent::AgentService {
-                    scope: AGENT_SNAPSHOT_SCOPE.into(),
-                    payload,
-                },
-            )?;
-        }
+        send_agent_snapshot(channel, client, sequence, initial.agent_snapshot)?;
         for frame in initial.buffered_events {
             let (next, scoped_seed) =
                 process_event(frame, sequence, &mut server_identity, channel, client)?;
@@ -520,7 +508,7 @@ fn read_protocol_stream(
                 if !response.ok {
                     return Err(format!("resync failed: {}", response.display_message));
                 }
-                let protocol_snapshot = response.snapshot.ok_or("resync omitted snapshot")?;
+                let mut protocol_snapshot = response.snapshot.ok_or("resync omitted snapshot")?;
                 let snapshot_identity = protocol_snapshot.server_identity.clone();
                 if snapshot_identity != *server_identity
                     && !adopt_started_server(client, server_identity, &snapshot_identity)
@@ -528,6 +516,7 @@ fn read_protocol_stream(
                     return Err("tmux server changed during resync".into());
                 }
                 let generation = protocol_snapshot.generation;
+                let agents = protocol_snapshot.agents.take();
                 send_protocol_event(
                     channel,
                     response.accepted_sequence,
@@ -539,6 +528,7 @@ fn read_protocol_stream(
                         authoritative: true,
                     },
                 )?;
+                send_agent_snapshot(channel, client, response.accepted_sequence, agents)?;
                 super::forfeit_delivery_charge(client, std::mem::take(&mut quarantined_charge))?;
                 // The barrier is the new watermark, and adopting it verbatim is
                 // what makes the first event after it validate. The host's
@@ -784,7 +774,7 @@ fn process_event(
             },
         )?,
         v1::EventKind::TopologySnapshot => {
-            let value = event
+            let mut value = event
                 .snapshot
                 .ok_or("topology snapshot event omitted snapshot")?;
             let server_identity = value.server_identity.clone();
@@ -803,7 +793,7 @@ fn process_event(
                 );
             }
             let generation = value.generation;
-            let agent_snapshot = value.agents.clone();
+            let agent_snapshot = value.agents.take();
             send_protocol_event(
                 channel,
                 event_sequence,
@@ -815,24 +805,7 @@ fn process_event(
                     authoritative: false,
                 },
             )?;
-            if let Some(agent_snapshot) = agent_snapshot {
-                let host_profile_id = client.host_profile_id.lock().unwrap().clone();
-                let payload = serde_json::to_vec(&super::agent::with_connection_epoch(
-                    super::agent::snapshot_json(&agent_snapshot, &host_profile_id),
-                    client.terminal_epoch.load(Ordering::Acquire),
-                ))
-                .map_err(|error| error.to_string())?;
-                // The second frame of one host event: the topology frame above
-                // already delivered the sequence they share.
-                send_protocol_event(
-                    channel,
-                    event_sequence,
-                    TerminalEvent::AgentService {
-                        scope: AGENT_SNAPSHOT_SCOPE.into(),
-                        payload,
-                    },
-                )?;
-            }
+            send_agent_snapshot(channel, client, event_sequence, agent_snapshot)?;
         }
         v1::EventKind::TopologyDirty => send_protocol_event(
             channel,
@@ -1085,6 +1058,31 @@ fn process_event(
         scoped_seed = None;
     }
     Ok((frame.sequence, scoped_seed))
+}
+
+/// Paired with the topology frame at the same sequence. The frame encoder
+/// stamps the agent snapshot zero because the topology spent that sequence.
+fn send_agent_snapshot(
+    channel: &TerminalEventChannel,
+    client: &TerminalClient,
+    sequence: u64,
+    agents: Option<v1::AgentSnapshot>,
+) -> Result<(), String> {
+    let Some(agents) = agents else { return Ok(()) };
+    let host_profile_id = client.host_profile_id.lock().unwrap().clone();
+    let payload = serde_json::to_vec(&super::agent::with_connection_epoch(
+        super::agent::snapshot_json(&agents, &host_profile_id),
+        client.terminal_epoch.load(Ordering::Acquire),
+    ))
+    .map_err(|error| error.to_string())?;
+    send_protocol_event(
+        channel,
+        sequence,
+        TerminalEvent::AgentService {
+            scope: AGENT_SNAPSHOT_SCOPE.into(),
+            payload,
+        },
+    )
 }
 
 fn send_protocol_event(

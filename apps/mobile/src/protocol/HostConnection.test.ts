@@ -498,6 +498,27 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     expect(h.store.getState().connection).toMatchObject({ state: "connected" });
   });
 
+  it("cancels only the superseded request, even when its response arrives after the next one", async () => {
+    const h = harness();
+    const transport = await connectHappily(h);
+    transport.drain();
+    const old = new AbortController();
+    const next = new AbortController();
+    const request = terminalInput("%1", new Uint8Array([104]));
+    const first = h.connection.request(request, { signal: old.signal });
+    old.abort();
+    const second = h.connection.request(request, { signal: next.signal });
+    const frames = transport.drain();
+    expect(frames[1]?.payload).toMatchObject({ case: "cancel", value: { targetRequestId: frames[0]?.requestId } });
+    transport.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: frames[2]!.requestId }));
+    transport.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: frames[0]!.requestId }));
+    await expect(first).rejects.toThrow("cancelled");
+    await expect(second).resolves.toMatchObject({ ok: true });
+    next.abort();
+    await expect(h.connection.request(request, { signal: old.signal })).rejects.toThrow("cancelled");
+    expect(transport.drain()).toEqual([]);
+  });
+
   it("drops the lane only after three unanswered requests in a row and 15 s of silence", async () => {
     const h = harness();
     const transport = await connectHappily(h);

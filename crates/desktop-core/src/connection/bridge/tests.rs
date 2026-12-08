@@ -180,6 +180,20 @@ fn stable_connection_resets_the_backoff_run() {
     assert_eq!(next_reconnect_attempt(9, Some(STABLE_CONNECTION_RESET)), 1);
 }
 
+/// Only the first retry of a run skips the wait: a host that fails again at
+/// once, or soon after it connected, waits before the next.
+#[test]
+fn only_the_first_retry_of_a_run_is_immediate() {
+    let first = next_reconnect_attempt(0, None);
+    assert_eq!(reconnect_delay_millis("client-a", first), 0);
+    let after_a_long_link = next_reconnect_attempt(4, Some(STABLE_CONNECTION_RESET));
+    assert_eq!(reconnect_delay_millis("client-a", after_a_long_link), 0);
+    for connected_for in [None, Some(Duration::from_millis(50))] {
+        let second = next_reconnect_attempt(first, connected_for);
+        assert!(reconnect_delay_millis("client-a", second) >= 800);
+    }
+}
+
 const TEST_EPOCH: u64 = 7;
 
 fn os_pipe() -> (File, File) {
@@ -506,6 +520,31 @@ fn a_resync_barrier_resumes_the_same_run_instead_of_reconnecting() {
     }
 
     assert_eq!(harness.finish(), Err("host bridge closed".into()));
+}
+
+/// A missed mode change is recovered with the topology, before the link is
+/// writable again. The two frames share one host sequence.
+#[test]
+fn resync_restores_the_host_agent_mode() {
+    let mut harness = StreamHarness::start(0);
+    harness.send(&resync_required(1, "overflow"));
+    assert_eq!(harness.frame(), (6, "resyncing".into(), 0));
+    let request = harness.next_request();
+    let mut barrier = resync_response(request.request_id, 3);
+    let Some(Payload::Response(response)) = &mut barrier.payload else {
+        unreachable!()
+    };
+    response.snapshot.as_mut().unwrap().agents = Some(v1::AgentSnapshot {
+        agent_mode: v1::ChatAgentMode::Chat.into(),
+        ..Default::default()
+    });
+    harness.send(&barrier);
+    assert_eq!(harness.frame(), (7, "snapshot".into(), 3));
+    let (kind, label, sequence, payload) = harness.frame_with_payload();
+    assert_eq!((kind, label, sequence), (14, "snapshot".into(), 0));
+    let agents: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(agents["agentMode"], "chat");
+    assert_eq!(harness.frame(), (6, "connected".into(), 0));
 }
 
 /// Chat and history events reach the renderer as ordered frames, in the

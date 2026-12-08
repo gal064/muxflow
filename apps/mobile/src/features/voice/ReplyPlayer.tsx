@@ -60,7 +60,9 @@ export function ReplyPlayer({ message, controller }: { message: VoiceMessage; co
       </View>
     );
   }
-  if (!message.fileUri) return null;
+  if (!message.fileUri) return (
+    <View style={styles.row}><Text style={styles.unavailable}>Preparing audio…</Text></View>
+  );
 
   return (
     <View style={styles.row}>
