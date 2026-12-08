@@ -243,6 +243,11 @@ export function applyOlderPage(pane: ChatPane, page: OlderPage): PageOutcome {
 
 // ---- what the screen reads ---------------------------------------------------
 
+/** The pane is showing the current subscription's timeline. */
+export function hasCurrentSnapshot(pane: ChatPane | undefined): boolean {
+  return pane?.status === "open" && !pane.resyncing;
+}
+
 export function turnOf(pane: ChatPane | undefined): ChatTurnState {
   return pane?.state?.turn ?? ChatTurnState.UNSPECIFIED;
 }
@@ -426,13 +431,4 @@ export function replyToSpeak(previousTurn: ChatTurnState, pane: ChatPane | undef
     }
   }
   return undefined;
-}
-
-/**
- * The turn the next `replyToSpeak` starts from. A screen opened onto a kept
- * chat shows the turn from an earlier visit until the fresh snapshot: one
- * that ended since did not end on this screen, so it is not read aloud.
- */
-export function turnToSpeakFrom(before: ChatTurnState, pane: ChatPane | undefined): ChatTurnState {
-  return pane?.resyncing && before === ChatTurnState.UNSPECIFIED ? before : turnOf(pane);
 }

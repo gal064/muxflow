@@ -6,7 +6,7 @@ import { ChatConnection, ChatTurnState, type ChatBackgroundTask, type ChatComman
 import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
 import { filesState } from "../attach/attachState";
 import type { ChatAttachments } from "../attach/useAttachments";
-import { sideQuestion, type ChatPane, type CommandGroup } from "../chatModel";
+import { hasCurrentSnapshot, sideQuestion, type ChatPane, type CommandGroup } from "../chatModel";
 import { chatStatus, followTurn, newTurnClock } from "../chatStatus";
 import type { GitDetails } from "../gitDetails";
 import { olderState, timelineRows, type TimelineRow } from "../timelineRows";
@@ -173,7 +173,7 @@ export function ChatView(props: ChatViewProps) {
       ) : null}
 
       <ChatTimeline
-        canEdit={capabilities?.rewind === true && usable && !(voiceMode && voice?.ready === true)}
+        canEdit={messages.canEdit}
         // Another chat is another conversation: what was open in this one is not open in that.
         key={pane?.paneId ?? ""}
         messages={messages.timeline}
@@ -240,7 +240,7 @@ export function ChatView(props: ChatViewProps) {
           onStop={props.onStop}
           sending={props.busy}
           sideQuestion={props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
-          stopping={props.stopping}
+          stopping={props.stopping || !usable || !hasCurrentSnapshot(pane)}
           waiting={pending !== undefined}
           working={working}
         />

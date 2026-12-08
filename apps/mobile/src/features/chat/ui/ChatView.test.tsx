@@ -255,6 +255,17 @@ describe("phone chat mocks", () => {
     writeRender("working", view.toJSON());
   });
 
+  it("waits for the current turn before enabling Stop on a reopened chat", () => {
+    const calls = newCalls();
+    const pane = paneFrom([snapshotEvent(5n, chatItems(), { state: state({ turn: ChatTurnState.WORKING }) })]);
+    const view = render(<Harness calls={calls} pane={{ ...pane, resyncing: true }} />);
+    expect(byLabel(view, "Stop").props.disabled).toBe(true);
+    type(byLabel(view, "Message"), "Follow up");
+    expect(byLabel(view, "Send").props.disabled).toBe(false);
+    rerender(view, <Harness calls={calls} pane={pane} />);
+    expect(byLabel(view, "Stop").props.disabled).toBe(false);
+  });
+
   it("Working with a provider that cannot take a message mid-turn: Stop only", () => {
     const pane = paneFrom([snapshotEvent(5n, chatItems(), { state: state({ turn: ChatTurnState.WORKING }) })]);
     const noMidTurn: ChatPane = { ...pane, catalog: { ...pane.catalog!, capabilities: { ...pane.catalog!.capabilities!, sendMidTurn: false } } };

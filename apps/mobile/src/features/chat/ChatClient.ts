@@ -25,7 +25,7 @@ import {
   chatStopTask,
   type ChatTarget,
 } from "../../protocol/requests";
-import { applyChatEvent, applyOlderPage, newChatPane, newClientMessageId, type ChatPane, type OlderPage, type OutgoingAttachment, type OutgoingMessage } from "./chatModel";
+import { applyChatEvent, applyOlderPage, hasCurrentSnapshot, newChatPane, newClientMessageId, type ChatPane, type OlderPage, type OutgoingAttachment, type OutgoingMessage } from "./chatModel";
 
 export interface ChatStoreState {
   panes: Record<string, ChatPane>;
@@ -68,6 +68,8 @@ export const OPEN_ATTEMPTS = 5;
 
 /** How many chats let go are kept to show at once when opened again. */
 export const KEPT_CHATS = 5;
+/** One snapshot's maximum item count, even if the screen loaded older pages. */
+const KEPT_ITEMS = 200;
 
 export class ChatClient {
   private readonly holders = new Map<string, number>();
@@ -144,7 +146,15 @@ export class ChatClient {
    */
   private keep(pane: ChatPane): void {
     this.kept.delete(pane.paneId);
-    this.kept.set(pane.paneId, { ...pane, resyncing: true, loadingOlder: false, pendingPage: undefined, outgoing: [] });
+    this.kept.set(pane.paneId, {
+      ...pane,
+      items: pane.items.slice(-KEPT_ITEMS),
+      olderCursor: "", // The fresh snapshot supplies the cursor for paging.
+      resyncing: true,
+      loadingOlder: false,
+      pendingPage: undefined,
+      outgoing: [],
+    });
     for (const paneId of this.kept.keys()) {
       if (this.kept.size <= KEPT_CHATS) break;
       this.kept.delete(paneId);
@@ -387,12 +397,16 @@ export class ChatClient {
 
   /** Edit-and-resend: drop the user message `itemId` and what follows, then send `text` in its place, with `attachments`. */
   async rewindAndSend(paneId: string, itemId: string, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<void> {
-    await this.request(chatRewind(this.target(this.requirePane(paneId)), itemId));
+    const pane = this.requirePane(paneId);
+    if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before editing a message.");
+    await this.request(chatRewind(this.target(pane), itemId));
     await this.send(paneId, text, attachments);
   }
 
   async interrupt(paneId: string): Promise<void> {
-    await this.request(chatInterrupt(this.target(this.requirePane(paneId))));
+    const pane = this.requirePane(paneId);
+    if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before stopping the agent.");
+    await this.request(chatInterrupt(this.target(pane)));
   }
 
   async answer(paneId: string, requestId: string, answer: MessageInitShape<typeof ChatAnswerSchema>): Promise<void> {

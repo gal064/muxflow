@@ -325,6 +325,26 @@ describe("ChatClient", () => {
     expect(connection.of(Operation.CHAT).at(-2)!.chat!.itemId).toBe("q1");
   });
 
+  it("refuses Stop and rewind until a reopened chat has a current snapshot, even after a failed OPEN", async () => {
+    const { client, actions, refuse, holdSnapshots } = setup();
+    client.acquire(PANE)();
+    refuse(new HostError("chat_not_ready", "Try again."));
+    client.acquire(PANE);
+    await flush();
+    expect(client.pane(PANE)?.status).toBe("error");
+    const check = async () => {
+      await expect(client.interrupt(PANE)).rejects.toThrow("catch up");
+      await expect(client.rewindAndSend(PANE, "q1", "edit")).rejects.toThrow("catch up");
+    };
+    await check();
+    holdSnapshots();
+    refuse(undefined);
+    client.retry(PANE);
+    await check();
+    expect(actions()).not.toContain(ChatAction.INTERRUPT);
+    expect(actions()).not.toContain(ChatAction.REWIND);
+  });
+
   it("answers, interrupts, sets options and forks with the pane named", async () => {
     const { client, answers, connection } = setup();
     client.acquire(PANE);
@@ -446,6 +466,24 @@ describe("ChatClient", () => {
     client.onEvent(snapshotEvent(20n, [text("fresh", ChatItemKind.NOTICE, "fresh")]));
     expect(store.getState().panes[PANE]).toMatchObject({ status: "open", resyncing: false, revision: 20n });
     expect(store.getState().panes[PANE]?.items.map((item) => item.id)).toEqual(["fresh"]);
+  });
+
+  it("keeps only the newest 200 items and resumes paging from the fresh snapshot", async () => {
+    const { client, answers, holdSnapshots } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    const older = Array.from({ length: 200 }, (_, i) => text(`old-${i}`, ChatItemKind.USER, "Earlier"));
+    answers[ChatAction.LOAD_OLDER] = () => create(ResponseSchema, { ok: true, chat: { older, olderCursor: "earlier", revision: 10n } });
+    await client.loadOlder(PANE);
+    const items = client.pane(PANE)!.items;
+    expect(items.length).toBeGreaterThan(200);
+    release();
+    holdSnapshots();
+    client.acquire(PANE);
+    expect(client.pane(PANE)!.items).toEqual(items.slice(-200));
+    expect(client.pane(PANE)!.olderCursor).toBe("");
+    client.onEvent(snapshotEvent(11n, chatItems(), { olderCursor: "fresh" }));
+    expect(client.pane(PANE)!.olderCursor).toBe("fresh");
   });
 
   it("starts a chat afresh when the kept one may be another conversation", async () => {

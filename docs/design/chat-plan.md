@@ -870,7 +870,10 @@ No wire change. What the phone does, and where it departs from the mock:
   Retry; `chat_server_changed` ends the chat. The five chats let go most
   recently are kept in memory, unsubscribed: opened again on the same pane
   and tmux server, with no other agent session known in it, a chat shows
-  what it held as after a reconnect until the fresh snapshot.
+  its newest 200 items at most until the fresh snapshot. Older pages can be
+  loaded again once the snapshot arrives. Stop waits for catch-up because
+  the host interrupts the current turn. Edit and resend also waits, so the
+  user can see which later messages it would remove.
 - **Routing.** `Pane.chat_adapter_id` is in the session store. Agents,
   workspaces and History open a pane known to be a chat on `chat/[paneId]`
   directly. The Terminal route redirects a chat pane there, so every other
