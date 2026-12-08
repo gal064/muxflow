@@ -35,6 +35,8 @@ export type VoicePhase = "idle" | "recording" | "recordingLocked" | "canceling" 
 export interface VoiceMessage {
   id: string;
   kind: "you" | "agent";
+  /** The assistant item this player belongs under in a structured chat. */
+  chatItemId?: string;
   /** Original reply Markdown (plain transcript text for the user's turn). */
   displayText: string;
   /** Flattened, capped text used only for synthesis and replay. */
@@ -94,11 +96,12 @@ export interface VoiceActions {
    * was dropped, if any.
    */
   appendReply(sessionKey: string, message: VoiceMessage): string | undefined;
+  removeMessage(sessionKey: string, messageId: string): void;
   markPlayed(sessionKey: string, messageId: string): void;
   /** The pushed audio, or a retried VOICE_SPEAK, filled in the audio. */
-  setMessageAudio(sessionKey: string, messageId: string, fileUri: string): void;
+  setMessageAudio(sessionKey: string, messageId: string, fileUri: string, speech?: Pick<VoiceMessage, "speechText" | "truncated">): void;
   /** The audio is not coming; a Retry offers VOICE_SPEAK. */
-  setMessageAudioError(sessionKey: string, messageId: string, audioError: string): void;
+  setMessageAudioError(sessionKey: string, messageId: string, audioError: string | undefined): void;
   setPlayback(playback: Playback | undefined): void;
   removeSession(sessionKey: string): void;
   setLastError(message: string | undefined): void;
@@ -197,12 +200,16 @@ export function createVoiceStore(): VoiceStore {
         return dropped;
       },
 
+      removeMessage(sessionKey, messageId) {
+        updateSession(sessionKey, (session) => ({ ...session, messages: session.messages.filter((message) => message.id !== messageId) }));
+      },
+
       markPlayed(agentId, messageId) {
         updateMessage(agentId, messageId, (message) => (message.played ? message : { ...message, played: true }));
       },
 
-      setMessageAudio(agentId, messageId, fileUri) {
-        updateMessage(agentId, messageId, (message) => ({ ...message, fileUri, audioError: undefined }));
+      setMessageAudio(agentId, messageId, fileUri, speech) {
+        updateMessage(agentId, messageId, (message) => ({ ...message, ...speech, fileUri, audioError: undefined }));
       },
 
       setMessageAudioError(agentId, messageId, audioError) {

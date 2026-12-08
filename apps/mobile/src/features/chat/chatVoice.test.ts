@@ -4,6 +4,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ChatItemKind, ChatTurnState } from "../../protocol/gen/chat_pb";
+import { createChatStore } from "./ChatClient";
+import { followChatReplies } from "./followChatReplies";
+import { PANE, paneFrom, snapshotEvent, state, text } from "./testing";
 import { HostError } from "../../protocol/HostConnection";
 import { Operation, VoiceReadiness } from "../../protocol/gen/envelope_pb";
 import { VoiceRecorderCoordinator } from "../voice/recorderCoordinator";
@@ -18,6 +22,7 @@ function harness() {
   connection.answer(Operation.VOICE_SPEAK, (request) => speechResponse(new TextEncoder().encode("mp3"), request.voice!.text));
   const store = createVoiceStore();
   const player = new FakePlayer();
+  const files = new FakeFiles();
   const sent: string[] = [];
   const toasts: string[] = [];
   const controller = new VoiceController({
@@ -30,14 +35,14 @@ function harness() {
     recorder: new FakeRecorder(),
     recorderCoordinator: new VoiceRecorderCoordinator(),
     player,
-    files: new FakeFiles(),
+    files,
     appInForeground: () => true,
     tailHoldMs: 0,
     submit: async (text) => { sent.push(text); },
     registerWithHost: false,
     toast: (message) => toasts.push(message),
   });
-  return { connection, store, player, sent, toasts, controller };
+  return { connection, store, player, files, sent, toasts, controller };
 }
 
 describe("voice mode inside a chat", () => {
@@ -77,7 +82,7 @@ describe("voice mode inside a chat", () => {
     const { connection, controller, store, player } = harness();
     controller.focus();
     await vi.advanceTimersByTimeAsync(0);
-    await controller.speakReply("All **fourteen** link tests pass.", 1_767_225_660_000);
+    await controller.speakReply("a1", "All **fourteen** link tests pass.", 1_767_225_660_000);
     expect(connection.of(Operation.VOICE_SPEAK)[0]!.voice!.text).toBe("All **fourteen** link tests pass.");
     let reply = latestReply(store.getState().sessions["%7"]);
     expect(reply).toMatchObject({ displayText: "All **fourteen** link tests pass.", at: 1_767_225_660_000 });
@@ -85,9 +90,127 @@ describe("voice mode inside a chat", () => {
     expect(player.calls).toContain("play");
 
     connection.answer(Operation.VOICE_SPEAK, () => { throw new HostError("voice_model_missing", "Voice isn't set up on this host."); });
-    await controller.speakReply("Not pushed.", 1_767_225_720_000);
+    await controller.speakReply("a2", "Not pushed.", 1_767_225_720_000);
     reply = latestReply(store.getState().sessions["%7"]);
     expect(reply).toMatchObject({ displayText: "Not pushed.", audioError: expect.any(String) });
     controller.dispose();
+  });
+});
+
+describe("reply audio follows the chat timeline", () => {
+  const first = text("a1", ChatItemKind.ASSISTANT, "First answer.");
+  const question = text("u2", ChatItemKind.USER, "Second question?");
+  const second = text("a2", ChatItemKind.ASSISTANT, "Second answer.", { atUnixMillis: first.atUnixMillis });
+  const audio = (value: string) => speechResponse(new TextEncoder().encode(value), value);
+
+  function chat() {
+    const h = harness();
+    const chat = createChatStore();
+    h.controller.focus();
+    const unfollow = followChatReplies(chat, PANE, h.controller);
+    const show = (items: typeof first[], turn = ChatTurnState.IDLE, sending = false) => {
+      const pane = paneFrom([snapshotEvent(1n, items, { state: state({ turn }) })]);
+      if (sending) pane.outgoing.push({ id: "u2", text: "Second question?", acked: false });
+      chat.setState({ panes: { [PANE]: pane } });
+    };
+    const voice = (enabled: boolean) => chat.setState({ voiceMode: { [PANE]: enabled } });
+    const reply = () => latestReply(h.store.getState().sessions[PANE]);
+    const end = () => { unfollow(); h.controller.dispose(); };
+    return { ...h, chat, show, voice, reply, end };
+  }
+
+  it("dismisses a playing answer on the optimistic send and waits for final text even if idle arrived first", async () => {
+    const h = chat();
+    h.voice(true);
+    h.show([first]);
+    await Promise.resolve();
+    const old = h.reply()!;
+    expect(h.player.playing).toBe(true);
+    h.show([first], ChatTurnState.IDLE, true);
+    expect(h.reply()).toBeUndefined();
+    expect(h.player.loaded).toBeUndefined();
+    expect(h.files.deleted).toContain(old.fileUri);
+    h.controller.play(old.id);
+    h.show([first]); // A transient snapshot still has only the previous turn.
+    expect(h.reply()).toBeUndefined();
+    h.show([first, question], ChatTurnState.WORKING);
+    h.show([first, question, { ...second, streaming: true }]);
+    expect(h.connection.of(Operation.VOICE_SPEAK)).toHaveLength(1);
+    h.show([first, question, second]);
+    h.show([first, question, { ...second }]);
+    await Promise.resolve();
+    expect(h.reply()).toMatchObject({ chatItemId: second.id, played: true });
+    expect(h.connection.of(Operation.VOICE_SPEAK).map((r) => r.voice?.text)).toEqual([first.text, second.text]);
+    h.end();
+  });
+
+  it.each(["late audio", "late error", "late retry"])("%s from the first answer cannot replace, play or report over the second", async (timing) => {
+    const h = chat();
+    const late = Promise.withResolvers<ReturnType<typeof audio>>();
+    h.connection.answer(Operation.VOICE_SPEAK, () => timing === "late retry" ? audio("") : late.promise);
+    h.voice(true);
+    h.show([first]);
+    await Promise.resolve();
+    if (timing === "late retry") {
+      const id = h.reply()!.id;
+      h.connection.answer(Operation.VOICE_SPEAK, () => late.promise);
+      void h.controller.retrySpeak(id);
+      void h.controller.retrySpeak(id);
+      expect(h.connection.of(Operation.VOICE_SPEAK)).toHaveLength(2);
+    }
+    h.show([first, question], ChatTurnState.WORKING);
+    h.connection.answer(Operation.VOICE_SPEAK, () => audio("second MP3"));
+    h.show([first, question, second]);
+    await Promise.resolve();
+    const current = h.reply()!;
+    expect(current.chatItemId).toBe(second.id);
+    if (timing === "late error") late.reject(new Error("First answer failed"));
+    else late.resolve(audio("first MP3"));
+    await Promise.resolve();
+    expect(h.reply()).toEqual(current);
+    expect(h.files.files.get(current.fileUri!)).toEqual(new TextEncoder().encode("second MP3"));
+    expect(h.player.calls.filter((call) => call === "play")).toHaveLength(1);
+    expect(h.toasts).toEqual([]);
+    h.end();
+  });
+
+  it("resyncing the same heard answer restores manual playback without autoplaying twice", async () => {
+    const h = chat();
+    h.voice(true);
+    h.show([first]);
+    await Promise.resolve();
+    expect(h.reply()?.played).toBe(true);
+    const pane = h.chat.getState().panes[PANE]!;
+    h.chat.setState({ panes: { [PANE]: { ...pane, resyncing: true } } });
+    expect(h.player.loaded).toBeUndefined();
+    h.show([{ ...first }]);
+    await Promise.resolve();
+    expect(h.reply()?.fileUri).toBeDefined();
+    expect(h.player.calls.filter((call) => call === "play")).toHaveLength(1);
+    h.end();
+  });
+
+  it("switching to the keyboard drops in-flight speech and enabling voice picks up the current keyboard reply", async () => {
+    const h = chat();
+    const late = Promise.withResolvers<ReturnType<typeof audio>>();
+    h.connection.answer(Operation.VOICE_SPEAK, () => late.promise);
+    h.voice(true);
+    h.show([first]);
+    h.voice(false);
+    h.show([first, question, second]);
+    late.resolve(audio("first MP3"));
+    await Promise.resolve();
+    expect(h.player.loaded).toBeUndefined();
+    expect(h.reply()).toBeUndefined();
+    expect(h.connection.of(Operation.VOICE_SPEAK)).toHaveLength(1);
+    h.controller.setAutoPlay(false);
+    h.connection.answer(Operation.VOICE_SPEAK, () => audio("second MP3"));
+    h.voice(true);
+    await Promise.resolve();
+    expect(h.reply()).toMatchObject({ chatItemId: second.id, played: false });
+    expect(h.player.playing).toBe(false);
+    h.controller.play(h.reply()!.id);
+    expect(h.files.files.get(h.player.loaded!)).toEqual(new TextEncoder().encode("second MP3"));
+    h.end();
   });
 });

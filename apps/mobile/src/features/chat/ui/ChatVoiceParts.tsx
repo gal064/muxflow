@@ -8,7 +8,7 @@ import { VoiceSettingsControls } from "../../voice/VoiceSettingsControls";
 import type { VoiceMessage, VoicePhase } from "../../voice/voiceStore";
 import { KeyboardIcon } from "./HeaderIcons";
 
-/** The newest reply's audio, as a row after the conversation. Its speed is the pane's. */
+/** The newest reply's audio controls. Its speed is the pane's. */
 export function ChatReplyRow({ controller, message }: { controller: VoiceController; message: VoiceMessage }) {
   return (
     <View accessibilityLabel="Reply read aloud" style={styles.reply}>

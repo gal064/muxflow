@@ -42,6 +42,7 @@ export interface VoiceModeParts {
   status: ReactNode;
   /** Voice mode: the newest reply's player. */
   reply: ReactNode;
+  replyItemId?: string | undefined;
   /** Voice mode: the talk pane, in the reply field's place once `ready`. */
   pane: ReactNode;
   /** Voice is set up on the host. */
@@ -213,6 +214,7 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
     controller,
     parts: {
       status: <VoiceStatusCard connected={connected} controller={controller} />,
+      replyItemId: reply?.chatItemId,
       reply: reply ? <ChatReplyRow controller={controller} message={reply} /> : null,
       pane: (
         <>
