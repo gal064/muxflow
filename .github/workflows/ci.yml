@@ -225,9 +225,10 @@ jobs:
           pnpm --filter @muxflow/mobile protocol:check
           pnpm --filter @muxflow/mobile webview:check
 
-  # Keeps GPL and AGPL code out of the app; see deny.toml. Only the license
-  # check runs. It reads Cargo.lock and the registry, so no build is needed.
-  licenses:
+  # Keeps GPL and AGPL code out of the app and fails on known vulnerable,
+  # yanked or directly used unmaintained crates; see deny.toml. It reads
+  # Cargo.lock and the advisory database, so no build is needed.
+  deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -236,13 +237,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.20.2
-      - run: cargo deny --locked check licenses
+      - run: cargo deny --locked check licenses advisories
 
   # The single required check. It fails if any job above failed or was
   # cancelled, so adding or renaming a job never touches branch protection.
   ci-ok:
     if: always()
-    needs: [rust-test, rust-lint, typescript, licenses]
+    needs: [rust-test, rust-lint, typescript, deny]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
