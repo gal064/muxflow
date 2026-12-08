@@ -343,9 +343,32 @@ describe("ChatClient", () => {
     const { client, actions, connection } = setup();
     client.acquire(PANE);
     await flush();
-    await client.rewindAndSend(PANE, "q1", "Only boxed output.");
+    await client.rewindAndSend(PANE, "q1", "Only boxed output.", [], () => {});
     expect(actions().slice(-2)).toEqual([ChatAction.REWIND, ChatAction.SEND]);
     expect(connection.of(Operation.CHAT).at(-2)!.chat!.itemId).toBe("q1");
+  });
+
+  it("releases the edit target only after the host accepts its rewind", async () => {
+    const { client, actions, answers } = setup();
+    client.acquire(PANE);
+    await flush();
+    let editing: string | undefined = "older";
+    const submit = () => editing
+      ? client.rewindAndSend(PANE, editing, "replacement", [], () => { editing = undefined; })
+      : client.send(PANE, "replacement");
+
+    answers[ChatAction.REWIND] = () => { throw new HostError("chat_item_not_rewindable", "That message cannot be edited."); };
+    await expect(submit()).rejects.toThrow("That message cannot be edited.");
+    expect(editing).toBe("older");
+    expect(actions()).not.toContain(ChatAction.SEND);
+
+    delete answers[ChatAction.REWIND];
+    answers[ChatAction.SEND] = () => { throw new HostError("chat_message_too_large", "That message is too long."); };
+    await expect(submit()).rejects.toThrow("That message is too long.");
+    expect(editing).toBeUndefined();
+    delete answers[ChatAction.SEND];
+    await submit();
+    expect(actions().slice(-3)).toEqual([ChatAction.REWIND, ChatAction.SEND, ChatAction.SEND]);
   });
 
   it("refuses Stop and rewind until a reopened chat has a current snapshot, even after a failed OPEN", async () => {
@@ -357,7 +380,7 @@ describe("ChatClient", () => {
     expect(client.pane(PANE)?.status).toBe("error");
     const check = async () => {
       await expect(client.interrupt(PANE)).rejects.toThrow("catch up");
-      await expect(client.rewindAndSend(PANE, "q1", "edit")).rejects.toThrow("catch up");
+      await expect(client.rewindAndSend(PANE, "q1", "edit", [], () => {})).rejects.toThrow("catch up");
     };
     await check();
     holdSnapshots();

@@ -1636,7 +1636,11 @@ impl ChatPane {
         self.notice = None;
         // A side question goes to a fork, so the turn here need not be idle.
         // It takes the text alone: the files wait for the next message.
-        let side = slash::side_question(&self.chat.catalog, &text).map(str::to_owned);
+        let side = if self.editing.is_none() {
+            slash::side_question(&self.chat.catalog, &text).map(str::to_owned)
+        } else {
+            None
+        };
         // Sent while a file uploads, it goes once the last is up; whatever
         // stops it then is said then.
         if side.is_none() && self.send_refusal().is_none() && self.waits_for_uploads() {

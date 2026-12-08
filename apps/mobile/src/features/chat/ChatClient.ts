@@ -451,10 +451,11 @@ export class ChatClient {
   }
 
   /** Edit-and-resend: drop the user message `itemId` and what follows, then send `text` in its place, with `attachments`. */
-  async rewindAndSend(paneId: string, itemId: string, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<void> {
+  async rewindAndSend(paneId: string, itemId: string, text: string, attachments: readonly OutgoingAttachment[], onRewound: () => void): Promise<void> {
     const pane = this.requirePane(paneId);
     if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before editing a message.");
     await this.request(chatRewind(this.target(pane), itemId));
+    onRewound();
     await this.send(paneId, text, attachments);
   }
 

@@ -1204,7 +1204,8 @@ fn an_edit_survives_a_snapshot_without_its_target_and_a_refused_rewind(cx: &mut 
     let mut shell = open(cx);
     shell.hover("chat-item-u1");
     shell.click("chat-edit-u1");
-    shell.input(" Keep the measurements.");
+    shell.press("secondary-a");
+    shell.input("/btw keep the measurements");
     shell.chat(snapshot(
         12,
         vec![item("later", ChatItemKind::User, "Later")],
@@ -1227,7 +1228,7 @@ fn an_edit_survives_a_snapshot_without_its_target_and_a_refused_rewind(cx: &mut 
     assert_eq!(shell.host.last(ChatAction::Rewind).item_id, "u1");
     assert_eq!(
         shell.host.last(ChatAction::Send).text,
-        "Find out why wrapped paths are missed. Keep the measurements."
+        "/btw keep the measurements"
     );
 }
 

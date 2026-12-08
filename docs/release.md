@@ -49,17 +49,15 @@ neither signing nor availability to testers. It runs inside `release.yml` only f
 tag that ships iOS (or by hand), and the TestFlight upload waits for it; the
 desktop draft does not.
 
-Before publishing a release that bumps the protocol major, verify that its
-matching iOS build is actually available in the selected Apple distribution
-channel and include the refusal/update consequence in the release notes.
-Releases without a bump do not wait for iOS tester availability or beta review.
-The iOS job runs alongside desktop packaging; an Apple failure does not prevent
-the desktop draft from appearing. Check its separate status before promising
-an iOS release. Recover accepted uploads using the retained IPA or distribution
-action rather than rebuilding under the same number. Bump only when either the last
-released mobile app against the new host, or the new app against the last
-released host, breaks or misbehaves; harmless unknown protobuf fields do not
-require a bump. See [the iOS plan](mobile/ios-plan.md) for readiness gates.
+When a host or wire change affects the phone, ship the matching Android and
+iOS apps with the host. Choose a tag that ships iOS and verify its build is
+available in the selected Apple distribution channel before publishing the
+GitHub release. The desktop draft can appear while the iOS job is still running.
+Recover accepted uploads using the retained IPA or distribution action.
+
+Bump the protocol major only when a phone that is not updated yet cannot work
+with the new host. Include the refusal and update instructions in the release
+notes when the major changes. See [the iOS plan](mobile/ios-plan.md) for readiness gates.
 
 # Publishing a release
 

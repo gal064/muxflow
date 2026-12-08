@@ -13,6 +13,8 @@ export interface ReplyDraft {
   edit: (item: ChatItem) => void;
   /** Leaves the edit, and puts back what the field held before it. */
   cancelEdit: () => void;
+  /** The host removed the target. A refused replacement can be retried as a regular draft. */
+  rewound: () => void;
   /** The edit was sent: the field goes back to the draft from before it. */
   sentEdit: () => void;
 }
@@ -66,11 +68,13 @@ export function useReplyDraft(serverIdentity: string, paneId: string): ReplyDraf
     before.current = "";
   }, []);
 
+  const rewound = useCallback(() => setEditing(undefined), []);
+
   const sentEdit = useCallback(() => {
     setEditing(undefined);
     setDraft(before.current);
     before.current = "";
   }, []);
 
-  return { draft, setDraft, editing, edit, cancelEdit, sentEdit };
+  return { draft, setDraft, editing, edit, cancelEdit, rewound, sentEdit };
 }
