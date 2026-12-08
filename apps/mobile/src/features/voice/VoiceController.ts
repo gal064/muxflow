@@ -160,7 +160,7 @@ export class VoiceController {
   private readonly submitDelayMs: number;
   private playbackRate: number;
   private autoPlay: boolean;
-  /** A reply that arrived while the microphone was listening stays manual-play only. */
+  /** A reply that arrived off screen in chat or while the microphone was listening stays manual-play only. */
   private autoPlaySuppressedMessageId: string | undefined;
   /** The utterance on its way to the pane, from release until it lands or fails. */
   private submission: Promise<void> | undefined;
@@ -725,11 +725,12 @@ export class VoiceController {
   }
 
   /** Reserve the reply's identity before requesting audio. A snapshot of the same reply keeps its player. */
-  async syncChatReply(voiceMode: boolean, itemId: string, markdown: string, at: number): Promise<void> {
+  async syncChatReply(voiceMode: boolean, itemId: string, markdown: string, at: number, manualOnly = false): Promise<void> {
     if (this.disposed) return;
     const store = this.options.store.getState();
     const current = latestReply(store.sessions[this.sessionKey]);
     if (current?.chatItemId === itemId && current.displayText === markdown) {
+      if (manualOnly) this.autoPlaySuppressedMessageId = current.id;
       if (voiceMode) return;
       // Switching to the keyboard stops playback. The same completed answer can still be replayed offline.
       if (current.fileUri) {
@@ -746,6 +747,7 @@ export class VoiceController {
       truncated: markdown.length > MAX_SPEAK_CHARS,
       played: this.lastPlayedChatReply?.chatItemId === itemId && this.lastPlayedChatReply.displayText === markdown,
     });
+    if (manualOnly) this.autoPlaySuppressedMessageId = message.id;
     store.appendReply(this.sessionKey, message);
     await this.requestReplyAudio(message, false);
   }

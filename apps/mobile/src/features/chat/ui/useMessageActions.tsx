@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { BackHandler, Platform, type TextInputInstance } from "react-native";
 
 import { ChatTurnState, type ChatItem } from "../../../protocol/gen/chat_pb";
-import type { ChatPane } from "../chatModel";
+import { hasCurrentSnapshot, type ChatPane } from "../chatModel";
 import { forkTarget, isMessage, messageActions, newestReplyEnd, type MessageAction } from "../messageRules";
 import { MessageSheet } from "./MessageSheet";
 import { ReplyActions } from "./ReplyActions";
@@ -52,6 +52,7 @@ export interface MessageActionsInput {
 }
 
 export interface MessageActions {
+  canEdit: boolean;
   /** For the reply field: starting an edit focuses it. */
   field: RefObject<TextInputInstance | null>;
   /** Starts editing `item`, and brings the keyboard up. */
@@ -91,7 +92,7 @@ export function useMessageActions(input: MessageActionsInput): MessageActions {
   const turn = pane?.state?.turn ?? ChatTurnState.UNSPECIFIED;
   const sending = (pane?.outgoing.length ?? 0) > 0;
   const capabilities = pane?.catalog?.capabilities;
-  const canEdit = capabilities?.rewind === true && usable && input.field !== false;
+  const canEdit = capabilities?.rewind === true && usable && hasCurrentSnapshot(pane) && input.field !== false;
   const canFork = capabilities?.fork === true && usable && input.onFork !== undefined;
 
   // The newest of everything, for the callbacks the rows keep.
@@ -202,5 +203,5 @@ export function useMessageActions(input: MessageActionsInput): MessageActions {
     <MessageSheet actions={actions} forking={forking !== ""} item={held} onClosed={focusField} onDismiss={close} onEdit={edit} onFork={forkFrom} />
   );
 
-  return { field, edit, back, timeline, sheet };
+  return { canEdit, field, edit, back, timeline, sheet };
 }

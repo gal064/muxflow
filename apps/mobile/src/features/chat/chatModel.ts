@@ -243,6 +243,11 @@ export function applyOlderPage(pane: ChatPane, page: OlderPage): PageOutcome {
 
 // ---- what the screen reads ---------------------------------------------------
 
+/** The pane is showing the current subscription's timeline. */
+export function hasCurrentSnapshot(pane: ChatPane | undefined): boolean {
+  return pane?.status === "open" && !pane.resyncing;
+}
+
 export function turnOf(pane: ChatPane | undefined): ChatTurnState {
   return pane?.state?.turn ?? ChatTurnState.UNSPECIFIED;
 }

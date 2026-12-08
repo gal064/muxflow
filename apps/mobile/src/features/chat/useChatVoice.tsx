@@ -7,18 +7,20 @@ import { useLayoutEffect, useMemo } from "react";
 import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { toast } from "../../session/connectionManager";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
-import { turnOf, withDictation, type ChatPane } from "./chatModel";
+import { sessionStore } from "../../store/sessionStore";
+import { hasCurrentSnapshot, turnOf, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
 import { followChatReplies } from "./followChatReplies";
 import { readDraft, writeDraft } from "./drafts";
 
 export type ChatVoiceParts = VoiceModeParts;
 
-export function useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMode, connected, stopping, onStop, onKeyboard, dictate }: {
+export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping, onStop, onKeyboard, dictate }: {
   paneId: string;
   sessionId: string;
   serverIdentity: string;
   pane: ChatPane | undefined;
+  focused: boolean;
   voiceMode: boolean;
   connected: boolean;
   /** Stop was pressed and the turn has not stopped yet. */
@@ -53,7 +55,7 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMod
     gone: pane?.status === "gone",
     screenHint: chatHint(pane),
     working: turnOf(pane) === ChatTurnState.WORKING,
-    stopping,
+    stopping: stopping || !connected || !hasCurrentSnapshot(pane),
     onStop,
     onKeyboard,
     dictate: dictateText,
@@ -62,9 +64,9 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMod
 
   // Settle ownership before focus can autoplay a cached reply.
   useLayoutEffect(() => {
-    if (!controller || controller.isDisposed) return;
-    return followChatReplies(chatStore, paneId, controller);
-  }, [controller, paneId]);
+    if (!focused || !controller || controller.isDisposed) return;
+    return followChatReplies(chatStore, paneId, controller, () => sessionStore.getState().connection.state === "connected");
+  }, [controller, focused, paneId]);
 
   return parts;
 }
@@ -72,6 +74,6 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMod
 /** Why a chat that is still on screen takes no message now; empty when it does. */
 function chatHint(pane: ChatPane | undefined): string {
   if (pane?.state?.connection === ChatConnection.ENDED || pane?.state?.connection === ChatConnection.FAILED) return "The agent has stopped";
-  if (!pane || pane.status !== "open" || pane.resyncing) return "Waiting for the chat…";
+  if (!hasCurrentSnapshot(pane)) return "Waiting for the chat…";
   return "";
 }

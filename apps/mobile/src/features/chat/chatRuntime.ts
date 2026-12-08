@@ -3,6 +3,7 @@
 
 import { log } from "../../session/log";
 import { sessionStore } from "../../store/sessionStore";
+import { agentForPane } from "../agents/agentViews";
 import { ChatClient, createChatStore, type ChatConnection } from "./ChatClient";
 import { refusalText } from "./refusals";
 
@@ -21,6 +22,8 @@ export const chatClient = new ChatClient({
   store: chatStore,
   getConnection: () => source(),
   serverIdentity: () => sessionStore.getState().serverIdentity,
+  chatAdapterId: (paneId) => sessionStore.getState().panes[paneId]?.chatAdapterId ?? "",
+  nativeSessionId: (paneId) => agentForPane(sessionStore.getState(), paneId)?.nativeSessionId ?? "",
   onUnconfirmed: (_paneId, text, error) => {
     // A message of files alone has no text to quote.
     if (text === "") {
