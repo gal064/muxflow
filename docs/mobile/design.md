@@ -404,8 +404,9 @@ idle ──connect()──▶ sshConnecting ──(ssh connected)──▶ hands
 
 Reconnect policy: on `closed` with reason `networkLost`, `exited`, or
 `connectFailed` (the host unreachable on a retry, §12) while the user has
-not tapped Disconnect, wait `min(2^n, 30)` seconds (n = 0,1,2,…) and
-reconnect. Reset n to 0 after a connection has been `connected` for 60 s.
+not tapped Disconnect, reconnect at once the first time (n = 0), then wait
+`min(2^n, 30)` seconds (n = 1,2,…) before each next try. Reset n to 0 after
+a connection has been `connected` for 60 s.
 A handshake that gets no ServerHello or Subscribe response within 20 s is
 treated like `exited`. After any `closed` with reason `authFailed`,
 `hostKeyMismatch`, `hostKeyNotTrusted`, or exit code 127, go to `failed`
