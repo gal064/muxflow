@@ -182,6 +182,12 @@ struct RunningBridge {
     /// Invalidates a pending mode negotiation when transport state changes.
     mode_attempt: u64,
     mode_pending: bool,
+    /// The host has a saved agent mode, which wins over initializing it, so
+    /// this bridge's reconnects need not ask again.
+    mode_saved: bool,
+    /// Whether the host's latest agent snapshot says it makes chats, read
+    /// until its mode is known to be saved.
+    host_chat: Option<bool>,
     _pump: Task<()>,
 }
 
@@ -1649,6 +1655,8 @@ impl ConnectionController {
             topology_burst: None,
             mode_attempt: 0,
             mode_pending: false,
+            mode_saved: false,
+            host_chat: None,
             _pump: pump,
         };
         self.runtimes
@@ -1660,8 +1668,9 @@ impl ConnectionController {
                 if let Some(bridge) = self.bridge_mut(profile_id, token) {
                     bridge.client_id = Some(client_id.clone());
                 }
-                // Publish this client only after its agent mode is initialized.
-                // A visible terminal must not accept input before that answer.
+                // Publish this client only once its agent mode is settled
+                // (`initialize_agent_mode`). A visible terminal must not
+                // accept input before that.
             }
             Err(error) => {
                 self.dispatch(HostLinksAction::Detail {
@@ -1859,6 +1868,14 @@ impl ConnectionController {
                 self.announce(profile_id, "Live".to_owned(), cx);
             }
             BridgeEvent::AgentService { scope, payload } => {
+                // The handshake's snapshot comes before `Connected`, and says
+                // whether connecting has to wait for the mode.
+                if scope == "snapshot"
+                    && let Some(bridge) = self.bridge_mut(profile_id, token)
+                    && !bridge.mode_saved
+                {
+                    bridge.host_chat = crate::chat::snapshot_mode(&payload);
+                }
                 // Scoped to the server this bridge's snapshots describe; before
                 // the first there is nothing to scope it to.
                 let server_identity = self
@@ -2004,9 +2021,24 @@ impl ConnectionController {
         }
     }
 
+    /// A successful explicit choice supersedes any pending first-run answer.
+    pub(crate) fn agent_mode_saved(&mut self, profile_id: &str) {
+        if let Some(bridge) = self
+            .runtimes
+            .get_mut(profile_id)
+            .and_then(|host| host.bridge.as_mut())
+        {
+            bridge.mode_saved = true;
+            bridge.mode_pending = false;
+        }
+    }
+
     /// Finishes the host's first-run preference before exposing a writable
-    /// client. A reconnect negotiates again: the host atomically keeps any
-    /// saved choice, including a choice made by another desktop.
+    /// client, unless its answer is already known. The host atomically keeps
+    /// any saved choice, including a choice made by another desktop, and only
+    /// a saved choice reports Chat. An unset host reports Terminal, as a saved
+    /// Terminal one does, so a desktop that prefers Terminal changes nothing
+    /// either way and saves its choice behind an open client.
     fn initialize_agent_mode(&mut self, profile_id: &str, token: u64, cx: &mut Context<Self>) {
         if self.link(profile_id).is_some_and(|link| {
             link.client_id.is_some() && link.host_state.phase == ConnectionPhase::Connected
@@ -2016,19 +2048,28 @@ impl ConnectionController {
             self.connection_state(profile_id, ConnectionPhase::Connected, None, cx);
             return;
         }
+        let chat = crate::settings::get(cx).new_host_chat;
         let Some(bridge) = self.bridge_mut(profile_id, token) else {
             return;
         };
-        if bridge.mode_pending {
-            return;
-        }
         let Some(client_id) = bridge.client_id.clone() else {
             return;
         };
+        bridge.mode_saved |= bridge.host_chat == Some(true);
+        let saved = bridge.mode_saved;
+        let ready = saved || (bridge.host_chat == Some(false) && !chat);
+        if ready {
+            self.expose_client(profile_id, client_id.clone(), cx);
+        }
+        let Some(bridge) = self.bridge_mut(profile_id, token) else {
+            return;
+        };
+        if saved || bridge.mode_pending {
+            return;
+        }
         bridge.mode_attempt += 1;
         let attempt = bridge.mode_attempt;
         bridge.mode_pending = true;
-        let chat = crate::settings::get(cx).new_host_chat;
         let answer = self.backend.chat_request(
             client_id.clone(),
             ChatRequest {
@@ -2061,19 +2102,15 @@ impl ConnectionController {
                             Ok(ChatAgentMode::Chat | ChatAgentMode::Terminal)
                         ) =>
                     {
+                        bridge.mode_saved = true;
                         crate::chat::host_mode_received(
                             &owner,
                             response.mode == i32::from(ChatAgentMode::Chat),
                             cx,
                         );
-                        this.dispatch(HostLinksAction::Client {
-                            profile_id: owner.clone(),
-                            client_id: Some(client_id),
-                        });
-                        // Connected may reseed mounted panes after a resync.
-                        // The engine needs its client before that command.
-                        this.sync_terminal_clients(cx);
-                        this.connection_state(&owner, ConnectionPhase::Connected, None, cx);
+                        if !ready {
+                            this.expose_client(&owner, client_id, cx);
+                        }
                     }
                     // The bridge dropped under the request; its reconnect
                     // initializes the mode again.
@@ -2085,10 +2122,14 @@ impl ConnectionController {
                         let message = format!(
                             "Could not initialize agent preferences: {error}. Reconnect to retry."
                         );
-                        this.dispatch(HostLinksAction::Detail {
-                            profile_id: owner.clone(),
-                            detail: message.clone(),
-                        });
+                        // An open link has no outage to describe: the
+                        // notice is enough.
+                        if !ready {
+                            this.dispatch(HostLinksAction::Detail {
+                                profile_id: owner.clone(),
+                                detail: message.clone(),
+                            });
+                        }
                         this.announce(&owner, message, cx);
                     }
                 }
@@ -2096,6 +2137,18 @@ impl ConnectionController {
             });
         })
         .detach();
+    }
+
+    /// Makes the bridge's client the one the host's link writes through.
+    fn expose_client(&mut self, profile_id: &str, client_id: String, cx: &mut Context<Self>) {
+        self.dispatch(HostLinksAction::Client {
+            profile_id: profile_id.to_owned(),
+            client_id: Some(client_id),
+        });
+        // Connected may reseed mounted panes after a resync.
+        // The engine needs its client before that command.
+        self.sync_terminal_clients(cx);
+        self.connection_state(profile_id, ConnectionPhase::Connected, None, cx);
     }
 
     fn connection_state(
