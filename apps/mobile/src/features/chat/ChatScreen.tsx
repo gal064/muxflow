@@ -78,7 +78,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const title = agent ? agentTitle({ windows, adapters }, agent) : windowName || "Chat";
 
   // The reply field: this chat's draft, kept while the app runs, or the message being edited.
-  const { draft, setDraft, editing, setEditing, edit, cancelEdit, sentEdit } = useReplyDraft(serverIdentity, paneId);
+  const { draft, setDraft, editing, edit, cancelEdit, sentEdit } = useReplyDraft(serverIdentity, paneId);
   // The files on the reply field (S7). Leaving the chat stops their uploads.
   const files = useAttachments(paneId, attachDeps);
   const images = useMemo(() => chatImages(paneId), [paneId]);
@@ -103,11 +103,6 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const focused = useIsFocused();
   const agentId = agent?.id;
   useFocusEffect(useCallback(() => (agentId ? notificationAttention.focusAgent(agentId) : undefined), [agentId]));
-
-  // An edited message that is no longer in the timeline (rewound elsewhere) cannot be edited.
-  useEffect(() => {
-    if (editing && pane && pane.status === "open" && !pane.items.some((item) => item.id === editing.id)) setEditing(undefined);
-  }, [editing, pane]);
 
   const run = useCallback(async (work: () => Promise<void>) => {
     setBusy(true);

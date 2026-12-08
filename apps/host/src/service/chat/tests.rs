@@ -2245,6 +2245,29 @@ async fn a_snapshot_reaches_back_to_the_users_newest_message_as_far_as_a_page() 
 }
 
 #[tokio::test]
+async fn a_snapshot_keeps_a_subagent_that_is_still_running_from_an_older_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    let mut agent = items::tool("agent", v1::ChatToolKind::Subagent, "Review", "");
+    sink.publish(Change::Item(agent.clone()));
+    for index in 0..60 {
+        sink.publish(Change::Item(item(
+            &format!("a{index}"),
+            v1::ChatItemKind::Assistant,
+            "reply",
+        )));
+    }
+    sink.publish(Change::Item(item("q2", v1::ChatItemKind::User, "Continue")));
+    assert_eq!(connection.open(&runtime, "%1").items.first(), Some(&agent));
+    items::stop(&mut agent);
+    sink.publish(Change::Item(agent));
+    assert_eq!(
+        connection.open(&runtime, "%1").items.len(),
+        MAX_SNAPSHOT_ITEMS
+    );
+}
+
+#[tokio::test]
 async fn large_tool_results_can_use_a_full_pages_bytes_to_reach_the_user() {
     let directory = tempfile::tempdir().unwrap();
     let (runtime, mut connection, sink) = quiet_runtime(&directory);

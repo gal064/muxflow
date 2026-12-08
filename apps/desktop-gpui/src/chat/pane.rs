@@ -1170,13 +1170,6 @@ impl ChatPane {
             self.attachments
                 .retain(|attachment| !resend.chips.contains(&attachment.id));
         }
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|id| self.chat.item(id).is_none())
-        {
-            self.editing = None;
-        }
         let pending = self.pending().map(|request| request.request_id.as_str());
         let drafted = self.answer.as_ref().map(|draft| draft.request_id.as_str()) == pending;
         let answered = self.answering.as_deref() == pending;
@@ -1762,7 +1755,7 @@ impl ChatPane {
         // Before any added since, as the text goes before what was typed.
         let added = std::mem::replace(&mut self.attachments, attachments);
         self.attachments.extend(added);
-        if let Some(item_id) = editing.filter(|id| self.chat.item(id).is_some()) {
+        if let Some(item_id) = editing {
             self.editing = Some(item_id);
         }
         self.refused(error, cx);

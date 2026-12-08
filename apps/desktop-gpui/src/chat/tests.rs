@@ -1200,6 +1200,38 @@ fn editing_an_earlier_message_rewinds_to_it_before_sending(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn an_edit_survives_a_snapshot_without_its_target_and_a_refused_rewind(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    shell.hover("chat-item-u1");
+    shell.click("chat-edit-u1");
+    shell.input(" Keep the measurements.");
+    shell.chat(snapshot(
+        12,
+        vec![item("later", ChatItemKind::User, "Later")],
+        "later",
+    ));
+    assert!(!shell.shows("chat-item-u1"));
+    shell
+        .host
+        .refuse_next("chat_item_not_rewindable: This message cannot be rewound.");
+    shell.press("enter");
+    assert_eq!(shell.host.last(ChatAction::Rewind).item_id, "u1");
+    assert_eq!(shell.host.count(ChatAction::Send), 0);
+    assert_eq!(
+        shell.label("chat-notice"),
+        "This message cannot be rewound."
+    );
+    assert!(shell.named("Editing an earlier message"));
+    shell.press("enter");
+    assert_eq!(shell.host.count(ChatAction::Rewind), 2);
+    assert_eq!(shell.host.last(ChatAction::Rewind).item_id, "u1");
+    assert_eq!(
+        shell.host.last(ChatAction::Send).text,
+        "Find out why wrapped paths are missed. Keep the measurements."
+    );
+}
+
+#[gpui_kit::test]
 fn stop_takes_sends_place_while_the_agent_works(cx: &mut TestAppContext) {
     let mut shell = open(cx);
     shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));

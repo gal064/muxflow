@@ -6,7 +6,6 @@
 // pages at phone width.
 
 import * as Clipboard from "expo-clipboard";
-import { useEffect } from "react";
 import { act, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -71,11 +70,7 @@ const newWorld = (): World => ({ forks: [], answer: undefined, waited: [], opene
 
 /** The chat screen without its connection: ChatView with the screen's hooks for the reply field and the fork. */
 function Screen({ pane, world, paneId = PANE, server = SERVER, connected = true, focused, voiceReady = false }: { pane: ChatPane; world: World; paneId?: string; server?: string; connected?: boolean; focused?: boolean; voiceReady?: boolean }) {
-  const { draft, setDraft, editing, setEditing, edit, cancelEdit, sentEdit } = useReplyDraft(server, paneId);
-  // As the screen does: a message that left the conversation cannot be edited.
-  useEffect(() => {
-    if (editing && !pane.items.some((item) => item.id === editing.id)) setEditing(undefined);
-  }, [editing, pane, setEditing]);
+  const { draft, setDraft, editing, edit, cancelEdit, sentEdit } = useReplyDraft(server, paneId);
   const { forking, fork } = useFork({
     fork: (itemId) => {
       world.forks.push(itemId);
@@ -805,30 +800,20 @@ describe("a draft per chat", () => {
     expect(textOf(again.toJSON())).not.toContain("Editing an earlier message");
   });
 
-  it("the text of an edit whose message went stays in the field, and is a draft only once it is changed", () => {
+  it("keeps the edit target and draft when a fresh snapshot omits the message", () => {
     const world = newWorld();
     const pane = idle(conversation());
-    const first = render(<Screen pane={pane} world={world} />);
-    type(byLabel(first, "Message"), "half a thought");
-    longPress(message(first, "Run the full suite"));
-    press(byText(first, "Edit and resend"));
-    type(byLabel(first, "Message"), "Run the unit tests only");
-    // Rewound from somewhere else, past the message being edited.
-    const rewound = idle(conversation().slice(0, 4));
-    rerender(first, <Screen pane={rewound} world={world} />);
-    expect(textOf(first.toJSON())).not.toContain("Editing an earlier message");
-    expect(byLabel(first, "Message").props.value).toBe("Run the unit tests only");
-    act(() => first.unmount());
-    const again = render(<Screen pane={rewound} world={world} />);
-    expect(byLabel(again, "Message").props.value).toBe("half a thought");
-
-    // Changed after the edit ended, it is what was typed last.
-    longPress(message(again, "Why does it break?"));
-    press(byText(again, "Edit and resend"));
-    rerender(again, <Screen pane={idle(conversation().slice(4))} world={world} />);
-    type(byLabel(again, "Message"), "Why does it break on wrapped paths?");
-    act(() => again.unmount());
-    expect(byLabel(render(<Screen pane={rewound} world={world} />), "Message").props.value).toBe("Why does it break on wrapped paths?");
+    const view = render(<Screen pane={pane} world={world} />);
+    type(byLabel(view, "Message"), "half a thought");
+    startEdit(view);
+    type(byLabel(view, "Message"), "Run the unit tests only");
+    rerender(view, <Screen connected={false} pane={pane} world={world} />);
+    rerender(view, <Screen pane={idle(conversation().slice(-1), { olderCursor: "a3" })} world={world} />);
+    expect(textOf(view.toJSON())).toContain("Editing an earlier message");
+    expect(byLabel(view, "Message").props.value).toBe("Run the unit tests only");
+    press(byLabel(view, "Send"));
+    expect(world.sent).toEqual([{ text: "Run the unit tests only", editing: "u2" }]);
+    expect(byLabel(view, "Message").props.value).toBe("half a thought");
   });
 
   it("a chat opened before the phone has connected takes its draft once the server is known", () => {

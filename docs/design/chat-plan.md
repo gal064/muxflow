@@ -466,7 +466,8 @@ The messages above are in the tree; the field numbers and comments are in
   - a pending request 8 questions of 16 options; a catalog 64 models of 16
     efforts and 256 commands;
   - a snapshot 50 items and 128 KiB, reaching farther only to include the
-    newest user message, up to an older page's 200 items and 1 MiB;
+    current turn's user message or a still-running subagent, up to an older
+    page's 200 items and 1 MiB;
   - a pane's timeline 2,000 items and 32 MiB of text. Past either the oldest
     items are dropped and `history_complete` turns false;
   - inbound: a message 256 KiB, a `client_message_id` 128 bytes, an answer
