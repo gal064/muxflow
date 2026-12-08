@@ -83,8 +83,9 @@ pub(super) trait Dialect: Sized + Send + 'static {
     fn run(job: Self::Job) -> Self::Done;
     fn done(&mut self, done: Self::Done, out: &mut Out<Self::Job>);
 
-    /// The agent is listening. `tag` is the pane's as it was just read.
-    fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>);
+    /// The socket is connected. If returned, run the job when the agent
+    /// first speaks, before applying that message to the transcript.
+    fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>) -> Option<Self::Job>;
     fn message(&mut self, message: &str, out: &mut Out<Self::Job>);
     fn command(
         &mut self,
@@ -609,9 +610,11 @@ async fn drive<D: Dialect>(
                 return;
             }
         }
-        if with(&shared, |dialect, out| dialect.connected(&tag, out)).is_none() {
+        let Some((mut first_message_job, _)) =
+            with(&shared, |dialect, out| dialect.connected(&tag, out))
+        else {
             return;
-        }
+        };
         let linked = Instant::now();
 
         // Talk to it, one thing at a time.
@@ -651,7 +654,16 @@ async fn drive<D: Dialect>(
                 },
                 inbound = link.inbound.recv() => match inbound {
                     Some(Inbound::Message(message)) => {
-                        with(&shared, |dialect, out| dialect.message(&message, out))
+                        let done = match first_message_job.take() {
+                            Some(job) => blocking(move || D::run(job)).await,
+                            None => None,
+                        };
+                        with(&shared, |dialect, out| {
+                            if let Some(done) = done {
+                                dialect.done(done, out);
+                            }
+                            dialect.message(&message, out);
+                        })
                     }
                     Some(Inbound::Ping(payload)) => {
                         if !link.write(&websocket::pong(&payload)).await {

@@ -2693,7 +2693,7 @@ impl Dialect for Claude {
         }
     }
 
-    fn connected(&mut self, tag: &Tag, out: &mut Output) {
+    fn connected(&mut self, tag: &Tag, out: &mut Output) -> Option<Job> {
         self.launch = tag.launch.clone();
         self.session.clone_from(&tag.session);
         self.rewound_to.clone_from(&tag.rewound_to);
@@ -2741,16 +2741,17 @@ impl Dialect for Claude {
         self.state.history_complete = true;
         self.publish_state(out);
         self.history_read = !self.session.is_empty();
-        if self.history_read {
-            out.job(Job::History {
-                pane_id: out.pane_id().to_owned(),
-                session: self.session.clone(),
-                rewound_to: self.rewound_to.clone(),
-                resumed_at: self.launch.resume_at.clone(),
-                copied: self.copied(),
-            });
-        }
         self.request(json!({"subtype": "initialize"}), Asked::Initialize, out);
+        // chat-pipe can listen before the launcher has started Claude. Its
+        // first message proves the process whose environment locates the
+        // transcript exists. Load history before replaying any buffered output.
+        self.history_read.then(|| Job::History {
+            pane_id: out.pane_id().to_owned(),
+            session: self.session.clone(),
+            rewound_to: self.rewound_to.clone(),
+            resumed_at: self.launch.resume_at.clone(),
+            copied: self.copied(),
+        })
     }
 
     fn message(&mut self, message: &str, out: &mut Output) {

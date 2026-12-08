@@ -2322,7 +2322,7 @@ impl Dialect for Codex {
         }
     }
 
-    fn connected(&mut self, tag: &Tag, out: &mut Output) {
+    fn connected(&mut self, tag: &Tag, out: &mut Output) -> Option<Job> {
         self.launch = tag.launch.clone();
         self.cwd.clone_from(&tag.cwd);
         self.thread.clone_from(&tag.session);
@@ -2369,6 +2369,7 @@ impl Dialect for Codex {
             Asked::Initialize,
             out,
         );
+        None
     }
 
     fn message(&mut self, message: &str, out: &mut Output) {
