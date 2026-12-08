@@ -2,17 +2,20 @@
 
 `.github/workflows/ci.yml` is the merge gate, and its `ci-ok` job is the one
 required check. It runs on every pull request and every push to `main`, on
-Linux only, in about seven minutes. It uses no secrets and holds only checks that
+Linux only, in about three minutes. It uses no secrets and holds only checks that
 are deterministic on a hosted runner: the privacy scan, version agreement,
-formatting, warning-free Clippy, the Rust workspace tests (split into a host
-leg and a desktop leg that build side by side), the test-only crates
-outside the workspace, a bounded parser fuzz smoke, the TypeScript checks and
-tests, committed generated code, and the voice sidecar contracts.
+formatting, warning-free Clippy, the Rust workspace tests (a host leg, a
+desktop leg and the desktop app's offscreen frame test side by side, our
+crates built unoptimized), the test-only crates outside the workspace, a
+bounded parser fuzz smoke, the TypeScript checks and tests, committed
+generated code, and the voice sidecar contracts.
 
 `.github/workflows/ci-full.yml` holds the Rust tests on macOS, too slow and too
 exposed to hosted macOS capacity for the gate. A release runs it after the
-macOS package and the draft waits for it; run it by hand from the Actions tab
-before tagging if a change touches macOS-only code.
+macOS package and the draft waits for it. It also runs nightly on main, which
+keeps the macOS Rust cache a release restores (a tag can read only main's
+caches) and reports a macOS-only break the day it lands. Run it by hand from
+the Actions tab before tagging if a change touches macOS-only code.
 The release builds every package beside the CI gate, opens the installed Linux
 x86-64 package in an X window and launches the signed Mac app from its bundle,
 and drafts the release once the gate, the macOS tests and the packages pass.

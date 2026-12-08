@@ -1,12 +1,13 @@
 # Hosted macOS runners sometimes run out: GitHub cancels a job that never got a
 # runner with the annotation "The job was not acquired by Runner of type hosted".
-# That says nothing about the release, so rerun such a run's failed jobs, at
-# most twice: one release lost its runner on two attempts in a row.
+# That says nothing about the code, so rerun such a run's failed jobs, at most
+# twice: one release lost its runner on two attempts in a row. The nightly macOS
+# run (ci-full) gets the same treatment.
 name: rerun-on-capacity
 
 on:
   workflow_run:
-    workflows: [release]
+    workflows: [release, ci-full]
     types: [completed]
 
 permissions:
