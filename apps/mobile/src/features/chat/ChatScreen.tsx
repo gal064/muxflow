@@ -1,6 +1,6 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { StyleSheet } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -49,12 +49,12 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardPadding = useKeyboardPadding(paneId);
-  useEffect(() => chatClient.acquire(paneId), [paneId]);
+  useLayoutEffect(() => chatClient.acquire(paneId), [paneId]);
   useEffect(() => {
     if (startInVoice) setVoiceMode(paneId, true);
   }, [paneId, startInVoice]);
 
-  const pane = useStore(chatStore, (s) => s.panes[paneId]);
+  const pane = useStore(chatStore, (s) => s.panes[paneId]) ?? chatClient.preview(paneId);
   const voiceMode = useStore(chatStore, (s) => s.voiceMode[paneId] === true);
   const connected = useSession((s) => s.connection.state === "connected");
   const serverIdentity = useSession((s) => s.serverIdentity);

@@ -477,9 +477,14 @@ describe("ChatClient", () => {
     client.onEvent(snapshotEvent(15n, [text("unheld", ChatItemKind.NOTICE, "x")]));
     expect(store.getState().panes[PANE]).toBeUndefined();
 
+    // The screen can draw its first frame before the mount effect subscribes.
+    const preview = client.preview(PANE);
+    expect(preview?.resyncing).toBe(true);
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE]);
     holdSnapshots();
     client.acquire(PANE);
     const kept = store.getState().panes[PANE]!;
+    expect(kept).toBe(preview);
     expect(kept).toMatchObject({ status: "open", resyncing: true, revision: 10n, outgoing: [] });
     expect(kept.items.map((item) => item.id)).toEqual(chatItems().map((item) => item.id));
     // Even an unsolicited snapshot from the old subscription can be in transit.

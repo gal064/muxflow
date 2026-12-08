@@ -126,7 +126,9 @@ export class ChatClient {
     const stale = count > 0 && held?.status === "gone" && server !== "" && held.serverIdentity !== server;
     if (count === 0 || stale) {
       this.holds.set(paneId, Symbol(paneId));
-      this.put(this.takeKept(paneId, server) ?? newChatPane(paneId, server));
+      const pane = this.preview(paneId) ?? newChatPane(paneId, server);
+      this.kept.delete(paneId);
+      this.put(pane);
       this.open(paneId);
     }
     let released = false;
@@ -184,9 +186,9 @@ export class ChatClient {
    * the same pane on the same tmux server (a server never reuses a pane id),
    * and no other agent session known in it now.
    */
-  private takeKept(paneId: string, server: string): ChatPane | undefined {
+  preview(paneId: string): ChatPane | undefined {
     const pane = this.kept.get(paneId);
-    this.kept.delete(paneId);
+    const server = this.options.serverIdentity();
     if (!pane || server === "" || pane.serverIdentity !== server) return undefined;
     return this.sameConversation(pane) ? pane : undefined;
   }
