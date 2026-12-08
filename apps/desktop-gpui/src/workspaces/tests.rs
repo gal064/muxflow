@@ -50,6 +50,8 @@ struct HostState {
     /// slow link answers them.
     hold: bool,
     held: Vec<HeldAnswer>,
+    /// The panes whose screens were asked for, in order.
+    revealed: Vec<String>,
 }
 
 /// An action's answer, and where to send it once the test lets it go.
@@ -126,12 +128,15 @@ impl TerminalBackend for FakeHost {
     fn set_pane_visibility(
         &self,
         _: String,
-        _: String,
-        _: bool,
+        pane: String,
+        visible: bool,
         _: bool,
         _: u64,
         _: u64,
     ) -> BoxFuture<'static, Result<(), String>> {
+        if visible {
+            self.state().revealed.push(pane);
+        }
         async { Ok(()) }.boxed()
     }
 
@@ -1717,15 +1722,24 @@ mod agent_seams {
             (focus["pane_id"].as_str(), focus["client"].as_str()),
             (Some("%3"), Some("client-1"))
         );
-        // Another workspace whose window tmux says is current: still selected,
-        // since focusing a pane leaves its workspace on whatever window it shows.
+        // Another workspace: one action, which names the pane's workspace and
+        // window for the host to select with it.
+        let sent = shell.host.kinds().len();
         shell
             .visual
             .update(|_, cx| agents::open_pane("local", "%4", cx))
             .unwrap();
         shell.settle();
-        assert_eq!(shell.host.last("selectWindow")["window_id"], "@3");
-        assert_eq!(shell.host.last("focusPane")["pane_id"], "%4");
+        assert_eq!(shell.host.kinds()[sent..], ["focusPane"]);
+        let focus = shell.host.last("focusPane");
+        assert_eq!(
+            (
+                focus["session_id"].as_str(),
+                focus["window_id"].as_str(),
+                focus["pane_id"].as_str()
+            ),
+            (Some("$2"), Some("@3"), Some("%4"))
+        );
 
         shell
             .visual
@@ -1934,7 +1948,9 @@ mod agent_seams {
             "not before the pane is on screen"
         );
         // The host reports the move; the next poll sees it and acknowledges.
-        shell.publish_to(1, vec![snapshot_frame(2, &world("@2"))]);
+        // Painted first, so only a snapshot that has seen the move will do.
+        let caught_up = 101 + shell.host.state().generation;
+        shell.publish_to(1, vec![snapshot_frame(caught_up, &world("@2"))]);
         shell
             .visual
             .executor()
@@ -1985,6 +2001,14 @@ mod agent_seams {
             candidate.active = candidate.id == pane;
         }
         world
+    }
+
+    /// `world` on `editor`, zoomed on %1: a move to %2 would unzoom it, so it
+    /// cannot paint.
+    fn zoomed_on_left() -> TmuxSnapshot {
+        let mut zoomed = world("@1");
+        zoomed.windows[0].zoomed = true;
+        zoomed
     }
 
     #[gpui_kit::test]
@@ -2072,59 +2096,42 @@ mod agent_seams {
         })
     }
 
-    /// A terminal whose screen is not here would show an empty grid for a
-    /// round trip: that switch waits for the host. One whose screen was kept
-    /// when it went off screen paints at once.
+    /// An agent in another workspace whose screen was never here: painted
+    /// before the host answers, in one action, with its screen asked for at
+    /// once rather than after the move lands.
     #[gpui_kit::test]
-    fn a_terminal_paints_first_only_when_its_screen_is_kept(cx: &mut TestAppContext) {
+    fn an_agent_with_no_screen_here_paints_at_once_and_asks_for_it(cx: &mut TestAppContext) {
         let mut shell = two_hosts(cx);
         start_agents(&mut shell, HashMap::new());
-        // %3 is shown and given its screen, then the tab is left.
-        let workspaces = shell.workspaces();
-        shell
-            .visual
-            .update(|_, cx| workspaces.update(cx, |this, cx| this.select_window("@2", cx)));
-        shell.settle();
-        shell.publish_caught_up(&world("@2"));
-        shell.publish(vec![seed_frame("%3", 1, "agent screen")]);
-        assert!(!holds(&mut shell, "%3"), "on screen, not kept aside");
-        shell
-            .visual
-            .update(|_, cx| workspaces.update(cx, |this, cx| this.select_window("@1", cx)));
-        shell.settle();
-        shell.publish_caught_up(&world("@1"));
-        assert_eq!(guard(&mut shell), None, "both switches caught up");
-        assert!(holds(&mut shell, "%3"));
-        assert!(!holds(&mut shell, "%4"), "never shown");
+        let asked = |shell: &Shell| shell.host.state().revealed.contains(&"%4".to_owned());
+        assert!(!holds(&mut shell, "%4") && !asked(&shell), "never shown");
+        let sent = shell.host.kinds().len();
 
         shell.host.state().hold = true;
         open(&mut shell, "local", "%4");
         assert_eq!(
             shell.place(),
-            at("$1", "@1", "%1"),
-            "no screen for %4 yet: the switch waits"
+            at("$2", "@3", "%4"),
+            "painted before the host answers"
         );
-        assert_eq!(guard(&mut shell), None);
+        assert_eq!(shell.host.kinds()[sent..], ["focusPane"]);
+        assert!(
+            asked(&shell),
+            "its screen is asked for while the move flies"
+        );
         shell.release();
-        assert_eq!(shell.place(), at("$2", "@3", "%4"));
-        assert_eq!(shell.host.last("focusPane")["pane_id"], "%4");
-
-        open(&mut shell, "local", "%3");
         assert_eq!(
-            shell.place(),
-            at("$1", "@2", "%3"),
-            "its kept screen paints before the host answers"
+            shell.host.kinds()[sent..],
+            ["focusPane"],
+            "and nothing after"
         );
-        shell.release();
-        assert_eq!(shell.host.last("focusPane")["pane_id"], "%3");
         assert!(
             guard(&mut shell).is_some(),
             "held until the host's snapshot"
         );
-        assert_eq!(shell.place(), at("$1", "@2", "%3"));
-        shell.publish_caught_up(&world("@2"));
+        shell.publish_caught_up(&world("@1"));
         assert_eq!(guard(&mut shell), None);
-        assert_eq!(shell.place(), at("$1", "@2", "%3"));
+        assert_eq!(shell.place(), at("$2", "@3", "%4"));
     }
 
     /// A notification's pane paints at once, and is acknowledged only once
@@ -2310,8 +2317,8 @@ mod agent_seams {
         assert!(holds(shell, "%1") && holds(shell, "%2"));
     }
 
-    /// A double click while the window step is still in flight: the first
-    /// move must still focus the pane, since the second takes its result.
+    /// A double click while the move is still in flight: the first move must
+    /// still focus the pane, since the second takes its result.
     #[gpui_kit::test]
     fn a_click_repeated_in_flight_still_focuses_its_pane(cx: &mut TestAppContext) {
         let mut shell = two_hosts(cx);
@@ -2340,21 +2347,14 @@ mod agent_seams {
     fn a_painted_move_replaced_while_waiting_lets_go_of_its_guard(cx: &mut TestAppContext) {
         let mut shell = two_hosts(cx);
         start_agents(&mut shell, HashMap::new());
-        // %3 given its screen and left; %1 and %2 never had one.
+        // `editor` zoomed on %1: a move to %2 cannot paint.
         let workspaces = shell.workspaces();
-        shell
-            .visual
-            .update(|_, cx| workspaces.update(cx, |this, cx| this.select_window("@2", cx)));
-        shell.settle();
-        shell.publish_caught_up(&world("@2"));
-        shell.publish(vec![seed_frame("%3", 1, "agent screen")]);
         shell
             .visual
             .update(|_, cx| workspaces.update(cx, |this, cx| this.select_session("$2", cx)));
         shell.settle();
-        shell.publish_caught_up(&world("@2"));
+        shell.publish_caught_up(&zoomed_on_left());
         assert_eq!(guard(&mut shell), None);
-        assert!(holds(&mut shell, "%3") && !holds(&mut shell, "%2"));
 
         shell.host.state().hold = true;
         open(&mut shell, "local", "%4");
@@ -2373,45 +2373,48 @@ mod agent_seams {
         assert_eq!(shell.place(), at("$1", "@1", "%2"));
     }
 
-    /// A painted move to another workspace, cut short after its workspace
-    /// step for a click that has to wait: the host stops on that workspace's
-    /// own window, which nobody clicked, and the screen must not show it.
+    /// A painted move to a tab in another workspace, cut short after its
+    /// workspace step for a click that has to wait: the host stops on that
+    /// workspace's own tab, which nobody clicked, and the screen must not
+    /// show it.
     #[gpui_kit::test]
     fn a_painted_move_cut_short_keeps_the_screen_until_the_next_lands(cx: &mut TestAppContext) {
         let mut shell = two_hosts(cx);
         start_agents(&mut shell, HashMap::new());
-        keep_the_editor_screens(&mut shell);
         let workspaces = shell.workspaces();
         shell
             .visual
             .update(|_, cx| workspaces.update(cx, |this, cx| this.select_session("$2", cx)));
         shell.settle();
-        shell.publish_caught_up(&world("@2"));
+        shell.publish_caught_up(&zoomed_on_left());
         assert_eq!(shell.place(), at("$2", "@3", "%4"));
-        assert!(!holds(&mut shell, "%3"), "%3 has to wait");
 
         shell.host.state().hold = true;
+        shell
+            .visual
+            .update(|_, cx| workspaces.update(cx, |this, cx| this.select_window("@2", cx)));
+        shell.settle();
+        assert_eq!(shell.place(), at("$1", "@2", "%3"), "painted");
+        // Zoomed on %1, so %2 has to wait.
         open(&mut shell, "local", "%2");
-        assert_eq!(shell.place(), at("$1", "@1", "%2"), "painted");
-        open(&mut shell, "local", "%3");
-        // Only the workspace step answers; the host is now on $1's @1, with
-        // %1 focused.
+        assert_eq!(shell.place(), at("$1", "@2", "%3"));
+        // Only the workspace step answers; the host is now on $1's @1.
         let (reply, answer) = shell.host.state().held.remove(0);
         let _ = reply.send(answer);
         shell.settle();
-        shell.publish_caught_up(&world("@1"));
+        shell.publish_caught_up(&zoomed_on_left());
         assert_eq!(
             shell.place(),
-            at("$1", "@1", "%2"),
-            "the screen stays as painted while %3 is on its way"
+            at("$1", "@2", "%3"),
+            "the screen stays as painted while %2 is on its way"
         );
         assert!(guard(&mut shell).is_some());
         shell.release();
-        assert_eq!(shell.host.last("focusPane")["pane_id"], "%3");
+        assert_eq!(shell.host.last("focusPane")["pane_id"], "%2");
         assert_eq!(guard(&mut shell), None);
-        assert_eq!(shell.place(), at("$1", "@2", "%3"));
-        shell.publish_caught_up(&world("@2"));
-        assert_eq!(shell.place(), at("$1", "@2", "%3"));
+        assert_eq!(shell.place(), at("$1", "@1", "%1"), "until tmux says so");
+        shell.publish_caught_up(&focused_on("@1", "%2"));
+        assert_eq!(shell.place(), at("$1", "@1", "%2"));
     }
 
     /// A, B, then A again before the first move has landed: the first move is
@@ -2556,7 +2559,15 @@ fn the_window_on_screen_is_followed_to_where_the_host_says_it_landed(cx: &mut Te
     let (from, to) = (shell.center("editor"), shell.center("notes"));
     shell.drag(from, to);
     assert_eq!(shell.host.last("moveWindow")["window_id"], "@1");
-    assert_eq!(shell.host.last("selectSession")["session_id"], "$2");
+    let focus = shell.host.last("focusPane");
+    assert_eq!(
+        (
+            focus["session_id"].as_str(),
+            focus["window_id"].as_str(),
+            focus["pane_id"].as_str()
+        ),
+        (Some("$2"), Some("@1"), Some("%1"))
+    );
 }
 
 #[gpui_kit::test]

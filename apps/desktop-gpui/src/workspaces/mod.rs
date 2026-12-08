@@ -245,6 +245,9 @@ pub struct Workspaces {
     /// new visit.
     expected: Option<FocusPoint>,
     coordinator: Coordinator<Intent>,
+    /// Whether the move in flight painted before the host answered: only then
+    /// does its landing release a guard a repeat of it puts up.
+    flight_painted: bool,
     flight_scope: Option<HostScopeToken>,
     latency: Option<Latency>,
     latency_client: Option<String>,
@@ -295,6 +298,7 @@ impl Workspaces {
                 last_point: None,
                 expected: None,
                 coordinator: Coordinator::default(),
+                flight_painted: false,
                 flight_scope: None,
                 latency: None,
                 latency_client: None,
@@ -945,8 +949,9 @@ impl Workspaces {
     }
 
     /// Goes to a pane's workspace and window and focuses it: painted at once
-    /// when what the pane's window shows is already here, otherwise committed
-    /// once the host has moved. On another host, that host is activated first.
+    /// when the snapshot already lays out the pane's window as the host will
+    /// show it, otherwise committed once the host has moved. On another host,
+    /// that host is activated first.
     pub fn select_pane(&mut self, host: &str, pane_id: &str, cx: &mut Context<Self>) {
         let seq = self.begin_intent(true);
         let view = self.view(cx);
@@ -1022,15 +1027,11 @@ impl Workspaces {
         }
         let key = format!("pane:{session_id}:{window_id}:{pane_id}");
         // A repeat of a move flying unpainted joins that flight: its landing
-        // would release no guard put up now.
-        let joins_unpainted = self.coordinator.flight_key() == Some(key.as_str())
-            && !self.link(&view.host, cx).is_some_and(|link| {
-                link.optimistic_window
-                    .as_ref()
-                    .is_some_and(|held| held.pane_id.as_deref() == Some(pane_id))
-            });
-        let painted =
-            !joins_unpainted && self.shows_at_once(view, pane_id, session_id, window_id, cx);
+        // would release no guard put up now. One that flies painted releases
+        // the repeat's guard, even after another move's paint replaced its own.
+        let joins_unpainted =
+            self.coordinator.flight_key() == Some(key.as_str()) && !self.flight_painted;
+        let painted = !joins_unpainted && Self::shows_at_once(view, pane_id, session_id, window_id);
         crate::perf::agent_switch_planned(painted);
         let optimistic = painted.then(|| OptimisticWindow {
             session_id: session_id.to_owned(),
@@ -1072,19 +1073,11 @@ impl Workspaces {
     }
 
     /// Whether a move to `pane_id` can paint before the host answers: the
-    /// snapshot already has the pane in that window, and every pane the
-    /// window would show is a chat, or a terminal on screen or whose last
-    /// screen is kept. A terminal with no screen here would show an empty
-    /// grid for a round trip, so that move waits for the host as it always
-    /// did, and its screen is asked for once the window is reached.
-    fn shows_at_once(
-        &self,
-        view: &ShellView,
-        pane_id: &str,
-        session_id: &str,
-        window_id: &str,
-        cx: &App,
-    ) -> bool {
+    /// snapshot already has the pane in that window, laid out as the host
+    /// will show it. A terminal whose screen is not here mounts with the
+    /// paint and asks for its screen at once, alongside the move's one round
+    /// trip, rather than after it.
+    fn shows_at_once(view: &ShellView, pane_id: &str, session_id: &str, window_id: &str) -> bool {
         let snapshot = &view.snapshot;
         let Some(window) = snapshot
             .windows
@@ -1100,31 +1093,11 @@ impl Workspaces {
                 .panes
                 .iter()
                 .any(|pane| pane.window_id == window_id && pane.active && pane.id != pane_id);
-        if zoomed_elsewhere {
-            return false;
-        }
-        let mut panes: Vec<Pane> = snapshot
-            .panes
-            .iter()
-            .filter(|pane| pane.window_id == window_id)
-            .cloned()
-            .collect();
-        if !panes.iter().any(|pane| pane.id == pane_id) {
-            return false;
-        }
-        show_focus(&mut panes, pane_id);
-        let terminal = self
-            .controller
-            .as_ref()
-            .and_then(|controller| controller.read(cx).terminal_link(&view.host));
-        crate::terminal::layout::mounted_panes(&panes, window_id, window.zoomed)
-            .into_iter()
-            .all(|pane| {
-                crate::chat::is_chat(pane)
-                    || terminal
-                        .as_ref()
-                        .is_some_and(|link| link.read(cx).shows_at_once(&pane.id))
-            })
+        !zoomed_elsewhere
+            && snapshot
+                .panes
+                .iter()
+                .any(|pane| pane.id == pane_id && pane.window_id == window_id)
     }
 
     /// Puts a document over the terminal, or the terminal back with `None`.
@@ -1400,6 +1373,7 @@ impl Workspaces {
         predecessor: Option<Outcome>,
         cx: &mut Context<Self>,
     ) {
+        self.flight_painted = intent.optimistic.is_some();
         cx.spawn(async move |this, cx| {
             let outcome = fly(&this, id, &intent, predecessor, cx).await;
             this.update(cx, |this, cx| this.land(id, intent, outcome, cx))
@@ -1431,16 +1405,12 @@ impl Workspaces {
         let session_already_active = from
             .as_ref()
             .is_some_and(|from| from.session_id == target.session_id);
-        // tmux's select-pane leaves a workspace on its window, so a pane move
-        // selects the window even when the snapshot, maybe stale, says it is
-        // there already.
-        let window_already_active = intent.pane.is_none()
-            && target.window_id.as_ref().is_some_and(|id| {
-                snapshot
-                    .windows
-                    .iter()
-                    .any(|w| w.id == *id && w.session_id == target.session_id && w.active)
-            });
+        let window_already_active = target.window_id.as_ref().is_some_and(|id| {
+            snapshot
+                .windows
+                .iter()
+                .any(|w| w.id == *id && w.session_id == target.session_id && w.active)
+        });
         let current = match (predecessor, &from) {
             (None, Some(from)) => Some(Outcome::Partial {
                 location: from.clone(),
@@ -2109,8 +2079,8 @@ impl Workspaces {
     }
 }
 
-/// Runs one move's writes. A two-step move stops after the first when a newer
-/// move is waiting.
+/// Runs one move's writes. A move to a pane is one action; a two-step move
+/// stops after the first when a newer move is waiting.
 async fn fly(
     this: &WeakEntity<Workspaces>,
     id: u64,
@@ -2136,9 +2106,9 @@ async fn fly(
             generation,
         })
     };
-    // Pane and document moves pass through workspaces and windows on the way;
-    // only a move to a workspace or window speaks.
-    let moving = if intent.pane.is_some() || intent.app_tab.is_some() {
+    // A document move passes through workspaces and windows on the way; only
+    // a move to a workspace or window speaks.
+    let moving = if intent.app_tab.is_some() {
         Feedback::Silent
     } else {
         Feedback::Visible
@@ -2155,6 +2125,19 @@ async fn fly(
             Err(_) => None,
         }
     };
+    // The host's focus selects the pane's window and has this connection
+    // follow its workspace, so a move to a pane anywhere is one round trip.
+    // Silent, as the move is a pane's.
+    if let (Some(pane), Some(window)) = (&intent.pane, &target.window_id) {
+        let action = TmuxAction::pane(ActionKind::FocusPane, &target.session_id, window, pane);
+        return match step(action, stamp(generation), Feedback::Silent, cx).await {
+            Some(result) => Outcome::Reached {
+                location: target.clone(),
+                generation: result.topology_generation,
+            },
+            None => Outcome::Unknown,
+        };
+    }
     if plan.select_session {
         let action = TmuxAction::session(ActionKind::SelectSession, &target.session_id);
         let Some(result) = step(action, stamp(generation), moving, cx).await else {
@@ -2185,18 +2168,9 @@ async fn fly(
         generation = Some(result.topology_generation);
         applied = Some(target.clone());
     }
-    // A click repeated while this flies is the same move: it takes this
-    // result without flying, so the pane is focused here.
     let current = this
         .read_with(cx, |this, _| this.coordinator.still_wanted(id))
         .unwrap_or(false);
-    if let (Some(pane), Some(window), true) = (&intent.pane, &target.window_id, current) {
-        let action = TmuxAction::pane(ActionKind::FocusPane, &target.session_id, window, pane);
-        let Some(result) = step(action, stamp(generation), Feedback::Silent, cx).await else {
-            return Outcome::Unknown;
-        };
-        generation = Some(result.topology_generation);
-    }
     let generation = match generation {
         Some(generation) => generation,
         None => this
