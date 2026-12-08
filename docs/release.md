@@ -6,8 +6,9 @@ Linux only, in about three minutes. It uses no secrets and holds only checks tha
 are deterministic on a hosted runner: the privacy scan, version agreement,
 formatting, warning-free Clippy, the Rust workspace tests (a host leg, a
 desktop leg and the desktop app's offscreen frame test side by side, our
-crates built unoptimized), the test-only crates outside the workspace, a bounded parser fuzz smoke, the TypeScript checks and
-tests, committed generated code, and the voice sidecar contracts.
+crates built unoptimized), the test-only crates outside the workspace, a
+bounded parser fuzz smoke, the TypeScript checks and tests, committed
+generated code, and the voice sidecar contracts.
 
 `.github/workflows/ci-full.yml` holds the Rust tests on macOS, too slow and too
 exposed to hosted macOS capacity for the gate. A release runs it after the
