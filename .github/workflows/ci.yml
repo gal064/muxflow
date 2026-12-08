@@ -1,11 +1,11 @@
-# The merge gate: Linux only, every job side by side, finishing in about ten
+# The merge gate: Linux only, every job side by side, finishing in about seven
 # minutes. Every check here must be fast, deterministic on a hosted runner, and
 # need no secrets, because it also runs on pull requests from forks. `ci-ok` is
 # the one check branch protection requires.
 #
 # The macOS tests are in ci-full.yml, which runs with a release, and the
 # packages and their launch smokes in release.yml. The iOS simulator flows
-# (ios.yml) run by hand. Slow or
+# (ios.yml) run with an iOS release or by hand. Slow or
 # environment-shaped suites (Docker SSH targets, the transfer and scale
 # matrices, performance, packaged desktop journeys) are manual release-candidate
 # gates; see docs/release.md.
@@ -30,27 +30,45 @@ env:
   VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
 
 jobs:
+  # Compiling the workspace crates, not running the tests, is most of this job.
+  # The host and the desktop app share only small crates, so they build on two
+  # runners side by side: about 3.5 and 6 minutes with a warm cache, instead of
+  # 8 on one. `desktop` takes every crate but the host, so a new crate is
+  # tested without touching this file.
   rust-test:
+    name: rust-test (${{ matrix.leg }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: host
+            packages: -p muxflow-host
+            apt: tmux
+          - leg: desktop
+            packages: --workspace --exclude muxflow-host
+            # The X11, xkb, Wayland and ALSA development files are for the GPUI
+            # app (ALSA for its agent sounds). Mesa's software Vulkan
+            # (lavapipe) is for its offscreen frame test.
+            apt: >-
+              tmux libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
+              libvulkan1 mesa-vulkan-drivers libasound2-dev
     steps:
       - uses: actions/checkout@v4
       - name: Install system packages
         timeout-minutes: 14
-        # The X11, xkb, Wayland and ALSA development files are for the GPUI app
-        # (ALSA for its agent sounds). Mesa's software Vulkan (lavapipe) is for its
-        # offscreen frame test.
-        run: >-
-          .github/scripts/apt-install.sh tmux
-          libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev
+        run: .github/scripts/apt-install.sh ${{ matrix.apt }}
       # Installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           # Bump to drop every saved Rust cache at once.
           prefix-key: v1-rust
-          # A vendor/ change needs a new cache to keep the new build output.
-          key: vendor-${{ hashFiles('vendor/**') }}
+          # Each leg builds different dependencies, so each keeps its own
+          # cache. A vendor/ change needs a new cache to keep the new build
+          # output.
+          key: ${{ matrix.leg }}-vendor-${{ hashFiles('vendor/**') }}
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           # Only main saves: a pull request's copy can't be read by anything
           # else, and 1.4 GB per pull request evicts the shared one.
@@ -59,26 +77,34 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - name: Restore the vendor crates' build output
+        if: matrix.leg == 'desktop'
         run: .github/scripts/vendor-build-cache.sh restore
       - name: Point Vulkan at lavapipe only
+        if: matrix.leg == 'desktop'
         run: echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
 
       # A process per test, all test binaries at once; see .config/nextest.toml.
       - name: Rust tests
-        run: cargo nextest run --locked --workspace --all-targets --profile ci
+        run: cargo nextest run --locked ${{ matrix.packages }} --all-targets --profile ci
+      # A retry keeps a flaky test from failing the gate, so it would pass
+      # unnoticed. Name each one on the run instead.
+      - name: Report flaky tests
+        if: ${{ !cancelled() }}
+        run: .github/scripts/report-flaky-tests.sh target/nextest/ci/junit.xml
       # nextest leaves out this custom harness. `cargo test --test frames` would
       # select different targets and recompile most dependencies, so ask cargo
       # for the binary nextest's build already made and run it as cargo would.
       - name: Offscreen frame test
+        if: matrix.leg == 'desktop'
         run: |
           set -o pipefail
-          frames=$(cargo test --locked --workspace --all-targets --no-run --message-format json |
+          frames=$(cargo test --locked ${{ matrix.packages }} --all-targets --no-run --message-format json |
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "frames" and .executable != null) | .executable')
           [ -n "$frames" ] || { echo '::error::cargo built no frames test binary'; exit 1; }
           cd apps/desktop-gpui && "$frames"
 
       - name: Keep the vendor crates' build output
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.leg == 'desktop' }}
         run: .github/scripts/vendor-build-cache.sh save
 
   rust-lint:

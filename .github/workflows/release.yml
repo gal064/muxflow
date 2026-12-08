@@ -60,7 +60,7 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  # Every check here holds back the release: a check nothing waits for is one
+  # Every check here holds back what it tests: a check nothing waits for is one
   # nobody reads. The macOS tests the merge gate leaves out start after the
   # macOS package, so they never take the macOS runner it needs; hosted macOS
   # capacity is what stalls releases.
@@ -69,8 +69,14 @@ jobs:
     uses: ./.github/workflows/ci-full.yml
 
   # The unsigned simulator UI flows: the phone app against a real host over SSH.
+  # They hold back the TestFlight upload they test, and run only when the tag
+  # ships iOS. The desktop draft does not wait for them: the phone app ships on
+  # its own, these flows test this commit's phone app rather than the released
+  # one a new host meets, and at 50 to 70 minutes they were the longest and
+  # least reliable part of every release.
   ios-simulator:
     needs: version
+    if: needs.version.outputs.ios_audience != 'none'
     uses: ./.github/workflows/ios.yml
     with:
       testflight: false
@@ -318,7 +324,7 @@ jobs:
   publish:
     # Apple upload/processing is independent. Recover post-upload failures with
     # the retained IPA or distribution action without blocking the desktop draft.
-    needs: [version, ci, ci-full, ios-simulator, linux, macos, android]
+    needs: [version, ci, ci-full, linux, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
