@@ -1,8 +1,9 @@
 import { ChatTurnState } from "../../protocol/gen/chat_pb";
 import type { VoiceController } from "../voice/VoiceController";
 import type { ChatStore, ChatStoreState } from "./ChatClient";
-import { hasCurrentSnapshot } from "./chatModel";
+import { hasCurrentSnapshot, turnOf } from "./chatModel";
 import { newestReplyEnd } from "./messageRules";
+import { isBusy } from "./steps";
 
 /** Observe the same snapshot and optimistic sends as the timeline, including updates between React renders. */
 export function followChatReplies(store: ChatStore, paneId: string, controller: VoiceController, isConnected: () => boolean): () => void {
@@ -34,7 +35,8 @@ export function followChatReplies(store: ChatStore, paneId: string, controller: 
       ? newestReplyEnd(pane.items, pane.state.turn, pane.outgoing.length > 0)
       : undefined;
     if (!enabled) returningInVoice = false;
-    if (returningInVoice && current && isConnected()) {
+    // A restarted provider can send an empty idle snapshot before it restores history.
+    if (returningInVoice && pane && current && isConnected() && (reply || isBusy(turnOf(pane)) || pane.outgoing.length > 0)) {
       manualReply = reply?.id;
       returningInVoice = false;
     }

@@ -136,6 +136,7 @@ describe("reply audio follows the chat timeline", () => {
     h.chat.setState({ panes: { [PANE]: { ...working, resyncing: true } } });
     h.chat.setState({ panes: { [PANE]: { ...working, status: "error" } } });
     h.connection.state = "connected";
+    h.show([]); // A restarted provider sends an empty snapshot before it restores history.
     h.show([first, question, second]);
     await Promise.resolve();
     const missed = h.reply()!;
