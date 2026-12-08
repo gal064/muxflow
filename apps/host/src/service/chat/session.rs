@@ -83,8 +83,8 @@ pub(super) trait Dialect: Sized + Send + 'static {
     fn run(job: Self::Job) -> Self::Done;
     fn done(&mut self, done: Self::Done, out: &mut Out<Self::Job>);
 
-    /// The socket is connected. If returned, run the job when the agent
-    /// first speaks, before applying that message to the transcript.
+    /// The socket is connected. An optional job needs the agent process:
+    /// run it when that process is visible, or before applying its first message.
     fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>) -> Option<Self::Job>;
     fn message(&mut self, message: &str, out: &mut Out<Self::Job>);
     fn command(
@@ -615,6 +615,23 @@ async fn drive<D: Dialect>(
         else {
             return;
         };
+        // On a daemon restart the agent is usually already there. Its
+        // transcript can be read even if it never answers initialize.
+        if let Some(job) = first_message_job.take() {
+            let pid = tag.pid;
+            let running = blocking(move || {
+                super::convert::find_any_agent(&super::processes::system(), pid)
+                    .is_some_and(|(kind, _)| kind == adapter_id)
+            })
+            .await;
+            if running == Some(true) {
+                if with(&shared, |_, out| out.job(job)).is_none() {
+                    return;
+                }
+            } else {
+                first_message_job = Some(job);
+            }
+        }
         let linked = Instant::now();
 
         // Talk to it, one thing at a time.

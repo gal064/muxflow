@@ -2743,8 +2743,8 @@ impl Dialect for Claude {
         self.history_read = !self.session.is_empty();
         self.request(json!({"subtype": "initialize"}), Asked::Initialize, out);
         // chat-pipe can listen before the launcher has started Claude. Its
-        // first message proves the process whose environment locates the
-        // transcript exists. Load history before replaying any buffered output.
+        // environment locates the transcript. Load it once Claude is there,
+        // before replaying any buffered output.
         self.history_read.then(|| Job::History {
             pane_id: out.pane_id().to_owned(),
             session: self.session.clone(),
