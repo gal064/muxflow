@@ -1331,10 +1331,14 @@ impl Codex {
     }
 
     fn send(&mut self, held: Held, out: &mut Output) {
+        // Once it opens its own turn it no longer waits behind another,
+        // even if Codex refuses the turn without echoing the message.
+        if self.turn.is_none() {
+            self.unqueue(&held.item_id, out);
+        }
         let thread = self.thread.clone();
         let text = match builtin(&held.text) {
             Some((Builtin::Compact, _)) => {
-                self.unqueue(&held.item_id, out);
                 self.starting = true;
                 self.command_turn = true;
                 let params = json!({"threadId": thread});
@@ -1342,7 +1346,6 @@ impl Codex {
                 return self.publish_state(out);
             }
             Some((Builtin::Review, what)) => {
-                self.unqueue(&held.item_id, out);
                 self.starting = true;
                 self.command_turn = true;
                 let params = json!({"threadId": thread, "target": review_target(what)});

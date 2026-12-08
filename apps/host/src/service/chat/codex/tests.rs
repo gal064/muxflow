@@ -2233,6 +2233,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
             "m1",
             "{turns}"
         );
+        assert!(!replay.client.item("m1").unwrap().queued);
+        assert!(replay.client.item("m2").unwrap().queued);
     }
 }
 
