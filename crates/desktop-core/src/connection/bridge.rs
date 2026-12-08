@@ -286,13 +286,12 @@ fn serve_bridge(
             }
         }
     }
-    // Not waited for: the host runs an attach and the terminal requests after
-    // it (input, resize, visibility, seeds) on one ordered lane, so they are
-    // served after it anyway, and its answer is read by the loop below. Only
-    // scrollback history is served off that lane, and the app asks for none
-    // before its first ordered request (the agent mode, queued behind the
-    // attach) is answered. Waiting cost a whole round trip on every connect
-    // before anything could be shown or typed.
+    // Write the attach before publishing the writer. The host serves input,
+    // resize, visibility and seed requests behind it on the same ordered lane.
+    // Scrollback history uses a separate lane, but the first history prefetch
+    // follows the pane's screen seed, which the host sends once attached.
+    // The read loop handles the attach answer, so opening the connection
+    // saves a round trip.
     if let Some((attach_session, attach_panes)) = terminal_scope_value
         && !attach_session.is_empty()
     {
