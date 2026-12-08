@@ -1346,7 +1346,7 @@ fn a_held_message_shows_why_the_agent_could_not_start(cx: &mut TestAppContext) {
     let mut shell = shell(cx);
     let (mut state, _) = send_during_startup(&mut shell, "codex");
     state.connection = ChatConnection::Failed.into();
-    let reason = "The agent did not start as a chat. Your queued message could not be delivered.";
+    let reason = "Your queued message could not be delivered. The agent did not start as a chat.";
     state.failure = reason.into();
     shell.chat(event(12, ChatChange::State(state)));
     assert_eq!(shell.label("chat-notice"), reason);
@@ -1356,11 +1356,10 @@ fn a_held_message_shows_why_the_agent_could_not_start(cx: &mut TestAppContext) {
     terminals[0].chat_adapter_id.clear();
     shell.publish(vec![topology(2, terminals)]);
     assert!(!shell.shows("chat-notice"));
-    let controller = shell.controller.clone();
-    let status = shell
-        .visual
-        .update(|_, cx| controller.read(cx).status().to_owned());
-    assert_eq!(status, reason);
+    assert_eq!(
+        shell.label("problem-notice-error"),
+        "Your queued message could not be delivered."
+    );
 }
 
 #[gpui_kit::test]

@@ -69,16 +69,18 @@ pub(super) enum Framing {
 
 /// The agent exited. Only the provider knows which messages never left its queue.
 pub(super) fn end_state(state: &mut v1::ChatState, failure: &str, held: usize) {
-    state.failure = failure.to_owned();
-    if held > 0 {
-        if !state.failure.is_empty() {
+    // The desktop notice shows the first sentence, with the rest in Details.
+    state.failure = match held {
+        0 => "",
+        1 => "Your queued message could not be delivered.",
+        _ => "Your queued messages could not be delivered.",
+    }
+    .to_owned();
+    if !failure.is_empty() {
+        if held > 0 {
             state.failure.push(' ');
         }
-        state.failure.push_str(if held == 1 {
-            "Your queued message could not be delivered."
-        } else {
-            "Your queued messages could not be delivered."
-        });
+        state.failure.push_str(failure);
     }
     state.connection = if state.failure.is_empty() {
         v1::ChatConnection::Ended

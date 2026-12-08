@@ -388,7 +388,7 @@ async fn a_held_message_that_never_reached_codex_is_reported_at_exit() {
     );
     assert_eq!(
         replay.client.state.failure,
-        "The agent did not start as a chat. Your queued message could not be delivered."
+        "Your queued message could not be delivered. The agent did not start as a chat."
     );
 }
 
