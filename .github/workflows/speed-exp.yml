@@ -1,0 +1,70 @@
+# TEMPORARY: compile-time experiment for the merge gate. Delete before merge.
+name: speed-exp
+on: pull_request
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
+jobs:
+  rust-test:
+    if: github.head_ref == 'ci/speed-exp'
+    name: exp (${{ matrix.v }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { v: base,       sel: '--workspace --exclude muxflow-host', opt: '1', dbg: 'line-tables-only', run: 1 }
+          - { v: nodebug,    sel: '--workspace --exclude muxflow-host', opt: '1', dbg: '0', run: 1 }
+          - { v: o0,         sel: '--workspace --exclude muxflow-host', opt: '0', dbg: '0', run: 3 }
+          - { v: split-unit, sel: '-p muxflow-gpui --lib --bins',       opt: '1', dbg: 'line-tables-only', run: 1 }
+          - { v: split-rest, sel: '--workspace --exclude muxflow-host --exclude muxflow-gpui --all-targets', sel2: '-p muxflow-gpui --test it --test frames', opt: '1', dbg: 'line-tables-only', run: 1 }
+          - { v: host-base,  sel: '-p muxflow-host', opt: '1', dbg: 'line-tables-only', run: 1 }
+          - { v: host-o0,    sel: '-p muxflow-host', opt: '0', dbg: '0', run: 3 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          .github/scripts/apt-install.sh tmux libxkbcommon-x11-dev libwayland-dev
+          libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          key: vendor-${{ hashFiles('vendor/**') }}
+          cache-directories: ${{ env.VENDOR_BUILD_STORE }}
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: .github/scripts/vendor-build-cache.sh restore
+      - name: Build
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.opt }}
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.dbg }}
+        run: |
+          sel='${{ matrix.sel }}'
+          case "$sel" in *--lib*|*--all-targets*) ;; *) sel="$sel --all-targets" ;; esac
+          start=$(date +%s)
+          cargo test --locked $sel --no-run --timings
+          if [ -n '${{ matrix.sel2 }}' ]; then cargo test --locked ${{ matrix.sel2 }} --no-run --timings; fi
+          echo "BUILD_SECONDS=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test
+        if: ${{ !contains(matrix.v, 'split') }}
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.opt }}
+          CARGO_PROFILE_DEV_DEBUG: ${{ matrix.dbg }}
+        run: |
+          echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
+          export VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)
+          for i in $(seq 1 ${{ matrix.run }}); do
+            start=$(date +%s)
+            cargo nextest run --locked ${{ matrix.sel }} --all-targets --profile ci --retries 0 --no-fail-fast 2>&1 | tail -n 30 | grep -E "FAIL|TIMEOUT|Summary|SIGSEGV|SIGABRT" || true
+            echo "TEST_RUN_$i=$(( $(date +%s) - start ))s" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-${{ matrix.v }}
+          path: target/cargo-timings/cargo-timing.html
