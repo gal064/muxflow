@@ -1199,7 +1199,9 @@ impl Codex {
         // What was sent before the thread was ready is still on its way.
         let opens = self.turn.is_none();
         for (index, held) in self.held.iter().enumerate() {
-            timeline.push(held.item(opens && index == 0));
+            let mut item = held.item(opens && index == 0);
+            item.queued = self.queued.contains_key(&item.id);
+            timeline.push(item);
         }
         self.state.history_complete = true;
         out.reset(timeline, true);

@@ -377,6 +377,22 @@ fn each_item_of_a_thread_is_drawn_as_the_row_of_its_kind() {
 
 // --- the recorded session ---------------------------------------------------
 
+#[tokio::test]
+async fn a_second_startup_message_stays_queued_when_the_thread_opens() {
+    let mut replay = replay();
+    replay.send("m1", "First.");
+    replay.send("m2", "/review");
+    assert!(replay.client.item("m2").unwrap().queued);
+    replay.connect(&tag("", Launch::default()));
+    replay.play(&mut STREAM.lines().peekable(), "@thread/start");
+    assert!(!replay.client.item("m1").unwrap().queued);
+    assert!(replay.client.item("m2").unwrap().queued);
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "m1"
+    );
+}
+
 /// The whole recorded conversation, with what a client sees at each step.
 #[tokio::test]
 async fn the_recorded_session_reads_as_the_conversation_it_was() {
