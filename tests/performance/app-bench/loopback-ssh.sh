@@ -3,7 +3,11 @@
 #
 #   loopback-ssh.sh <dir> start [port]    # default port 22622
 #   loopback-ssh.sh <dir> delay <ms>      # one-way delay for new connections
+#   loopback-ssh.sh <dir> rate <kbit/s>   # bandwidth each way, new connections; 0 = no cap
 #   loopback-ssh.sh <dir> stop
+#
+# SSHD_COMPRESSION=no at start makes the sshd refuse SSH compression, as a
+# host whose SSH server only offers "none" does (default: yes, OpenSSH's).
 #
 # Starts a private sshd as the current user on 127.0.0.1, with its own host
 # key and an authorized key it generates. Every session it serves runs in a
@@ -15,7 +19,9 @@
 #
 # Writes <dir>/ssh_config with two hosts:
 #   muxflow-bench          through workloads/delay-proxy.pl, which holds each
-#                          chunk <dir>/delay_ms in each direction (RTT + 2x)
+#                          chunk <dir>/delay_ms in each direction (RTT + 2x),
+#                          sends <dir>/rate_kbps each way, and keeps the bytes
+#                          each connection passed in <dir>/wire/<pid>
 #   muxflow-bench-direct   straight to the sshd, for the harness's own commands
 #
 # Extra environment for remote sessions (for example MUXFLOW_CHAT_SCRIPTED=1)
@@ -71,6 +77,10 @@ case "$command" in
     echo "${3:?delay in ms}" > "$dir/delay_ms"
     exit 0
     ;;
+  rate)
+    echo "${3:?rate in kbit/s}" > "$dir/rate_kbps"
+    exit 0
+    ;;
   start) ;;
   *) echo "unknown command: $command" >&2; exit 64 ;;
 esac
@@ -83,6 +93,13 @@ chmod 700 "$dir/etc" "$dir/t" "$dir/r"
 cp "$dir/etc/client_ed25519.pub" "$dir/etc/authorized_keys"
 chmod 600 "$dir/etc/authorized_keys"
 [[ -f "$dir/delay_ms" ]] || echo 0 > "$dir/delay_ms"
+[[ -f "$dir/rate_kbps" ]] || echo 0 > "$dir/rate_kbps"
+mkdir -p "$dir/wire"
+compression="${SSHD_COMPRESSION:-yes}"
+case "$compression" in
+  yes|no) ;;
+  *) echo "SSHD_COMPRESSION must be yes or no" >&2; exit 64 ;;
+esac
 touch "$dir/remote-env"
 # A login shell (a tmux pane's) reads ~/.bashrc, as on a usual account.
 [[ -f "$dir/home/.bash_profile" ]] || echo '. ~/.bashrc' > "$dir/home/.bash_profile"
@@ -125,6 +142,7 @@ PermitUserEnvironment no
 AllowTcpForwarding yes
 X11Forwarding no
 PrintMotd no
+Compression $compression
 ForceCommand $dir/etc/session.sh
 Subsystem sftp /usr/lib/ssh/sftp-server
 EOF
@@ -142,7 +160,7 @@ Host muxflow-bench muxflow-bench-direct
   ServerAliveInterval 15
 
 Host muxflow-bench
-  ProxyCommand perl $here/workloads/delay-proxy.pl 127.0.0.1 $port $dir/delay_ms
+  ProxyCommand perl $here/workloads/delay-proxy.pl 127.0.0.1 $port $dir/delay_ms $dir/rate_kbps $dir/wire
 EOF
 
 if [[ -s "$dir/sshd.pid" ]]; then
