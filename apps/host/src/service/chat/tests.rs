@@ -2260,11 +2260,33 @@ async fn a_snapshot_keeps_a_subagent_that_is_still_running_from_an_older_turn() 
     sink.publish(Change::Item(item("q2", v1::ChatItemKind::User, "Continue")));
     assert_eq!(connection.open(&runtime, "%1").items.first(), Some(&agent));
     items::stop(&mut agent);
-    sink.publish(Change::Item(agent));
+    sink.publish(Change::Item(agent.clone()));
     assert_eq!(
         connection.open(&runtime, "%1").items.len(),
         MAX_SNAPSHOT_ITEMS
     );
+
+    // A subagent outside the byte budget cannot make its row visible.
+    agent.tool.as_mut().unwrap().status = v1::ChatToolStatus::Running.into();
+    sink.publish(Change::Item(agent));
+    for index in 0..100 {
+        let mut result = items::tool(
+            format!("large{index}"),
+            v1::ChatToolKind::Command,
+            "run",
+            "",
+        );
+        result.tool.as_mut().unwrap().output_preview = "x".repeat(12 * 1024);
+        sink.publish(Change::Item(result));
+    }
+    sink.publish(Change::Item(item("q3", v1::ChatItemKind::User, "Again")));
+    let snapshot = connection.open(&runtime, "%1");
+    let bytes = snapshot
+        .items
+        .iter()
+        .map(prost::Message::encoded_len)
+        .sum::<usize>();
+    assert!(bytes <= MAX_SNAPSHOT_BYTES);
 }
 
 #[tokio::test]

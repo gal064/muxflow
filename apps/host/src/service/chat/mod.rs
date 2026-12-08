@@ -1002,8 +1002,8 @@ impl Pane {
         let turn_user = turn_user.or_else(|| self.items.iter().rposition(|item| item.kind == user));
         // A background subagent can outlive the turn that started it. Both
         // clients draw its running row from the tool item.
-        let page_start = end.saturating_sub(MAX_PAGE_ITEMS);
-        let subagent = self.items[page_start..end - items.len()]
+        let (page, _) = self.page(end, MAX_PAGE_ITEMS, MAX_PAGE_BYTES);
+        let subagent = page[..page.len() - items.len()]
             .iter()
             .position(|item| {
                 item.tool.as_ref().is_some_and(|tool| {
@@ -1011,7 +1011,7 @@ impl Pane {
                         && tool.status == i32::from(v1::ChatToolStatus::Running)
                 })
             })
-            .map(|offset| page_start + offset);
+            .map(|offset| end - page.len() + offset);
         if let Some(at) = turn_user.into_iter().chain(subagent).min()
             && end - at > items.len()
         {
