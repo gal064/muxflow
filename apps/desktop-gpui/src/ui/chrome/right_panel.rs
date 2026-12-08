@@ -82,7 +82,7 @@ impl RenderOnce for RightPanel {
             .id("right-panel")
             .test_support()
             .role(Role::Complementary)
-            .aria_label("Files, Git and Ports")
+            .aria_label("Files, Git and Remote")
             .relative()
             .flex_none()
             .h_full()

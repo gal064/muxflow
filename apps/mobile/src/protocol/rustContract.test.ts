@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validateHostContract } from "./contract";
 import { FrameAccumulator, encodeFrame } from "./framing";
-import { EventKind, Operation, VoiceProvider } from "./gen/envelope_pb";
+import { EventKind, Operation } from "./gen/envelope_pb";
 import vectors from "./testing/rust_vectors.json";
 
 describe("Rust-produced admission contract", () => {
@@ -60,25 +60,15 @@ describe("Rust-produced framed protobuf", () => {
     expect(payload.value.git!.connectionEpoch).toBe((1n << 53n) + 9n);
   });
 
-  it("preserves voice audio, provider and reply generation", () => {
+  it("preserves a voice reply's audio, text, generation and time", () => {
     const payload = decode("voice");
     expect(payload.case).toBe("event");
     if (payload.case !== "event") throw new Error("wrong event payload");
     expect(payload.value.kind).toBe(EventKind.VOICE_REPLY);
     const reply = payload.value.voice!.reply!;
     expect([...reply.audio]).toEqual([255, 251, 144]);
-    expect(reply.provider).toBe(VoiceProvider.EDGE_TTS);
-    expect(reply.stateGeneration).toBe((1n << 53n) + 5n);
-  });
-
-  it("preserves a text-only voice reply and the time that pairs it with its audio", () => {
-    const payload = decode("voiceText");
-    expect(payload.case).toBe("event");
-    if (payload.case !== "event") throw new Error("wrong event payload");
-    expect(payload.value.kind).toBe(EventKind.VOICE_REPLY_TEXT);
-    const reply = payload.value.voice!.reply!;
     expect(reply.displayMarkdown).toBe("Done.");
-    expect(reply.audio.byteLength).toBe(0);
+    expect(reply.stateGeneration).toBe((1n << 53n) + 5n);
     expect(reply.replyAtUnixMillis).toBe((1n << 53n) + 7n);
   });
 

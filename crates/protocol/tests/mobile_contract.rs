@@ -71,15 +71,9 @@ fn mobile_contract_matches_rust() {
             "voice": frame(v1::envelope::Payload::Event(v1::HostEvent {
                 kind: v1::EventKind::VoiceReply.into(), voice: Some(v1::VoiceEvent {
                     reply: Some(v1::VoiceSpeech {
-                        audio: vec![0xff, 0xfb, 0x90], provider: v1::VoiceProvider::EdgeTts.into(),
-                        state_generation: (1 << 53) + 5, ..Default::default()
-                    }), ..Default::default()
-                }), ..Default::default()
-            })),
-            "voiceText": frame(v1::envelope::Payload::Event(v1::HostEvent {
-                kind: v1::EventKind::VoiceReplyText.into(), voice: Some(v1::VoiceEvent {
-                    reply: Some(v1::VoiceSpeech {
-                        display_markdown: "Done.".into(), reply_at_unix_millis: (1 << 53) + 7, ..Default::default()
+                        audio: vec![0xff, 0xfb, 0x90], display_markdown: "Done.".into(),
+                        state_generation: (1 << 53) + 5, reply_at_unix_millis: (1 << 53) + 7,
+                        ..Default::default()
                     }), ..Default::default()
                 }), ..Default::default()
             })),

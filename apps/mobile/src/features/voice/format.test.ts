@@ -13,7 +13,7 @@ describe("voice copy helpers", () => {
     expect(provisionFraction(5, 0)).toBeUndefined();
     expect(provisionFraction(5, 10)).toBe(0.5);
     expect(provisionFraction(50, 10)).toBe(1);
-    expect(provisionPhaseLabel("downloading")).toBe("Downloading the speech model…");
+    expect(provisionPhaseLabel("downloading")).toBe("Downloading the speech models…");
     expect(provisionPhaseLabel("???")).toBe("Setting up voice…");
   });
 

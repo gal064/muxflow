@@ -90,7 +90,7 @@ export class VoiceRegistry {
       if (progress) this.store.getState().applyProvisionProgress(provisionFromProto(progress));
       return;
     }
-    if (event.kind !== EventKind.VOICE_REPLY && event.kind !== EventKind.VOICE_REPLY_TEXT) return;
+    if (event.kind !== EventKind.VOICE_REPLY) return;
     const reply = event.voice?.reply;
     if (!reply) return;
     const controller = this.controllers.get(this.key(reply.serverIdentity, reply.paneId));
@@ -98,8 +98,7 @@ export class VoiceRegistry {
       this.log?.(`[muxflow] voice reply server=${reply.serverIdentity.slice(0, 12)} pane=${reply.paneId} ignored (no session)`);
       return;
     }
-    if (event.kind === EventKind.VOICE_REPLY_TEXT) controller.onVoiceReplyText(reply);
-    else controller.onVoiceReply(reply, event.voice?.status?.detail ?? "");
+    controller.onVoiceReply(reply, event.voice?.status?.detail ?? "");
   }
 
   onConnected(serverIdentity: string): void {

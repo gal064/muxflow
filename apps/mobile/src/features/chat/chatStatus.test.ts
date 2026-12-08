@@ -40,6 +40,8 @@ describe("what the agent is doing", () => {
     expect(doing([agent("s1"), agent("s2", ChatToolStatus.OK)])).toBe("Waiting on 1 subagent…");
     // A tool of its own that runs is said first.
     expect(doing([agent("s1"), run("t", ChatToolStatus.RUNNING)])).toBe("Running cargo test…");
+    const background = tool("bg", { kind: ChatToolKind.COMMAND, status: ChatToolStatus.RUNNING, background: true });
+    expect(doing([agent("s1"), background])).toBe("Waiting on 1 subagent…");
   });
 
   it("says a running tool by its kind and what it acts on", () => {

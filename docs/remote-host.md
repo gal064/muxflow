@@ -42,6 +42,24 @@ set `ADE_HOST_HELPER_<TARGET>_PATH` (for example
 `ADE_HOST_HELPER_LINUX_X86_64_PATH`) to a helper built from the same sources,
 such as one from `release/linux/build-compatible-host.sh`.
 
+## Open a remote desktop
+
+In **Remote**, choose a connected SSH host and select **Open Desktop**. The
+browser on your computer shows the host’s Wayland display, including other
+windows on the shared screen, and can send keyboard and mouse input. Select
+**Stop Sharing** or close the browser tab to end the session. The session also
+ends after 15 minutes.
+
+Install [WayVNC](https://github.com/any1/wayvnc) on the Linux host and run a
+Wayland session with a WayVNC-compatible compositor, such as Hyprland or Sway,
+under the SSH account. Install
+[noVNC](https://github.com/novnc/noVNC) and
+[websockify 0.11 or later](https://github.com/novnc/websockify) on the macOS or Linux computer
+running Muxflow. For a custom noVNC installation, set `MUXFLOW_NOVNC_DIR` in
+Muxflow’s environment to the directory containing `vnc.html` and `core/`.
+The viewer uses a temporary loopback address and the host’s private VNC socket
+over SSH.
+
 ## Remote requirements
 
 - Linux (x86-64 or ARM64), or macOS on Apple Silicon. Intel Macs are not

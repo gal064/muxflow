@@ -46,3 +46,15 @@ Model weights are not included in this repository. The conversion card labels
 the weights CC-BY-4.0; the [upstream NVIDIA model card](https://huggingface.co/nvidia/parakeet-unified-en-0.6b)
 states that the NVIDIA Open Model License Agreement governs the base model.
 Review both cards and their terms before redistributing the weights.
+
+Voice setup also downloads the Piper voice `en_US-hfc_male-medium` from
+[rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices). It was
+trained on the [Hi-Fi-CAPTAIN](https://ast-astrec.nict.go.jp/en/release/hi-fi-captain/)
+dataset (NICT) and is licensed
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): free
+for non-commercial use, with attribution, under the same license. The voice
+is not included in this repository.
+
+The host's voice runtime is installed by uv at run time and is not part of
+Muxflow's code or binaries: `transcribe-cpp`, `piper-tts` (GPL-3.0, which
+bundles eSpeak NG) and `lameenc` (LGPL-3.0, LAME).

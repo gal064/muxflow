@@ -137,7 +137,7 @@ pub static COMMANDS: [CommandDefinition; 89] = [
     command("view.togglePanel", "Toggle right panel", VIEW).keys("Meta+L", "Ctrl+L"),
     command("view.showFiles", "Show Files", VIEW).keys("Meta+Shift+E", "Ctrl+Shift+E"),
     command("view.showGit", "Show Source Control", VIEW).keys("Meta+Shift+G", "Ctrl+Shift+G"),
-    command("view.showPorts", "Show Ports", VIEW),
+    command("view.showPorts", "Show Remote", VIEW),
     command("view.toggleDock", "Toggle file beside the terminal", VIEW),
     command("focus.workspaces", "Focus workspace list", VIEW),
     command("focus.tabs", "Focus tab strip", VIEW),

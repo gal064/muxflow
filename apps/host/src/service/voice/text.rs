@@ -42,8 +42,9 @@ pub(crate) struct SpeechText {
 ///
 /// Fenced blocks become "code omitted."; inline code keeps its content;
 /// headings become sentences; list markers, blockquotes, emphasis, rules, HTML
-/// tags and table separators are dropped; links keep their text, images their
-/// alt text, bare URLs become "link"; table cells are separated by commas.
+/// tags, table separators and emoji are dropped; links keep their text, images
+/// their alt text, bare URLs become "link"; table cells are separated by
+/// commas.
 /// Block boundaries that lack terminal punctuation get a period so sentences
 /// do not run together when spoken.
 pub(crate) fn speech_text(markdown: &str, cap: usize) -> SpeechText {
@@ -288,6 +289,7 @@ fn strip_inline(text: &str) -> String {
         }
         match character {
             '`' | '*' => {}
+            _ if is_pictograph(character) => {}
             '~' if characters.get(index + 1) == Some(&'~') => index += 1,
             '_' => {
                 let bound = |position: Option<&char>| position.is_none_or(|c| !c.is_alphanumeric());
@@ -301,6 +303,21 @@ fn strip_inline(text: &str) -> String {
         index += 1;
     }
     out
+}
+
+/// Emoji and pictographic symbols, with the joiners and selectors that build
+/// them. The voice would read them aloud by name ("white heavy check mark").
+fn is_pictograph(character: char) -> bool {
+    matches!(
+        character,
+        '\u{2600}'..='\u{27bf}'
+            | '\u{2b00}'..='\u{2bff}'
+            | '\u{1f000}'..='\u{1faff}'
+            | '\u{200d}'
+            | '\u{20e3}'
+            | '\u{fe0f}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 fn starts_with(characters: &[char], index: usize, needle: &str) -> bool {
@@ -407,6 +424,12 @@ mod tests {
             ("first line\nsame paragraph", "first line same paragraph"),
             ("Ends with question?\n\nNext", "Ends with question? Next"),
             ("~~struck~~ text", "struck text"),
+            (
+                "Tests pass ✅ and it is green 🟢. Ship it 🚀 👍🏽 ❤️ 👨‍💻",
+                "Tests pass and it is green . Ship it",
+            ),
+            ("🎉🚀", ""),
+            ("Costs 5 € → done", "Costs 5 € → done"),
             ("", ""),
             ("```\nonly code\n```", "code omitted."),
         ];

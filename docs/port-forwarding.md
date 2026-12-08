@@ -1,6 +1,6 @@
 # Port forwarding: design contract
 
-A **Ports** tab in the right panel, beside Files and Git. Type a port and it is
+A **Remote** tab in the right panel, beside Files and Git. Type a port and it is
 forwarded from the SSH host to the same port on this machine. Only the desktop
 changes: the wire protocol and the host helper do not, so mobile
 is untouched and `PROTOCOL_MAJOR` does not move.
@@ -21,8 +21,10 @@ is untouched and `PROTOCOL_MAJOR` does not move.
 ## UI
 
 ```
-[ Files | Git | Ports ]
+[ Files | Git | Remote ]
  Host: [ devbox ▾ ]            ← only when 2+ SSH hosts are shown; defaults to the active host
+ Desktop             [Open Desktop]
+ Port forwarding
  [ 3000 ] → [ same ] [Forward]   ← Enter submits; the local field is optional
  ● 3000 → 127.0.0.1:3000   ✕   ← click opens http://127.0.0.1:3000
  ● 5173 → 127.0.0.1:5173   ✕

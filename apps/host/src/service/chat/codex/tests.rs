@@ -1120,6 +1120,50 @@ fn item_event(method: &str, item: Value) -> String {
         .to_string()
 }
 
+#[tokio::test]
+async fn a_wait_without_a_status_stays_running_until_it_ends() {
+    // Codex sends the same item shape at start and completion, without a
+    // status field. The notification says which happened.
+    let wait = json!({"type": "sleep", "id": "wait", "durationMs": 1_758_000});
+    for completed in [true, false] {
+        let (mut replay, _lines) = opened(Launch::default());
+        replay.send("m1", "Wait.");
+        replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+        replay.agent(&item_event("item/started", wait.clone()));
+        let tool =
+            |replay: &Replay<Codex>| replay.client.item("wait").unwrap().tool.clone().unwrap();
+        let running = tool(&replay);
+        assert_eq!(running.detail, "1758s");
+        assert_eq!(running.status, i32::from(Status::Running));
+        assert!(running.result_summary.is_empty());
+
+        if completed {
+            replay.agent(&item_event("item/completed", wait.clone()));
+            let done = tool(&replay);
+            assert_eq!(done.status, i32::from(Status::Ok));
+            assert_eq!(done.result_summary, "done");
+        } else {
+            replay.agent(
+                &json!({"method": "turn/completed", "params": {"threadId": THREAD,
+                    "turn": {"id": "t1", "status": "interrupted"}}})
+                .to_string(),
+            );
+            let stopped = tool(&replay);
+            assert_eq!(stopped.status, i32::from(Status::Failed));
+            assert_eq!(stopped.result_summary, "stopped");
+        }
+    }
+}
+
+#[test]
+fn a_wait_read_back_after_it_ends_is_done_even_in_an_active_turn() {
+    let wait = json!({"type": "sleep", "id": "wait", "durationMs": 12_000,
+        "startedAtMs": 100, "completedAtMs": 12_100});
+    let tool = thread_item(&wait, false).unwrap().tool.unwrap();
+    assert_eq!(tool.status, i32::from(Status::Ok));
+    assert_eq!(tool.result_summary, "done");
+}
+
 /// A `subAgentActivity` item of `kind` for the subagent on `thread`, as
 /// 0.174.0 sends one: an id of its own, and the subagent's path.
 fn sub_agent(id: &str, kind: &str, thread: &str) -> Value {
