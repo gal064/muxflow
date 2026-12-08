@@ -1,4 +1,4 @@
-# The merge gate: Linux only, every job side by side, finishing in about seven
+# The merge gate: Linux only, every job side by side, finishing in about three
 # minutes. Every check here must be fast, deterministic on a hosted runner, and
 # need no secrets, because it also runs on pull requests from forks. `ci-ok` is
 # the one check branch protection requires.
@@ -43,7 +43,8 @@ jobs:
       # Our crates build unoptimized and without line tables here: they compile
       # 4 to 7 times faster than at the dev profile's opt-level 1 (2:15 to 0:35
       # for muxflow-gpui), and the tests take at most about 20 seconds longer,
-      # because every dependency (GPUI, tokio, the vendor/ crates) keeps opt-level 3.
+      # because every dependency (GPUI, tokio, the vendor/ crates) keeps
+      # opt-level 3.
       # Overflow checks and debug assertions are on either way; the release
       # workflow builds what ships.
       CARGO_PROFILE_DEV_OPT_LEVEL: '0'
@@ -89,7 +90,7 @@ jobs:
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           # Only main saves: a pull request's copy can't be read by anything
           # else, and 1.4 GB per pull request evicts the shared one.
-          save-if: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0') && matrix.leg != 'frames' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg != 'frames' }}
       - uses: taiki-e/install-action@v2
         if: matrix.leg != 'frames'
         with:
@@ -115,7 +116,7 @@ jobs:
         run: cargo test --locked -p muxflow-gpui --test frames
 
       - name: Keep the vendor crates' build output
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0') && matrix.leg == 'desktop' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.leg == 'desktop' }}
         run: .github/scripts/vendor-build-cache.sh save
 
   rust-lint:
@@ -135,7 +136,7 @@ jobs:
           prefix-key: v1-rust
           key: vendor-${{ hashFiles('vendor/**') }}
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             tests/integration
@@ -199,7 +200,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: astral-sh/setup-uv@v6
       - run: pnpm install --frozen-lockfile
 
