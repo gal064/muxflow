@@ -52,6 +52,7 @@ const START_WAIT: Duration = Duration::from_secs(45);
 /// with it, so this is only as long as a restart of the pipe would take.
 const RECONNECT_WAIT: Duration = Duration::from_secs(4);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The longest line read from an agent. A longer one is skipped.
 pub(super) const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// The longest WebSocket message read from an agent: one may carry a whole
@@ -69,6 +70,29 @@ pub(super) enum Framing {
     /// One JSON message per line, as `chat-pipe` carries an agent's stdout.
     Lines,
     WebSocket,
+}
+
+/// The agent exited. Only the provider knows which messages never left its queue.
+pub(super) fn end_state(state: &mut v1::ChatState, failure: &str, held: usize) {
+    // The desktop notice shows the first sentence, with the rest in Details.
+    state.failure = match held {
+        0 => "",
+        1 => "Your queued message could not be delivered.",
+        _ => "Your queued messages could not be delivered.",
+    }
+    .to_owned();
+    if !failure.is_empty() {
+        if held > 0 {
+            state.failure.push(' ');
+        }
+        state.failure.push_str(failure);
+    }
+    state.connection = if state.failure.is_empty() {
+        v1::ChatConnection::Ended
+    } else {
+        v1::ChatConnection::Failed
+    }
+    .into();
 }
 
 /// What one agent's messages mean. Every method runs under the session's

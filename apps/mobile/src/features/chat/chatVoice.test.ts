@@ -108,7 +108,8 @@ describe("reply audio follows the chat timeline", () => {
     const h = harness();
     const chat = createChatStore();
     h.controller.focus();
-    let unfollow = followChatReplies(chat, PANE, h.controller);
+    const follow = () => followChatReplies(chat, PANE, h.controller, () => h.connection.state === "connected");
+    let unfollow = follow();
     const show = (items: typeof first[], turn = ChatTurnState.IDLE, sending = false) => {
       const pane = paneFrom([snapshotEvent(1n, items, { state: state({ turn }) })]);
       if (sending) pane.outgoing.push({ id: "u2", text: "Second question?", acked: false });
@@ -116,14 +117,43 @@ describe("reply audio follows the chat timeline", () => {
     };
     const voice = (enabled: boolean) => chat.setState({ voiceMode: { [PANE]: enabled } });
     const reply = () => latestReply(h.store.getState().sessions[PANE]);
-    const reopen = () => {
+    const reopen = (covered = false) => {
       unfollow();
-      chat.setState({ panes: {} });
-      unfollow = followChatReplies(chat, PANE, h.controller);
+      if (!covered) chat.setState({ panes: {} });
+      unfollow = follow();
     };
     const end = () => { unfollow(); h.controller.dispose(); };
     return { ...h, chat, show, voice, reply, reopen, end };
   }
+
+  it.each(["reopen", "return offline"])("leaves a reply that finished off screen ready for manual play on %s", async (visit) => {
+    const h = chat();
+    h.voice(true);
+    h.show([first, question], ChatTurnState.WORKING);
+    const working = h.chat.getState().panes[PANE]!;
+    if (visit === "return offline") h.connection.state = "reconnecting";
+    h.reopen(visit === "return offline");
+    h.chat.setState({ panes: { [PANE]: { ...working, resyncing: true } } });
+    h.chat.setState({ panes: { [PANE]: { ...working, status: "error" } } });
+    h.connection.state = "connected";
+    h.show([]); // A restarted provider sends an empty snapshot before it restores history.
+    h.show([first, question, second]);
+    await Promise.resolve();
+    const missed = h.reply()!;
+    expect(missed).toMatchObject({ chatItemId: second.id, played: false });
+    expect(missed.fileUri).toBeDefined();
+    expect(h.player.calls).not.toContain("play");
+    h.controller.play(missed.id);
+    expect(h.player.playing).toBe(true);
+
+    // A subsequent turn seen working during this visit still autoplays across a resync.
+    h.show([question], ChatTurnState.WORKING);
+    h.chat.setState({ panes: { [PANE]: { ...working, resyncing: true } } });
+    h.show([question, text("fresh", ChatItemKind.ASSISTANT, "Fresh reply.")]);
+    await Promise.resolve();
+    expect(h.reply()).toMatchObject({ chatItemId: "fresh", played: true });
+    h.end();
+  });
 
   it("dismisses a playing answer on the optimistic send and waits for final text even if idle arrived first", async () => {
     const h = chat();

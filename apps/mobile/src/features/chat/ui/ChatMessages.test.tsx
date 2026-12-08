@@ -309,6 +309,15 @@ describe("holding a message (mobile-chat-mock.html, S5)", () => {
     expect(sheetRows(view)).toEqual(["Copy message", "Select text", "Fork from here"]);
   });
 
+  it("waits for the fresh conversation before offering to edit and resend", () => {
+    const pane = { ...idle(conversation()), resyncing: true };
+    const view = render(<Screen pane={pane} world={newWorld()} />);
+    const bubble = message(view, "Run the full suite");
+    expect(bubble.props.accessibilityActions).toEqual([{ name: "longpress", label: "Message actions" }]);
+    longPress(bubble);
+    expect(sheetRows(view)).not.toContain("Edit and resend");
+  });
+
   it("a chat that cannot be used still copies", () => {
     const view = render(<Screen connected={false} pane={idle(conversation())} world={newWorld()} />);
     longPress(message(view, "Run the full suite"));
