@@ -6,10 +6,12 @@ Desktop and host update together. Update both sides of each wire change in one
 commit and delete the old path. Omit compatibility branches, legacy fields, and
 version fallbacks.
 
-Mobile updates independently. Require matching `PROTOCOL_MAJOR` and reject
-mismatches without fallbacks. For every wire change, review new host with last
-released mobile and new mobile with last released host. Bump the major only if
-either pairing breaks or misbehaves. Harmless additive changes keep the major.
+Never change the host in a way the phone does not handle. When a host or wire
+change affects the phone, update the phone in the same PR and release both
+together. Do not keep the old phone behaviour or add compatibility paths for
+it. Require matching `PROTOCOL_MAJOR` and reject mismatches without fallbacks.
+Bump the major only when a phone that is not updated yet cannot work with the
+new host. Harmless additive changes keep the major.
 
 ## Development cycle
 
