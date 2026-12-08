@@ -677,10 +677,31 @@ mod tests {
         );
     }
 
+    // Fixed pseudo-random sequences, so a failure reproduces. Seeds 1 to 40 in
+    // four tests, which the test runner can run side by side: as one test they
+    // took 30 to 50 seconds, the longest in the workspace.
     #[test]
-    fn a_run_of_mixed_edits_matches_a_fresh_parse() {
-        // Fixed pseudo-random sequences, so a failure reproduces.
-        for seed in 1..=40u64 {
+    fn mixed_edits_from_seeds_1_to_10_match_a_fresh_parse() {
+        mixed_edits_from(1..=10);
+    }
+
+    #[test]
+    fn mixed_edits_from_seeds_11_to_20_match_a_fresh_parse() {
+        mixed_edits_from(11..=20);
+    }
+
+    #[test]
+    fn mixed_edits_from_seeds_21_to_30_match_a_fresh_parse() {
+        mixed_edits_from(21..=30);
+    }
+
+    #[test]
+    fn mixed_edits_from_seeds_31_to_40_match_a_fresh_parse() {
+        mixed_edits_from(31..=40);
+    }
+
+    fn mixed_edits_from(seeds: std::ops::RangeInclusive<u64>) {
+        for seed in seeds {
             mixed_edits(seed, DOC);
             mixed_edits(seed, "- a\n- b\n\nc\n\n> q\n\n1. x\n\n   y\n\nd\n");
             mixed_edits(seed, "[a] [b]\n\n- [c][a]\n\n[a]: /x\n\n> [b]: /y\n");
