@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use markdown::mdast::Node;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::doc::{Change, Document, EditKind, Selection};
@@ -28,6 +29,16 @@ use crate::reparse::Tree;
 pub use drawn::Segment;
 
 pub use table::TableKey;
+
+/// A heading in the document's outline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineItem {
+    pub level: u8,
+    /// Its text, without markup.
+    pub title: String,
+    /// Where its line starts in the source.
+    pub pos: usize,
+}
 
 pub struct LiveDoc {
     doc: Document,
@@ -493,10 +504,7 @@ impl LiveDoc {
         }
         self.delete_selection();
         let caret = self.doc.selection().head;
-        let p = self.here();
-        let block = p
-            .locate(caret)
-            .and_then(|(leaf, _)| p.blocks.iter().find(|b| b.leaves.contains(&leaf)).cloned());
+        let block = self.block_at_caret(caret);
         let kind = block.as_ref().map(|b| &b.kind);
         if let (Some(BlockKind::Heading(_)), Some(b)) = (kind, &block)
             && self.break_before_heading(b.src.start, caret)
@@ -519,6 +527,74 @@ impl LiveDoc {
         // typed next to it.
         let paragraph = matches!(kind, Some(BlockKind::Paragraph | BlockKind::Media(_)));
         self.insert_plain(caret, if paragraph { "\n\n" } else { "\n" });
+    }
+
+    /// Shift+Enter: a hard line break, two spaces and a newline, so the next
+    /// line stays in the paragraph, under its text in a list item or a quote.
+    /// Two spaces rather than a backslash: a break with no text after it yet
+    /// draws nothing, where a backslash would show until the line is typed.
+    /// Enter anywhere a paragraph's text is not.
+    pub fn line_break(&mut self) {
+        self.commit_composition();
+        if self.enter_in_cell() {
+            return;
+        }
+        self.delete_selection();
+        let caret = self.doc.selection().head;
+        let kind = self.block_at_caret(caret).map(|b| b.kind);
+        let item = matches!(kind, Some(BlockKind::ListItem { .. }));
+        let in_text = item || matches!(kind, Some(BlockKind::Paragraph));
+        let text = self.doc.text();
+        let from = text[..caret].rfind('\n').map_or(0, |i| i + 1);
+        let to = text[caret..].find('\n').map_or(text.len(), |i| caret + i);
+        let (markup, prefix) = list::continuation(&text[from..to], item);
+        if !in_text || caret < from + markup {
+            return self.enter();
+        }
+        self.insert_plain(caret, &format!("  \n{prefix}"));
+    }
+
+    /// The block the caret at `caret` is in.
+    fn block_at_caret(&mut self, caret: usize) -> Option<crate::projection::Block> {
+        let p = self.here();
+        p.locate(caret)
+            .and_then(|(leaf, _)| p.blocks.iter().find(|b| b.leaves.contains(&leaf)).cloned())
+    }
+
+    /// The document's top-level headings, in order, down to `deepest`: its
+    /// outline. A heading with no text is left out.
+    pub fn outline(&mut self, deepest: u8) -> Vec<OutlineItem> {
+        self.refresh();
+        // Top-level nodes' own positions are current without settling them.
+        let nodes = self.tree.root().children().into_iter().flatten();
+        nodes
+            .filter_map(|node| {
+                let Node::Heading(heading) = node else {
+                    return None;
+                };
+                let title = node
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let pos = heading.position.as_ref()?.start.offset;
+                (heading.depth <= deepest && !title.is_empty()).then_some(OutlineItem {
+                    level: heading.depth,
+                    title,
+                    pos,
+                })
+            })
+            .collect()
+    }
+
+    /// Puts the caret at the end of the heading line that starts at `pos`,
+    /// as a jump from the outline does.
+    pub fn go_to_heading(&mut self, pos: usize) {
+        let text = self.doc.text();
+        let pos = pos.min(text.len());
+        let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
+        self.cell_typed_end = None;
+        self.set_caret(end);
     }
 
     fn insert_plain(&mut self, at: usize, text: &str) {

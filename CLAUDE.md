@@ -9,8 +9,9 @@ version fallbacks.
 Never change the host in a way the phone does not handle. When a host or wire
 change affects the phone, update the phone in the same PR and release both
 together. Do not keep the old phone behaviour or add compatibility paths for
-it. Bump PROTOCOL_MAJOR only when a phone that is not updated yet cannot work
-with the new host.
+it. Require matching `PROTOCOL_MAJOR` and reject mismatches without fallbacks.
+Bump the major only when a phone that is not updated yet cannot work with the
+new host. Harmless additive changes keep the major.
 
 ## Development cycle
 

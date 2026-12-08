@@ -321,6 +321,34 @@ fn number_changes(
     Changes::new(changes)
 }
 
+/// What a paragraph's line starts with before its text, in bytes, and what
+/// its next line starts with to stay in the paragraph: the quote markers and
+/// indentation, and on a list item's line its marker as spaces (its task box
+/// is text).
+pub(super) fn continuation(line: &str, item: bool) -> (usize, String) {
+    let mut prefix = String::new();
+    let mut rest = line;
+    loop {
+        let indent = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        prefix.push_str(&rest[..indent]);
+        rest = &rest[indent..];
+        match rest.strip_prefix('>') {
+            Some(after) => {
+                prefix.push('>');
+                rest = after;
+            }
+            None => break,
+        }
+    }
+    let mut markup = prefix.len();
+    if let Some(marker) = list_marker(rest).filter(|_| item) {
+        let width = marker.bullet.len() + marker.spacing.len();
+        prefix.push_str(&" ".repeat(width));
+        markup += marker.len;
+    }
+    (markup, prefix)
+}
+
 /// Whether `pos` is inside a fenced or indented code block.
 fn in_code(node: &Node, pos: usize) -> bool {
     node.children().into_iter().flatten().any(|child| {
