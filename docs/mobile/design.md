@@ -567,7 +567,11 @@ For one pane displayed on the Terminal screen (§9.5):
    helper update instead of retrying an incompatible sizing path. The
    attach mounts the pane and makes it visible; it is followed at once by
    `requestTerminalSeed(paneId)`, which is what produces the `TERMINAL_SEED`
-   event. A session whose control client already exists (selected earlier,
+   event. The seed request goes out right behind the attach, without waiting
+   for its answer: both run in order on the host's ordered lane, and a seed
+   request ahead of a failed attach is only owed until the next attach.
+   The attach itself still waits for the sizing answer, because a refused or
+   superseded sizing must not be followed by an attach. A session whose control client already exists (selected earlier,
    or the window was just created) commits the pane without a capture, and
    flipping it visible captures nothing either — the desktop always follows
    its mount with an explicit reveal, and this is the phone's. The request is
