@@ -25,10 +25,9 @@ pub(crate) mod sidecar;
 pub(crate) mod text;
 pub(crate) mod uv;
 
-use provision::ModelLayout;
+use provision::{MODELS, Models};
 use sidecar::{SidecarChild, SidecarFailure};
 
-pub(crate) const DEFAULT_VOICE: &str = "en-US-AvaNeural";
 const DEFAULT_IDLE_AFTER: Duration = Duration::from_secs(300);
 const IDLE_ENV: &str = "MUXFLOW_VOICE_IDLE_SECS";
 /// Requests allowed to wait for the one in-flight sidecar request.
@@ -42,6 +41,9 @@ pub(crate) const MAX_SESSIONS: usize = 8;
 const SESSION_TTL: Duration = Duration::from_secs(10 * 60);
 /// SPEAK input bound: a raw reply the hook forwarded (32 KiB) must replay.
 const MAX_SPEAK_CHARS: usize = 32 * 1024;
+/// Piper renders the capped speech text (`text::SPEECH_CAP_CHARS`) in about
+/// two seconds on a laptop CPU; this only catches a wedged sidecar.
+const SPEAK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One refusal, as the wire wants it: a code from §4.6, a message, and whether
 /// the same request could succeed if repeated.
@@ -69,14 +71,6 @@ impl VoiceError {
 
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new("voice_invalid_request", message, false)
-    }
-
-    pub(crate) fn unsupported_provider() -> Self {
-        Self::new(
-            "voice_provider_unsupported",
-            "only Edge TTS is available on this host",
-            false,
-        )
     }
 
     fn cancelled() -> Self {
@@ -209,19 +203,20 @@ impl VoiceService {
         }
     }
 
-    fn model(&self) -> ModelLayout {
-        ModelLayout::in_cache(&self.cache_dir)
+    fn models(&self) -> Models {
+        Models::in_cache(&self.cache_dir)
     }
 
     // --- STATUS ---------------------------------------------------------
 
     /// Readiness right now. Answers at once and spawns nothing.
     pub(crate) fn status(&self) -> v1::VoiceStatus {
-        let model = self.model();
+        let models = self.models();
         // The filesystem and PATH are consulted before the books are locked:
         // nothing blocking happens under that mutex.
         let uv = (self.uv_lookup)();
-        let complete = model.complete();
+        let complete = models.complete();
+        let missing_bytes = models.missing_bytes();
         let (last_error, provisioning, model_rejected) = {
             let books = self.books.lock().unwrap();
             (
@@ -231,8 +226,8 @@ impl VoiceService {
             )
         };
         let mut status = v1::VoiceStatus {
-            model_dir: model.dir().to_string_lossy().into_owned(),
-            model_download_bytes: provision::MODEL_DOWNLOAD_BYTES,
+            model_dir: models.root().to_string_lossy().into_owned(),
+            model_download_bytes: missing_bytes,
             detail: bounded_detail(&last_error),
             sidecar_running: self.hot.load(Ordering::Acquire),
             ..Default::default()
@@ -344,11 +339,10 @@ impl VoiceService {
 
     // --- pushed replies -------------------------------------------------
 
-    /// Pushes the reply to the one connection holding a session for the pane,
-    /// on a detached task: its text at once, then the same reply with its
-    /// audio once synthesis settles. Synthesis runs one at a time and can
-    /// stall, so the text never waits for it. Nothing is retained: a pane
-    /// without a session costs a map lookup.
+    /// Pushes the reply, text and audio together, to the one connection
+    /// holding a session for the pane, on a detached task. When synthesis
+    /// fails the text still goes, with no audio and the reason in `status`.
+    /// Nothing is retained: a pane without a session costs a map lookup.
     pub(crate) fn push_reply(self: &Arc<Self>, reply: AgentReply) {
         let key = PaneKey {
             server_identity: reply.server_identity.clone(),
@@ -363,23 +357,10 @@ impl VoiceService {
             if spoken.text.is_empty() {
                 return;
             }
-            let speech = v1::VoiceSpeech {
-                display_markdown: reply.text,
-                speech_text: spoken.text,
-                truncated: spoken.truncated || reply.truncated,
-                voice: DEFAULT_VOICE.into(),
-                provider: v1::VoiceProvider::EdgeTts.into(),
-                pane_id: reply.pane_id,
-                state_generation: reply.state_generation,
-                reply_at_unix_millis: reply.occurred_at_unix_millis,
-                server_identity: reply.server_identity,
-                ..Default::default()
-            };
-            service.send_reply_event(&key, v1::EventKind::VoiceReplyText, None, speech.clone());
-            let synthesized = service
-                .synthesize(&speech.speech_text, DEFAULT_VOICE, &AtomicBool::new(false))
-                .await;
-            let (audio, status) = match synthesized {
+            let (audio, status) = match service
+                .synthesize(&spoken.text, &AtomicBool::new(false))
+                .await
+            {
                 Ok(audio) => (audio, None),
                 Err(error) => (
                     Vec::new(),
@@ -394,23 +375,24 @@ impl VoiceService {
             } else {
                 "audio/mpeg".into()
             };
-            service.send_reply_event(
-                &key,
-                v1::EventKind::VoiceReply,
-                status,
-                v1::VoiceSpeech {
-                    audio,
-                    audio_mime,
-                    ..speech
-                },
-            );
+            let speech = v1::VoiceSpeech {
+                audio,
+                audio_mime,
+                display_markdown: reply.text,
+                speech_text: spoken.text,
+                truncated: spoken.truncated || reply.truncated,
+                pane_id: reply.pane_id,
+                state_generation: reply.state_generation,
+                reply_at_unix_millis: reply.occurred_at_unix_millis,
+                server_identity: reply.server_identity,
+            };
+            service.send_reply_event(&key, status, speech);
         });
     }
 
     fn send_reply_event(
         &self,
         key: &PaneKey,
-        kind: v1::EventKind,
         status: Option<v1::VoiceStatus>,
         reply: v1::VoiceSpeech,
     ) {
@@ -418,7 +400,7 @@ impl VoiceService {
             return;
         };
         let event = v1::HostEvent {
-            kind: kind.into(),
+            kind: v1::EventKind::VoiceReply.into(),
             scope: reply.pane_id.clone(),
             voice: Some(v1::VoiceEvent {
                 status,
@@ -439,7 +421,7 @@ impl VoiceService {
 
     // --- PROVISION ------------------------------------------------------
 
-    /// Downloads and verifies the model. Progress is broadcast as
+    /// Downloads and verifies the models that are missing. Progress is broadcast as
     /// `EVENT_KIND_VOICE_PROVISION` and handed to `on_progress` (for the CLI).
     /// `connection_closed` tells a Cancel raised by the connection's own
     /// teardown apart from one the phone sent: the phone reconnects
@@ -469,9 +451,9 @@ impl VoiceService {
                 false,
             ));
         }
-        let model = self.model();
+        let models = self.models();
         // Filesystem first, lock second (see `status`).
-        let complete = model.complete();
+        let complete = models.complete();
         let already_complete = {
             let mut books = self.books.lock().unwrap();
             if books.provisioning.is_some() {
@@ -500,7 +482,7 @@ impl VoiceService {
             // back into a fresh download on the next attempt.
             return match self.ensure_loaded(cancel, connection_closed).await {
                 Ok(()) => {
-                    model.remove_obsolete_model();
+                    models.remove_obsolete_model();
                     Ok(self.status())
                 }
                 Err(error) if error.model_fault => Err(VoiceError::new(
@@ -512,7 +494,13 @@ impl VoiceService {
             };
         }
         let outcome = self
-            .provision_inner(operation_id, &model, cancel, connection_closed, on_progress)
+            .provision_inner(
+                operation_id,
+                &models,
+                cancel,
+                connection_closed,
+                on_progress,
+            )
             .await;
         let final_progress = match &outcome {
             Ok(()) => provision::progress(operation_id, provision::PHASE_READY, 0, 0, ""),
@@ -528,7 +516,7 @@ impl VoiceService {
     async fn provision_inner(
         self: &Arc<Self>,
         operation_id: &str,
-        model: &ModelLayout,
+        models: &Models,
         cancel: &AtomicBool,
         connection_closed: Option<&AtomicBool>,
         on_progress: &mut (dyn FnMut(&v1::VoiceProvisionProgress) + Send),
@@ -557,7 +545,7 @@ impl VoiceService {
             self.emit_progress(&progress, on_progress);
         };
         let request = SidecarRequest {
-            header: model.provision_header(),
+            header: models.provision_header(),
             body: Vec::new(),
             bound: PROVISION_TIMEOUT,
             needs_model: false,
@@ -578,11 +566,11 @@ impl VoiceService {
                     error.retryable || error.model_fault,
                 ),
             })?;
-        if !model.complete() {
-            // The sidecar said it finished, yet the verified layout is absent.
+        if !models.complete() {
+            // The sidecar said it finished, yet a verified model is absent.
             return Err(VoiceError::new(
                 "voice_provision_failed",
-                "the download did not produce a complete model",
+                "the download did not produce complete models",
                 true,
             ));
         }
@@ -604,7 +592,7 @@ impl VoiceService {
             // and the next request verifies it, without another download.
             return Err(error);
         }
-        model.remove_obsolete_model();
+        models.remove_obsolete_model();
         Ok(())
     }
 
@@ -736,16 +724,8 @@ impl VoiceService {
     pub(crate) async fn speak(
         self: &Arc<Self>,
         text: &str,
-        provider: v1::VoiceProvider,
-        voice: &str,
         cancel: &AtomicBool,
     ) -> Result<v1::VoiceSpeech, VoiceError> {
-        if !matches!(
-            provider,
-            v1::VoiceProvider::Unspecified | v1::VoiceProvider::EdgeTts
-        ) {
-            return Err(VoiceError::unsupported_provider());
-        }
         if text.trim().is_empty() {
             return Err(VoiceError::invalid("text is required"));
         }
@@ -753,16 +733,6 @@ impl VoiceService {
             return Err(VoiceError::invalid(format!(
                 "text exceeds {MAX_SPEAK_CHARS} characters"
             )));
-        }
-        let voice = if voice.is_empty() {
-            DEFAULT_VOICE
-        } else {
-            voice
-        };
-        if !valid_voice_id(voice) {
-            return Err(VoiceError::invalid(
-                "voice must be an Edge TTS voice identifier",
-            ));
         }
         let spoken = text::speech_text(text, text::SPEECH_CAP_CHARS);
         if spoken.text.is_empty() {
@@ -772,39 +742,32 @@ impl VoiceService {
                 false,
             ));
         }
-        let audio = self.synthesize(&spoken.text, voice, cancel).await?;
+        let audio = self.synthesize(&spoken.text, cancel).await?;
         Ok(v1::VoiceSpeech {
             audio,
             audio_mime: "audio/mpeg".into(),
             display_markdown: text.to_owned(),
             speech_text: spoken.text,
             truncated: spoken.truncated,
-            voice: voice.to_owned(),
-            provider: v1::VoiceProvider::EdgeTts.into(),
             ..Default::default()
         })
     }
 
-    /// Already-shaped speech text to MP3 bytes.
+    /// Already-shaped speech text to MP3 bytes, with the Piper voice.
     async fn synthesize(
         self: &Arc<Self>,
         spoken: &str,
-        voice: &str,
         cancel: &AtomicBool,
     ) -> Result<Vec<u8>, VoiceError> {
         self.readiness_gate()?;
         let mut header = serde_json::Map::new();
         header.insert("op".into(), "speak".into());
         header.insert("text".into(), spoken.into());
-        header.insert("voice".into(), voice.into());
         let request = SidecarRequest {
             header,
             body: Vec::new(),
-            bound: Duration::from_secs(20)
-                + Duration::from_millis(10 * spoken.chars().count() as u64),
-            // Speech does not need the recognizer, but a host without the
-            // model is not "set up" for voice; §4.6 answers model_missing.
-            needs_model: false,
+            bound: SPEAK_TIMEOUT,
+            needs_model: true,
             cancellable: false,
             invalidates_model: false,
         };
@@ -815,8 +778,8 @@ impl VoiceService {
         crate::diagnostics::write_voice_timing_log("speak", 0, None, started.elapsed(), 0);
         if reply.body.is_empty() {
             return Err(VoiceError::new(
-                "voice_network_unavailable",
-                "edge-tts returned no audio",
+                "voice_sidecar_failed",
+                "the voice returned no audio",
                 true,
             ));
         }
@@ -840,10 +803,10 @@ impl VoiceService {
                 true,
             ));
         }
-        if !self.model().complete() {
+        if !self.models().complete() {
             return Err(VoiceError::new(
                 "voice_model_missing",
-                "the speech model is not provisioned on this host",
+                "the speech models are not provisioned on this host",
                 false,
             ));
         }
@@ -932,71 +895,75 @@ impl VoiceService {
             }
         }
         if request.needs_model && !slot.loaded {
-            let model = self.model();
-            if !model.complete() {
+            let models = self.models();
+            if !models.complete() {
                 return Err(VoiceError::new(
                     "voice_model_missing",
-                    "the speech model is not provisioned on this host",
+                    "the speech models are not provisioned on this host",
                     false,
                 ));
             }
-            let verify_model = model.clone();
-            let locked = tokio::task::spawn_blocking(move || verify_model.lock_and_verify())
-                .await
-                .map_err(|error| {
-                    VoiceError::new(
-                        "voice_sidecar_failed",
-                        format!("model verification task failed: {error}"),
-                        true,
-                    )
-                })?
-                .map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::WouldBlock {
-                        VoiceError::new(
-                            "voice_busy",
-                            "another host process is provisioning voice",
-                            true,
-                        )
-                    } else {
+            let verify = models.clone();
+            let (models_lock, rejected) =
+                tokio::task::spawn_blocking(move || verify.lock_and_verify())
+                    .await
+                    .map_err(|error| {
                         VoiceError::new(
                             "voice_sidecar_failed",
-                            format!("could not lock the speech model: {error}"),
+                            format!("model verification task failed: {error}"),
                             true,
                         )
-                    }
-                })?;
-            let (model_lock, verified) = locked;
-            if !verified {
-                model.remove_locked(&model_lock);
-                let message = "the speech model failed integrity verification";
+                    })?
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::WouldBlock {
+                            VoiceError::new(
+                                "voice_busy",
+                                "another host process is provisioning voice",
+                                true,
+                            )
+                        } else {
+                            VoiceError::new(
+                                "voice_sidecar_failed",
+                                format!("could not lock the speech models: {error}"),
+                                true,
+                            )
+                        }
+                    })?;
+            if let Some(model) = rejected {
+                models.remove_locked(&models_lock, model);
+                let message = format!("{} failed integrity verification", model.name);
                 let mut books = self.books.lock().unwrap();
                 books.model_rejected = true;
-                books.last_error = message.into();
+                books.last_error = message.clone();
                 return Err(VoiceError {
                     model_fault: true,
                     ..VoiceError::new("voice_sidecar_failed", message, false)
                 });
             }
-            let child = slot.child.as_mut().expect("spawned above");
             // Never cancellable: the sidecar cannot interrupt a load, and
             // giving up on it would only throw away the model it is loading.
-            match child
-                .request(model.load_header(), &[], LOAD_TIMEOUT, None, &mut |_| {})
-                .await
-            {
-                Ok(_) => {
-                    slot.loaded = true;
-                    self.hot.store(true, Ordering::Release);
-                    self.books.lock().unwrap().model_rejected = false;
-                }
-                Err(failure) => {
+            for model in MODELS {
+                let child = slot.child.as_mut().expect("spawned above");
+                let loaded = child
+                    .request(
+                        models.load_header(model),
+                        &[],
+                        LOAD_TIMEOUT,
+                        None,
+                        &mut |_| {},
+                    )
+                    .await;
+                if let Err(failure) = loaded {
                     let error = self.handle_failure(&mut slot, failure).await;
                     if error.model_fault {
-                        model.remove_locked(&model_lock);
+                        models.remove_locked(&models_lock, model);
                     }
                     return Err(error);
                 }
             }
+            slot.loaded = true;
+            self.hot.store(true, Ordering::Release);
+            self.books.lock().unwrap().model_rejected = false;
             self.touch();
         }
         if request.header.is_empty() {
@@ -1145,8 +1112,8 @@ impl VoiceService {
     }
 
     async fn cleanup_model_partials(&self) {
-        let model = self.model();
-        let _ = tokio::task::spawn_blocking(move || model.cleanup_partials()).await;
+        let models = self.models();
+        let _ = tokio::task::spawn_blocking(move || models.cleanup_partials()).await;
     }
 
     fn record_crash(&self, detail: String) {
@@ -1316,19 +1283,6 @@ fn prune_sessions(sessions: &mut HashMap<PaneKey, Session>) {
     sessions.retain(|_, session| {
         session.since.elapsed() < SESSION_TTL && control_sink_alive(session.connection_id)
     });
-}
-
-/// Edge voice identifiers look like `en-US-AvaNeural` or
-/// `en-US-AvaMultilingualNeural`.
-fn valid_voice_id(voice: &str) -> bool {
-    (8..=64).contains(&voice.len())
-        && voice.ends_with("Neural")
-        && voice
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-        && voice.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && voice.matches('-').count() >= 2
 }
 
 /// Ingest's entry point (§4.5): a `Stop` that landed the agent in Idle with a

@@ -411,7 +411,7 @@ export function voiceStatus(operationId: string, warm = false): Request {
 }
 
 /**
- * VOICE_PROVISION: the 697 MiB model download. `confirmed` is the user's
+ * VOICE_PROVISION: the speech models download. `confirmed` is the user's
  * consent and the host refuses without it (`voice_consent_required`), so the
  * builder sets it: the consent dialog is what calls this. Progress arrives as
  * EVENT_KIND_VOICE_PROVISION events; the response is the READY status.
@@ -436,15 +436,13 @@ export function voiceTranscribe(operationId: string, audio: Uint8Array, audioMim
 }
 
 /**
- * VOICE_SPEAK: `text` -> mp3 bytes, for replaying a reply whose pushed audio
- * failed, or arbitrary text. `voice` empty means the host default
- * ("en-US-AvaNeural"); `provider` is left unspecified, which the host reads as
- * EDGE_TTS.
+ * VOICE_SPEAK: `text` -> mp3 bytes in the host's voice, for a chat's reply,
+ * replaying a reply whose pushed audio failed, or arbitrary text.
  */
-export function voiceSpeak(operationId: string, text: string, voice = ""): Request {
+export function voiceSpeak(operationId: string, text: string): Request {
   return create(RequestSchema, {
     operation: Operation.VOICE_SPEAK,
-    voice: create(VoiceRequestSchema, { operationId, text, voice }),
+    voice: create(VoiceRequestSchema, { operationId, text }),
   });
 }
 

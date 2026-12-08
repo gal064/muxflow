@@ -47,8 +47,6 @@ export interface VoiceMessage {
   fileUri: string | undefined;
   /** Set when the host could not synthesize this reply; a Retry offers VOICE_SPEAK. */
   audioError: string | undefined;
-  /** The text is on screen and the host is still synthesizing its audio. */
-  audioPending: boolean;
   /** An agent reply that has been heard (auto-played or tapped). Always true for "you". */
   played: boolean;
 }
@@ -204,11 +202,11 @@ export function createVoiceStore(): VoiceStore {
       },
 
       setMessageAudio(agentId, messageId, fileUri) {
-        updateMessage(agentId, messageId, (message) => ({ ...message, fileUri, audioError: undefined, audioPending: false }));
+        updateMessage(agentId, messageId, (message) => ({ ...message, fileUri, audioError: undefined }));
       },
 
       setMessageAudioError(agentId, messageId, audioError) {
-        updateMessage(agentId, messageId, (message) => ({ ...message, audioError, audioPending: false }));
+        updateMessage(agentId, messageId, (message) => ({ ...message, audioError }));
       },
 
       setPlayback(playback) {

@@ -4,6 +4,10 @@ Historical plan for the mobile voice feature. Branch `mobile/voice`
 (from `mobile/integration`). Mobile only; the desktop is untouched apart from
 the shared proto crate and the hook binary it already ships.
 
+Since 2026-12 replies are spoken with Piper on the host, not Edge TTS, and a
+take runs to five minutes; see "Voice speaks with Piper on the host" in
+`docs/mobile/decisions.md`. The Edge details below are history.
+
 ## 1. Context and decisions
 
 Talk to a coding agent from the phone like a walkie-talkie: pick an agent,

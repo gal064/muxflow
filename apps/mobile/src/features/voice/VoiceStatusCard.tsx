@@ -19,7 +19,7 @@ import type { VoiceHostStatus } from "./voiceStore";
 export function VoiceStatusCard({ controller, connected }: { controller: VoiceController; connected: boolean }) {
   const status = useVoice((s) => s.hostStatus);
   const [consent, setConsent] = useState(false);
-  const size = status.modelDownloadBytes > 0 ? formatBytes(status.modelDownloadBytes) : "~697 MB";
+  const size = formatBytes(status.modelDownloadBytes);
   return (
     <>
       <ReadinessCard connected={connected} controller={controller} onSetUp={() => setConsent(true)} size={size} status={status} />
@@ -90,7 +90,7 @@ function ReadinessCard({ status, connected, controller, size, onSetUp }: { statu
   return (
     <View style={styles.card}>
       <Text style={styles.heading}>Voice isn't set up on this host</Text>
-      <Text style={styles.body}>The speech model is downloaded once, onto the host, and stays there.</Text>
+      <Text style={styles.body}>The speech models are downloaded once, onto the host, and stay there.</Text>
       {failed ? <Text style={styles.error}>Last attempt failed: {failed}</Text> : null}
       <Button disabled={!connected} label="Set up voice" onPress={onSetUp} />
     </View>
@@ -105,7 +105,7 @@ function ConsentDialog({ visible, size, onCancel, onConfirm }: { visible: boolea
         { label: "Cancel", onPress: onCancel },
         { label: "Download", onPress: onConfirm, variant: "primary" },
       ]}
-      message={`This downloads the speech model (${size}) to the host and installs its Python runtime with uv. Nothing is downloaded to this phone.`}
+      message={`This downloads the speech models (${size}) to the host and installs its Python runtime with uv. Nothing is downloaded to this phone.`}
       onDismiss={onCancel}
       title="Set up voice on the host?"
       visible={visible}
