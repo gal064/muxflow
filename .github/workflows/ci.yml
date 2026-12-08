@@ -32,13 +32,25 @@ env:
 jobs:
   # Compiling the workspace crates, not running the tests, is most of this job.
   # The host and the desktop app share only small crates, so they build on two
-  # runners side by side: about 3.5 and 6 minutes with a warm cache, instead of
-  # 8 on one. `desktop` takes every crate but the host, so a new crate is
-  # tested without touching this file.
+  # runners side by side. `desktop` takes every crate but the host, so a new
+  # crate is tested without touching this file.
   rust-test:
     name: rust-test (${{ matrix.leg }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # Our crates build unoptimized and without line tables here: they compile
+      # 4 to 7 times faster than at the dev profile's opt-level 1 (2:15 to 0:35
+      # for muxflow-gpui), and the tests take at most about 20 seconds longer,
+      # because every dependency (GPUI, tokio, the vendor/ crates) keeps opt-level 3.
+      # Overflow checks and debug assertions are on either way; the release
+      # workflow builds what ships.
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      # Unoptimized async state machines are much larger, and the host's
+      # connection server overflows a test thread's default 2 MiB stack (it
+      # needs 4). Real recursion bugs still overflow 8.
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:
