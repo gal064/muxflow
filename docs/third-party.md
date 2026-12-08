@@ -40,12 +40,12 @@ The xterm patch under `patches/` modifies `@xterm/xterm`, which uses the MIT
 license; its copyright notice and license text are
 retained under `patches/licenses/`.
 
-Voice setup downloads the `parakeet-unified-en-0.6b-Q8_0.gguf` model from the
-[Handy conversion](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf).
-Model weights are not included in this repository. The conversion card labels
-the weights CC-BY-4.0; the [upstream NVIDIA model card](https://huggingface.co/nvidia/parakeet-unified-en-0.6b)
-states that the NVIDIA Open Model License Agreement governs the base model.
-Review both cards and their terms before redistributing the weights.
+Voice setup downloads the `cohere-transcribe-2.0-nano-Q8_0.gguf` model from the
+[Handy conversion](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf).
+Model weights are not included in this repository. The conversion card and the
+[upstream Cohere model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+both license the weights
+[Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 Voice setup also downloads the Piper voice `en_US-hfc_male-medium` from
 [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices). It was

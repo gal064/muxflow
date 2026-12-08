@@ -4347,7 +4347,7 @@ export enum Operation {
   VOICE_STATUS = 49,
 
   /**
-   * Consent-gated 697 MiB model download; progress arrives by VOICE_PROVISION
+   * Consent-gated 564 MiB model download; progress arrives by VOICE_PROVISION
    * events, and the response is the READY status.
    *
    * @generated from enum value: OPERATION_VOICE_PROVISION = 50;
@@ -5642,7 +5642,7 @@ export const AgentHookWiringSchema: GenEnum<AgentHookWiring> = /*@__PURE__*/
   enumDesc(file_envelope, 25);
 
 /**
- * Voice mode: speech-to-text (Parakeet) and text-to-speech (Piper) run
+ * Voice mode: speech-to-text (Cohere Transcribe) and text-to-speech (Piper) run
  * locally on the host, in a Python sidecar the host spawns with uv; the phone
  * only records and plays. Audio crosses the wire as one payload, never
  * chunked. See docs/mobile/voice-mode-plan.md.

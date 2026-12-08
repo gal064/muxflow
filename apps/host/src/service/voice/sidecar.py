@@ -119,9 +119,16 @@ class Recognizer:
         samples.frombytes(body)
         if sys.byteorder != "little":
             samples.byteswap()
+        import transcribe_cpp
+
         started = time.monotonic()
         try:
             text = self.session.run(samples, language="en", timestamps="none").text.strip()
+        except transcribe_cpp.OutputTruncated as error:
+            # A stretch that loops to the decode budget keeps the words before it.
+            if error.partial_result is None:
+                raise Refusal("internal", f"transcription failed: {error}") from error
+            text = error.partial_result.text.strip()
         except Exception as error:  # noqa: BLE001 - reported to the host
             raise Refusal("internal", f"transcription failed: {error}") from error
         return text, int((time.monotonic() - started) * 1000)

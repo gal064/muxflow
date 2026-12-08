@@ -1345,7 +1345,7 @@ Layout:
    `unknown` → `Checking voice on the host…`; `uvMissing` → `uv not found on
    this host` with the host's `detail` in mono and `Check again`;
    `modelMissing` → `Voice isn't set up on this host`, body `Downloads the
-   English speech model (697 MB) to the host, once.` (size from `modelDownloadBytes`),
+   speech models (564 MB) to the host, once.` (size from `modelDownloadBytes`),
    button `Set up voice` → consent dialog → VOICE_PROVISION; `provisioning`
    → phase label, a 4 dp progress bar (indeterminate while `totalBytes` is
    0) and `x MB of y MB · n%`; `ready` → no card.

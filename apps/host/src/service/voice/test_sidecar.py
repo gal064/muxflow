@@ -86,6 +86,58 @@ class SidecarTests(unittest.TestCase):
             else:
                 sys.modules["transcribe_cpp"] = previous
 
+    def test_recognizer_keeps_the_partial_transcript_when_decoding_hits_its_budget(self):
+        class FakeOutputTruncated(Exception):
+            def __init__(self, partial_result):
+                super().__init__("generation budget reached")
+                self.partial_result = partial_result
+
+        outcomes = [
+            FakeOutputTruncated(types.SimpleNamespace(text=" first words ")),
+            FakeOutputTruncated(None),
+        ]
+
+        class FakeSession:
+            def run(self, _samples, **_options):
+                raise outcomes.pop(0)
+
+            def close(self):
+                pass
+
+        class FakeModel:
+            def __init__(self, _path, backend):
+                self.capabilities = types.SimpleNamespace(
+                    native_sample_rate=16_000, languages=("en",)
+                )
+
+            def session(self, n_threads):
+                return FakeSession()
+
+            def close(self):
+                pass
+
+        previous = sys.modules.get("transcribe_cpp")
+        sys.modules["transcribe_cpp"] = types.SimpleNamespace(
+            Model=FakeModel, OutputTruncated=FakeOutputTruncated
+        )
+        try:
+            with tempfile.NamedTemporaryFile() as model:
+                model.write(b"gguf")
+                model.flush()
+                recognizer = sidecar.Recognizer()
+                recognizer.load(model.name)
+                pcm = array.array("f", [0.25, -0.25]).tobytes()
+                text, _millis = recognizer.transcribe(16_000, pcm)
+                self.assertEqual(text, "first words")
+                with self.assertRaises(sidecar.Refusal) as raised:
+                    recognizer.transcribe(16_000, pcm)
+                self.assertEqual(raised.exception.cls, "internal")
+        finally:
+            if previous is None:
+                sys.modules.pop("transcribe_cpp", None)
+            else:
+                sys.modules["transcribe_cpp"] = previous
+
     def test_recognizer_keeps_verified_model_on_backend_failure(self):
         class FakeModelFileNotFound(Exception):
             pass
