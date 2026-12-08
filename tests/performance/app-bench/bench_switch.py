@@ -24,6 +24,10 @@ shows it:
     other-tab        a1 <-> a3   the target's colour block is on screen
     other-workspace  a1 <-> b1   the target's colour block is on screen
 
+With --cold N, each run then relaunches the app N times on the same state and
+clicks a3, then b1, once each: the first switch to a pane in a launch
+(cold-other-tab, cold-other-workspace), when the app keeps no screen for it.
+
 Every switch also keeps `focused` (the target's cursor drawn filled) and `row`
 (the clicked row drawn selected). All three come from pixels only, so any
 build is measured the same way.
@@ -63,6 +67,7 @@ TARGETS = {
 }
 CASES = {"same-tab": "a2", "other-tab": "a3", "other-workspace": "b1"}
 HOME = "a1"
+PLACE = {"a1": ("w1", 1), "a2": ("w1", 1), "a3": ("w1", 2), "b1": ("w2", 1)}  # (workspace, tab)
 MARK_COLS, MARK_ROWS = 24, 5
 CURSOR_ROW_OFFSET = MARK_ROWS + 2  # marker-agent.pl parks the cursor two rows below the block
 # The sidebar at the bench's 1600x1000 window, in window coordinates: agent
@@ -271,33 +276,72 @@ def map_rows(ctx: bench.Context, screen: Screen, pointer: Pointer, settle: float
     log(f"  rows: {screen.rows}; accent {screen.accent}; term bg {screen.term_bg}; markers {screen.marker_px}")
 
 
+def switch(screen: Screen, pointer: Pointer, key: str, by_focus: bool, timeout: float) -> dict:
+    """Clicks the target's row and times it on screen."""
+    painted = (lambda im: screen.focused(im, key)) if by_focus else (lambda im: screen.visible(im, key))
+    checks = {"painted": painted, "focused": lambda im: screen.focused(im, key),
+              "row": lambda im: screen.row_selected(im, key)}
+    t0 = pointer.click(TITLE_COLUMN[0] + 20, screen.rows[key])
+    seen, frames = wait_for(screen, checks, t0, timeout)
+    pointer.move(900, 980)
+    return {"target": key, "frames": frames, **{f"{k}_ms": v for k, v in seen.items()}}
+
+
 def run_cases(ctx: bench.Context, screen: Screen, pointer: Pointer, switches: int, timeout: float,
               settle: float, seed: int) -> dict[str, list[dict]]:
     rng = random.Random(seed)
     results: dict[str, list[dict]] = {case: [] for case in CASES}
 
-    def go(case: str, key: str) -> dict:
-        painted = (lambda im: screen.focused(im, key)) if case == "same-tab" else (lambda im: screen.visible(im, key))
-        checks = {"painted": painted, "focused": lambda im: screen.focused(im, key),
-                  "row": lambda im: screen.row_selected(im, key)}
-        t0 = pointer.click(TITLE_COLUMN[0] + 20, screen.rows[key])
-        seen, frames = wait_for(screen, checks, t0, timeout)
-        pointer.move(900, 980)
-        return {"target": key, "frames": frames, **{f"{k}_ms": v for k, v in seen.items()}}
-
     for case, target in CASES.items():
         # Start from the home agent, settled.
-        go(case, HOME)
+        switch(screen, pointer, HOME, case == "same-tab", timeout)
         time.sleep(settle)
         for index in range(switches):
             key = target if index % 2 == 0 else HOME
-            sample = go(case, key)
+            sample = switch(screen, pointer, key, case == "same-tab", timeout)
             sample["case"] = case
             results[case].append(sample)
             log(f"    {case} -> {key}: painted {sample['painted_ms']} ms, focused {sample['focused_ms']} ms, "
                 f"row {sample['row_ms']} ms")
             time.sleep(settle + rng.uniform(0.2, 0.6))
     return results
+
+
+def cold_launch(ctx: bench.Context, args, screen: Screen, vpointer: Path, results: dict[str, list[dict]]) -> None:
+    """A fresh launch on the same state: clicks each target once whose pane
+    has not been on screen in this launch, so the app keeps no screen for it.
+    The rows come from the mapping launch; they are sorted by workspace, so
+    they stay put, which the row lines and each painted target confirm."""
+    t0 = ctx.launch("gpui")
+    wait_for(screen, {"any": lambda im: any(screen.visible(im, k) for k in TARGETS)}, t0, 90)
+    time.sleep(args.settle)
+    image, _ = screen.grab()
+    shown = {key for key in TARGETS if screen.visible(image, key)}
+    split = int(image.shape[0] * 0.45)
+    lines = [y for y in Screen.agent_row_lines(image) if y > split][1:]
+    if not shown or lines != sorted(screen.rows.values()):
+        log(f"  cold launch skipped: shown {shown}, row lines {lines} vs mapped {sorted(screen.rows.values())}")
+        ctx.stop_app()
+        return
+    current = min(shown)
+    pointer = Pointer(vpointer, ctx.compositor)
+    try:
+        for key in [k for k in CASES.values() if k not in shown]:
+            here, there = PLACE[current], PLACE[key]
+            case = "cold-" + ("other-tab" if here[0] == there[0] else "other-workspace")
+            sample = switch(screen, pointer, key, False, args.timeout)
+            sample.update(case=case, shown_at_launch=sorted(shown))
+            results.setdefault(case, []).append(sample)
+            log(f"    {case} -> {key}: painted {sample['painted_ms']} ms, focused {sample['focused_ms']} ms, "
+                f"row {sample['row_ms']} ms")
+            current = key
+            time.sleep(args.between + 2 * args.rtt_hint)
+        # Leave the home agent selected, as the next launch should start on it.
+        switch(screen, pointer, HOME, False, args.timeout)
+        time.sleep(args.between)
+    finally:
+        pointer.close()
+        ctx.stop_app()
 
 
 def summarize(samples: list[dict], field: str) -> dict:
@@ -345,6 +389,11 @@ def one_run(ctx: bench.Context, args, label: str, run: int, vpointer: Path) -> N
         ctx.compositor.save_png(evidence / f"switch-run{run}-end.png")
     finally:
         pointer.close()
+    if args.cold:
+        ctx.stop_app()
+        for launch in range(args.cold):
+            log(f"  cold launch {launch + 1}")
+            cold_launch(ctx, args, screen, vpointer, results)
     grab_ms = statistics.median(screen.grab_ms) if screen.grab_ms else None
     for case, samples in results.items():
         metrics = {"switches": len(samples), "capture_interval_ms": round(grab_ms, 1) if grab_ms else None,
@@ -381,6 +430,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--settle", type=float, default=8.0, help="after launch")
     parser.add_argument("--between", type=float, default=1.0, help="pause after each switch completes")
+    parser.add_argument("--cold", type=int, default=0,
+                        help="extra launches per run that time the first switch to each target in the launch")
     args = parser.parse_args()
 
     ssh_config = None

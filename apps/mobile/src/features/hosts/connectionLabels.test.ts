@@ -22,8 +22,8 @@ describe("connection strip copy (§9 global chrome, §12)", () => {
     expect(reconnectingStripText(4, undefined)).toBe("Connection lost. Reconnecting in 4s…");
   });
 
-  it("matches §7.2's schedule: 1, 2, 4, … capped at 30 s", () => {
-    expect([1, 2, 3, 4, 5, 6, 7].map(backoffSeconds)).toEqual([1, 2, 4, 8, 16, 30, 30]);
+  it("matches §7.2's schedule: at once, then 2, 4, … capped at 30 s", () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map(backoffSeconds)).toEqual([0, 2, 4, 8, 16, 30, 30]);
   });
 
   it("names the connecting host", () => {

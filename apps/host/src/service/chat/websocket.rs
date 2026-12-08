@@ -10,6 +10,9 @@ const PING: u8 = 0x9;
 const PONG: u8 = 0xA;
 /// The most the server's answer to the handshake may be.
 const MAX_HANDSHAKE_BYTES: usize = 8 * 1024;
+/// The most room a read buffer keeps once the message in it is handled. One
+/// large message would otherwise hold its room for as long as the link lasts.
+pub(super) const MAX_KEPT_READ_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Frame {
@@ -124,6 +127,9 @@ impl Decoder {
                 return Ok(None);
             };
             self.buffer.drain(..consumed);
+            if self.buffer.is_empty() && self.buffer.capacity() > MAX_KEPT_READ_BYTES {
+                self.buffer = Vec::new();
+            }
             let (last, opcode) = (first & 0x80 != 0, first & 0x0F);
             match opcode {
                 // A message, or more of one: text, binary and continuation.
@@ -273,6 +279,19 @@ mod tests {
         decoder.push(&server_frame(0x01, &[b'a'; 10]));
         decoder.push(&server_frame(0x80, &[b'a'; 10]));
         assert!(decoder.next().is_err());
+    }
+
+    #[test]
+    fn a_large_message_leaves_no_room_behind() {
+        let large = "l".repeat(4 * MAX_KEPT_READ_BYTES);
+        let mut decoder = Decoder::new(8 * MAX_KEPT_READ_BYTES);
+        decoder.push(&server_frame(0x81, large.as_bytes()));
+        assert_eq!(decoder.next().unwrap(), Some(Frame::Text(large)));
+        assert!(decoder.buffer.capacity() <= MAX_KEPT_READ_BYTES);
+        // A small message keeps its room for the next one.
+        decoder.push(&server_frame(0x81, b"small"));
+        assert_eq!(decoder.next().unwrap(), Some(Frame::Text("small".into())));
+        assert!(decoder.buffer.capacity() > 0);
     }
 
     #[tokio::test]
