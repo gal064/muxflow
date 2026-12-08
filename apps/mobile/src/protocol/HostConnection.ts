@@ -816,7 +816,10 @@ export class HostConnection {
     if (!this.wantConnected) return;
     this.clearReconnectTimer();
     const n = this.reconnectAttempt;
-    const delayMs = Math.min(2 ** n, this.maxBackoffMs / 1000) * 1000;
+    // The first try goes at once: most drops are a blip, a sequence gap or a
+    // RESYNC_REQUIRED. A host that keeps failing still backs off, since `n`
+    // resets only after 60 s connected.
+    const delayMs = n === 0 ? 0 : Math.min(2 ** n, this.maxBackoffMs / 1000) * 1000;
     this.reconnectAttempt = n + 1;
     this.options.store.getState().setConnection({ state: "reconnecting", attempt: n + 1, message, retryAtMs: Date.now() + delayMs });
     // `message` can contain remote SSH stderr for the user-facing strip. It is

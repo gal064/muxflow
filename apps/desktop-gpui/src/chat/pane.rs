@@ -66,6 +66,10 @@ const OPEN_RETRIES: u32 = 20;
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(5);
 /// Inline code paths asked about for one chat before the answers are dropped.
 const MAX_PROBES: usize = 512;
+/// Paths asked about at once. Each one waits a round trip to the host, so a
+/// reply naming several files is not linked one round trip per file; a few
+/// keep the connection free for everything else.
+const PROBES_AT_ONCE: usize = 4;
 /// How long a choice the host took is shown when its state says otherwise:
 /// the agent settled on something else, as fast mode does on an account
 /// without it. Then the pill shows what the host says.
@@ -383,7 +387,12 @@ pub struct ChatPane {
     pub(super) expanded: HashSet<String>,
     probes: HashMap<String, Probe>,
     probe_queue: VecDeque<String>,
-    probing: bool,
+    /// Probes sent and not yet answered, including ones sent before the
+    /// probes were last forgotten.
+    probing: usize,
+    /// Counts the times the probes were dropped. An answer to a question asked
+    /// before then is stale, even when the path has been asked about again.
+    probe_epoch: u64,
     /// Each agent message as shown, by item id, with the length it was made from.
     shown: HashMap<String, (usize, SharedString)>,
     /// Kept separately from link rewrites, which may clear `shown`.
@@ -577,7 +586,8 @@ impl ChatPane {
             expanded: HashSet::new(),
             probes: HashMap::new(),
             probe_queue: VecDeque::new(),
-            probing: false,
+            probing: 0,
+            probe_epoch: 0,
             shown: HashMap::new(),
             texts: HashMap::new(),
             loading_older: false,
@@ -2122,6 +2132,7 @@ impl ChatPane {
     /// Drops what the host said about paths: every one is asked about again
     /// when its text is next drawn.
     fn forget_probes(&mut self, cx: &mut Context<Self>) {
+        self.probe_epoch += 1;
         self.probes.clear();
         self.probe_queue.clear();
         if self.shown.is_empty() {
@@ -2215,7 +2226,7 @@ impl ChatPane {
         })
         .into();
         shown.insert(item.id.clone(), (item.text.len(), text.clone()));
-        if !self.probe_queue.is_empty() && !self.probing {
+        if !self.probe_queue.is_empty() && self.probing < PROBES_AT_ONCE {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
                 this.update(cx, |this, cx| this.pump_probes(cx)).ok();
@@ -2224,14 +2235,18 @@ impl ChatPane {
         text
     }
 
-    /// Asks the host about the next path, one at a time.
+    /// Asks the host about the next paths, [`PROBES_AT_ONCE`] at a time.
     fn pump_probes(&mut self, cx: &mut Context<Self>) {
-        if self.probing {
-            return;
+        while self.probing < PROBES_AT_ONCE {
+            let Some(path) = self.probe_queue.pop_front() else {
+                return;
+            };
+            self.send_probe(path, cx);
         }
-        let Some(path) = self.probe_queue.pop_front() else {
-            return;
-        };
+    }
+
+    /// Asks the host whether `path` is there, if the link is up.
+    fn send_probe(&mut self, path: String, cx: &mut Context<Self>) {
         let answer = self.live.as_ref().and_then(|live| {
             let controller = self.controller.read(cx);
             let generation = controller.link(&self.profile_id)?.host_state.generation;
@@ -2254,17 +2269,22 @@ impl ChatPane {
         });
         let Some(answer) = answer else {
             // Asked again when the link is back.
+            self.probe_epoch += 1;
             self.probes.clear();
             self.probe_queue.clear();
             return;
         };
-        self.probing = true;
+        self.probing += 1;
+        let epoch = self.probe_epoch;
         cx.spawn(async move |this, cx| {
             let exists = answer.await.is_ok();
             this.update(cx, |this, cx| {
-                this.probing = false;
-                // Dropped meanwhile: the answer is about another directory.
-                if let Some(probe) = this.probes.get_mut(&path) {
+                this.probing -= 1;
+                // Dropped meanwhile: the answer may be about another directory
+                // or connection, and can arrive after the one asked since.
+                if this.probe_epoch == epoch
+                    && let Some(probe) = this.probes.get_mut(&path)
+                {
                     *probe = if exists {
                         Probe::Exists
                     } else {

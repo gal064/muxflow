@@ -182,6 +182,13 @@ sidebar's pixels and mapped to targets by clicking each once, so nothing reads
 the app's state and any build is measured the same way. Switches alternate
 direction; the default is 3 launches x 10 switches per case.
 
+Mapping the rows shows every pane once, so these are all warm switches: the
+app already keeps the target's screen. `--cold N` adds N launches per run on
+the same state that click a3, then b1, once each without mapping (the rows are
+sorted by workspace, so the mapped ones hold; a launch whose row lines differ
+is skipped). These are `cold-other-tab` and `cold-other-workspace`: the first
+switch to a pane in a launch, which must fetch its screen from the host.
+
 The SSH host is this machine: `loopback-ssh.sh <dir> start` runs a private
 sshd on 127.0.0.1 whose sessions get their own HOME, `TMUX_TMPDIR`,
 `ADE_TMUX_SOCKET_NAME` and `ADE_HOST_RUNTIME_DIR` under `<dir>` (never the
@@ -199,6 +206,7 @@ uv run --script $bench --root /dev/shm/mxb --bin-dir <dir with muxflow-gpui + mu
   --results <results> --host local
 uv run --script $bench ... --host ssh --loopback /dev/shm/mxl --link-delay 0     # -> ssh/
 uv run --script $bench ... --host ssh --loopback /dev/shm/mxl --link-delay 500   # -> ssh-rtt1000/
+uv run --script $bench ... --link-delay 500 --runs 1 --switches 2 --cold 8         # + cold cases
 tests/performance/app-bench/loopback-ssh.sh /dev/shm/mxl stop
 ```
 
