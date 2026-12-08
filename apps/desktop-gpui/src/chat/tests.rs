@@ -1207,6 +1207,161 @@ fn stop_takes_sends_place_while_the_agent_works(cx: &mut TestAppContext) {
     assert_eq!(shell.host.last(ChatAction::Send).text, "Also the fixture.");
 }
 
+/// The host holds a message sent while the agent starts and sends it once the
+/// agent is ready. Nothing else is asked of an agent that is not.
+#[gpui_kit::test]
+fn a_message_sent_while_the_agent_starts_goes_to_the_host(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let starting = ChatState {
+        connection: ChatConnection::Connecting.into(),
+        ..state(ChatTurnState::Idle)
+    };
+    let asked = item(
+        "u1",
+        ChatItemKind::User,
+        "Find out why wrapped paths are missed.",
+    );
+    shell.chat(snapshot_in(10, starting, vec![asked], ""));
+    shell.input("Hello.");
+    shell.press("enter");
+    assert_eq!(shell.host.last(ChatAction::Send).text, "Hello.");
+    assert!(!shell.shows("chat-notice"));
+    // A side question needs the agent itself.
+    shell.input("/btw why?");
+    shell.press("enter");
+    assert_eq!(shell.label("chat-notice"), "The agent is still starting.");
+    assert_eq!(shell.host.count(ChatAction::Send), 1);
+    // So does an edit, which rewinds first.
+    shell.hover("chat-item-u1");
+    shell.click("chat-edit-u1");
+    shell.input(" Only boxed output.");
+    shell.press("enter");
+    assert_eq!(shell.label("chat-notice"), "The agent is still starting.");
+    assert_eq!(shell.host.count(ChatAction::Rewind), 0);
+    assert_eq!(shell.host.count(ChatAction::Send), 1);
+}
+
+/// The working line shows from the moment a message leaves for an idle
+/// agent, before the host says its turn started. Stop waits for that: the
+/// host drops a stop that comes before the turn.
+#[gpui_kit::test]
+fn the_working_line_shows_while_a_message_is_on_its_way(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    assert!(!shell.shows("chat-working"));
+    shell
+        .host
+        .refuse_next("chat_agent_gone: The agent has exited.");
+    shell.host.hold_next();
+    shell.input("Also the fixture.");
+    shell.press("enter");
+    assert_eq!(shell.label("chat-working"), "Working…");
+    assert!(!shell.shows("chat-working-escape"));
+    assert!(shell.named("Send"));
+    assert!(!shell.named("Stop"));
+    assert!(!ticking(&mut shell));
+    assert!(!shell.shows("chat-working-time"));
+    // A refused message takes the line with it.
+    shell.host.release();
+    shell.settle();
+    assert_eq!(shell.label("chat-notice"), "The agent has exited.");
+    assert!(!shell.shows("chat-working"));
+    assert!(!ticking(&mut shell));
+
+    shell.press("enter");
+    let sent = shell.host.last(ChatAction::Send);
+    assert!(shell.shows("chat-working"));
+    shell.chat(event(
+        11,
+        ChatChange::Item(item(
+            &sent.client_message_id,
+            ChatItemKind::User,
+            "Also the fixture.",
+        )),
+    ));
+    assert!(shell.shows("chat-working"));
+    shell.chat(event(12, ChatChange::State(state(ChatTurnState::Working))));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Stop"));
+}
+
+fn send_during_startup(shell: &mut Shell, adapter: &str) -> (ChatState, ChatItem) {
+    let starting = ChatState {
+        adapter_id: adapter.into(),
+        connection: ChatConnection::Connecting.into(),
+        ..state(ChatTurnState::Idle)
+    };
+    shell.chat(snapshot_in(10, starting.clone(), vec![], ""));
+    shell.input("Hello.");
+    shell.press("enter");
+    let sent = shell.host.last(ChatAction::Send);
+    assert_eq!(shell.label("chat-working"), "Working…");
+    let message = item(&sent.client_message_id, ChatItemKind::User, &sent.text);
+    shell.chat(event(11, ChatChange::Item(message.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.shows(&format!("chat-sending-{}", message.id)));
+    (starting, message)
+}
+
+#[gpui_kit::test]
+fn claude_can_be_stopped_once_its_agent_is_ready(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, _) = send_during_startup(&mut shell, "claude-code");
+    state.turn = ChatTurnState::Working.into();
+    shell.chat(event(12, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Send"));
+    assert!(!shell.shows("chat-working-escape"));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 0);
+    state.connection = ChatConnection::Ready.into();
+    shell.chat(event(13, ChatChange::State(state)));
+    assert!(shell.named("Stop"));
+    assert!(shell.shows("chat-working-escape"));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+}
+
+#[gpui_kit::test]
+fn codex_keeps_working_from_send_through_startup(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, message) = send_during_startup(&mut shell, "codex");
+    shell.chat(snapshot_in(12, state.clone(), vec![message], ""));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.named("Stop"));
+    state.connection = ChatConnection::Ready.into();
+    shell.chat(event(13, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.named("Stop"));
+    state.turn = ChatTurnState::Working.into();
+    shell.chat(event(14, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Stop"));
+    state.turn = ChatTurnState::Idle.into();
+    shell.chat(event(15, ChatChange::State(state)));
+    assert!(!shell.shows("chat-working"));
+}
+
+#[gpui_kit::test]
+fn a_held_message_shows_why_the_agent_could_not_start(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, _) = send_during_startup(&mut shell, "codex");
+    state.connection = ChatConnection::Failed.into();
+    let reason = "Your queued message could not be delivered. The agent did not start as a chat.";
+    state.failure = reason.into();
+    shell.chat(event(12, ChatChange::State(state)));
+    assert_eq!(shell.label("chat-notice"), reason);
+    assert!(!shell.shows("chat-working"));
+    assert!(!ticking(&mut shell));
+    let mut terminals = panes();
+    terminals[0].chat_adapter_id.clear();
+    shell.publish(vec![topology(2, terminals)]);
+    assert!(!shell.shows("chat-notice"));
+    assert_eq!(
+        shell.label("problem-notice-error"),
+        "Your queued message could not be delivered."
+    );
+}
+
 #[gpui_kit::test]
 fn escape_stops_the_agent_while_it_works(cx: &mut TestAppContext) {
     let mut shell = open(cx);

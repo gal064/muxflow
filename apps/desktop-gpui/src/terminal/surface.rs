@@ -444,6 +444,7 @@ impl TerminalSurface {
             .collect();
         let controller = self.controller.read(cx);
         let mut moved = Vec::new();
+        let mut failures = Vec::new();
         self.chats.retain(|key, pane| {
             if on_screen.contains(key) {
                 return true;
@@ -463,12 +464,24 @@ impl TerminalSurface {
                     moved.push((pane.clone(), tmux.clone()));
                     true
                 }
-                _ => false,
+                _ => {
+                    // The inline error disappears with the chat when its
+                    // pane becomes a terminal. Keep the reason in the window.
+                    if let Some(reason) = pane.read(cx).failure() {
+                        failures.push(reason.to_owned());
+                    }
+                    false
+                }
             }
         });
         // Its folder, for its links and its details card when it is back.
         for (pane, tmux) in moved {
             pane.update(cx, |pane, cx| pane.set_tmux_pane(&tmux, cx));
+        }
+        if !failures.is_empty() {
+            self.controller.update(cx, |controller, cx| {
+                controller.report_status(failures.join("\n"), cx)
+            });
         }
         self.chats.trim(|key| on_screen.contains(key));
     }
