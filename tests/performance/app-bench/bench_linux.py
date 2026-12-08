@@ -881,6 +881,9 @@ def heavy(ctx: Context, app: str, run: int, kind: str) -> None:
     time.sleep(1.5)
     if kind == "seq":
         command = f"seq 1 {ctx.seq_count}; {SENTINEL}"
+    elif kind == "base64":
+        # Random bytes as base64: text nothing can compress below 75 %.
+        command = f"head -c 18000000 /dev/urandom | base64 -w 160; {SENTINEL}"
     else:
         command = f"cat {terminal.path('colored.txt')}; {SENTINEL}"
 
@@ -1212,6 +1215,7 @@ def block_single(ctx: Context, app: str, run: int, scenarios: set[str]) -> None:
     if "heavy" in scenarios:
         heavy(ctx, app, run, "seq")
         heavy(ctx, app, run, "cat")
+        heavy(ctx, app, run, "base64")
     if "typing" in scenarios:
         typing(ctx, app, run)
     ctx.stop_app()

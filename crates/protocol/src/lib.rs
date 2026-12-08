@@ -11,6 +11,10 @@ use prost::Message;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+mod stream_compression;
+
+pub use stream_compression::{FrameDeflater, HostStream};
+
 pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/tmux_agent.protocol.v1.rs"));
 
@@ -230,6 +234,37 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer.write_all(&encode_frame(envelope)?).await?;
     writer.flush().await?;
     Ok(())
+}
+
+/// Writes one frame of the host's side of a connection: as it is, or into the
+/// connection's deflate stream, where it may wait for [`flush_host_frames`].
+pub async fn write_host_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    deflater: Option<&mut FrameDeflater>,
+    envelope: &v1::Envelope,
+) -> Result<(), FrameError> {
+    let Some(deflater) = deflater else {
+        return write_frame(writer, envelope).await;
+    };
+    let output = deflater.frame(&encode_frame(envelope)?)?;
+    if !output.is_empty() {
+        writer.write_all(output).await?;
+        writer.flush().await?;
+    }
+    Ok(())
+}
+
+/// Makes every frame written so far readable by the client.
+pub async fn flush_host_frames<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    deflater: &mut FrameDeflater,
+) -> Result<usize, FrameError> {
+    let output = deflater.flush()?;
+    if !output.is_empty() {
+        writer.write_all(output).await?;
+        writer.flush().await?;
+    }
+    Ok(output.len())
 }
 
 pub fn envelope(request_id: u64, sequence: u64, payload: v1::envelope::Payload) -> v1::Envelope {

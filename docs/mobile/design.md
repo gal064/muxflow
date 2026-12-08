@@ -117,9 +117,11 @@ Facts about the host side the engineer must not re-derive (read
   and pumps stdin/stdout to it. Stdin closing tears the connection down.
 - The desktop's ssh options are `-T`, `-o BatchMode=yes`,
   `-o ServerAliveInterval=15`, `-o ServerAliveCountMax=3`,
-  `-o ConnectTimeout=10`, `-o Compression=yes`, `-o IPQoS=lowdelay`. The phone
-  reproduces the keepalive (15 s, 3 misses), the connect timeout and
-  compression through sshj settings.
+  `-o ConnectTimeout=10`, `-o IPQoS=lowdelay`. Instead of SSH compression,
+  the desktop asks the host to deflate its side of the connection
+  (`ClientHello.accept_stream_compression`). The phone reproduces the
+  keepalive (15 s, 3 misses) and the connect timeout through sshj settings,
+  and still asks sshj for compression.
 - The helper must already be installed by the desktop. The phone does not
   install it.
 - The executable stays at `$HOME/.local/bin/muxflow-host`. Its one production

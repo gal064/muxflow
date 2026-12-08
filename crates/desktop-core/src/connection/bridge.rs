@@ -1,12 +1,12 @@
 use std::{
-    io::{BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::fd::AsRawFd,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use tmux_agent_protocol::{
-    envelope, read_frame_sync,
+    HostStream, envelope, read_frame_sync,
     v1::{self, envelope::Payload},
     validate_host_contract, write_frame_sync,
 };
@@ -190,9 +190,15 @@ fn run_bridge_once(
         }
         *child = Some(bridge);
     }
+    // Deflate pays for a link; over a local pipe it would only cost CPU.
+    let compression = match connection {
+        ConnectionSpec::Ssh { .. } => v1::StreamCompression::Deflate,
+        ConnectionSpec::Local => v1::StreamCompression::None,
+    };
     serve_bridge(
         stdin,
         stdout,
+        compression,
         diagnostic.as_ref(),
         channel,
         client,
@@ -205,15 +211,17 @@ fn run_bridge_once(
 fn serve_bridge(
     mut stdin: impl Write + AsRawFd + Send + 'static,
     stdout: impl Read,
+    compression: v1::StreamCompression,
     diagnostic: Option<&BridgeStderr>,
     channel: &TerminalEventChannel,
     client: &Arc<TerminalClient>,
     connected_at: &mut Option<Instant>,
 ) -> Result<(), String> {
-    let mut reader = BufReader::new(stdout);
+    let mut reader = HostStream::new(BufReader::new(stdout));
     let terminal_epoch = ((Uuid::new_v4().as_u128() as u64) & ((1_u64 << 53) - 1)).max(1);
-    let (hello, initial) = handshake_and_snapshot(&mut stdin, &mut reader, terminal_epoch)
-        .map_err(|error| with_bridge_diagnostic(error, diagnostic))?;
+    let (hello, initial) =
+        handshake_and_snapshot(&mut stdin, &mut reader, terminal_epoch, compression)
+            .map_err(|error| with_bridge_diagnostic(error, diagnostic))?;
     if client.stop_signal.is_stopped() {
         return Err("terminal bridge stopped during handshake".into());
     }
@@ -346,10 +354,11 @@ const ATTACH_REQUEST_ID: u64 = 3;
 
 pub(super) fn handshake_and_snapshot(
     stdin: &mut impl Write,
-    reader: &mut impl Read,
+    reader: &mut HostStream<impl BufRead>,
     connection_epoch: u64,
+    compression: v1::StreamCompression,
 ) -> Result<(v1::ServerHello, InitialHostState), String> {
-    handshake_stage(stdin, reader, connection_epoch).map_err(name_handshake_failure)
+    handshake_stage(stdin, reader, connection_epoch, compression).map_err(name_handshake_failure)
 }
 
 /// Every failure of the handshake names the stage. The desktop asks the helper
@@ -366,8 +375,9 @@ fn name_handshake_failure(error: String) -> String {
 
 fn handshake_stage(
     stdin: &mut impl Write,
-    reader: &mut impl Read,
+    reader: &mut HostStream<impl BufRead>,
     connection_epoch: u64,
+    compression: v1::StreamCompression,
 ) -> Result<(v1::ServerHello, InitialHostState), String> {
     write_frame_sync(
         stdin,
@@ -377,6 +387,7 @@ fn handshake_stage(
             Payload::ClientHello(v1::ClientHello {
                 bulk_connection: false,
                 connection_epoch,
+                accept_stream_compression: compression.into(),
                 ..Default::default()
             }),
         ),
@@ -408,6 +419,11 @@ fn handshake_stage(
     validate_host_contract(envelope_major).map_err(|error| error.to_string())?;
     if hello.connection_epoch != connection_epoch {
         return Err("host returned a different connection epoch".into());
+    }
+    // Everything after the hello, the snapshot first, comes the way the host
+    // chose. A host older than the field never chooses, and writes plainly.
+    if hello.stream_compression() == v1::StreamCompression::Deflate {
+        reader.inflate();
     }
     let (response, buffered) = read_until_response_with_value(reader, 2)?;
     let accepted_sequence = response.accepted_sequence;
