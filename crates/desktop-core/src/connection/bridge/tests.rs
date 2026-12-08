@@ -221,6 +221,7 @@ impl StreamHarness {
                 &mut "server-a".to_owned(),
                 &channel,
                 &client,
+                &mut None,
             )
         })
     }
@@ -228,15 +229,26 @@ impl StreamHarness {
     /// A whole connection, handshake included, over the pipes a spawned
     /// bridge would hand it. The renderer has named session `$1` showing
     /// `%1`, so the connection attaches them; the attach is left unanswered.
-    fn connect() -> Self {
+    fn connect() -> (Self, mpsc::Receiver<Option<Instant>>) {
         let (request_read, request_write) = os_pipe();
         let client = Arc::new(TerminalClient::new());
         *client.terminal_selection.lock().unwrap() = Some(super::super::TerminalSelection {
             session_id: "$1".into(),
             pane_ids: vec!["%1".into()],
         });
+        let (clock_tx, clock_rx) = mpsc::channel();
         let mut harness = Self::run(client, request_read, move |host, channel, client| {
-            serve_bridge(request_write, host, None, &channel, &client, &mut None)
+            let mut connected_at = None;
+            let result = serve_bridge(
+                request_write,
+                host,
+                None,
+                &channel,
+                &client,
+                &mut connected_at,
+            );
+            let _ = clock_tx.send(connected_at);
+            result
         });
         let Some(Payload::ClientHello(hello)) = harness.next_control().payload else {
             panic!("the connection did not open with ClientHello");
@@ -289,7 +301,7 @@ impl StreamHarness {
         );
         assert_eq!(harness.frame(), (10, "terminal".into(), 0));
         assert_eq!(harness.frame(), (7, "snapshot".into(), 0));
-        harness
+        (harness, clock_rx)
     }
 
     fn run(
@@ -613,7 +625,7 @@ fn attach_answer(refusal: Option<&str>) -> v1::Envelope {
 /// and answered, while the attach is still outstanding.
 #[test]
 fn a_connection_is_usable_before_its_attach_is_answered() {
-    let mut harness = StreamHarness::connect();
+    let (mut harness, clock) = StreamHarness::connect();
     assert_eq!(harness.frame(), (6, "connected".into(), 0));
     assert!(harness.client.writer.lock().unwrap().is_some());
 
@@ -637,23 +649,26 @@ fn a_connection_is_usable_before_its_attach_is_answered() {
     ));
     assert!(visibility.join().unwrap().unwrap().ok);
 
+    let before_answer = Instant::now();
     harness.send(&attach_answer(None));
     harness.send(&ordered_event(1, "after"));
     assert_eq!(harness.frame(), (3, "after".into(), 1));
     assert_eq!(harness.finish(), Err("host bridge closed".into()));
+    assert!(clock.recv().unwrap().unwrap() >= before_answer);
 }
 
 /// Answered late, a refused attach still ends the connection with the
 /// host's reason, as it did when the handshake waited for it.
 #[test]
 fn a_refused_attach_still_fails_the_connection() {
-    let mut harness = StreamHarness::connect();
+    let (mut harness, clock) = StreamHarness::connect();
     assert_eq!(harness.frame(), (6, "connected".into(), 0));
     harness.send(&attach_answer(Some("session not found")));
     assert_eq!(
         harness.finish(),
         Err("terminal_attach_failed: session not found".into())
     );
+    assert_eq!(clock.recv().unwrap(), None);
 }
 
 /// What the host sends ahead of the attach's answer — the attach's own seeds
@@ -661,7 +676,7 @@ fn a_refused_attach_still_fails_the_connection() {
 /// including the scoped seed a recovery event asks for.
 #[test]
 fn events_ahead_of_the_attach_answer_are_forwarded_in_order() {
-    let mut harness = StreamHarness::connect();
+    let (mut harness, _) = StreamHarness::connect();
     assert_eq!(harness.frame(), (6, "connected".into(), 0));
     harness.send(&ordered_event(1, "one"));
     harness.send(&envelope(

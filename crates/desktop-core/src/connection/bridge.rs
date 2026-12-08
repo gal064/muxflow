@@ -292,9 +292,9 @@ fn serve_bridge(
     // follows the pane's screen seed, which the host sends once attached.
     // The read loop handles the attach answer, so opening the connection
     // saves a round trip.
-    if let Some((attach_session, attach_panes)) = terminal_scope_value
-        && !attach_session.is_empty()
-    {
+    let attach = terminal_scope_value.filter(|(session, _)| !session.is_empty());
+    let awaiting_attach = attach.is_some();
+    if let Some((attach_session, attach_panes)) = attach {
         write_frame_sync(
             &mut stdin,
             &envelope(
@@ -331,7 +331,10 @@ fn serve_bridge(
         return Err("terminal bridge stopped before becoming ready".into());
     }
     super::flush_delivery_ack(client)?;
-    *connected_at = Some(Instant::now());
+    // Only time on an attached connection can reset reconnect backoff.
+    if !awaiting_attach {
+        *connected_at = Some(Instant::now());
+    }
     // Only now that requests can be written: a theme change that landed while
     // this connection was coming up could not reach it, and this send reads
     // whatever is current.
@@ -345,6 +348,7 @@ fn serve_bridge(
         &mut server_identity,
         channel,
         client,
+        connected_at,
     )
 }
 
@@ -491,6 +495,7 @@ fn read_protocol_stream(
     server_identity: &mut String,
     channel: &TerminalEventChannel,
     client: &Arc<TerminalClient>,
+    connected_at: &mut Option<Instant>,
 ) -> Result<(), String> {
     let mut resync_request_id = None;
     // Terminal payload the host has already reserved credit for and this run
@@ -571,6 +576,7 @@ fn read_protocol_stream(
                         response.error_code, response.display_message
                     ));
                 }
+                connected_at.get_or_insert_with(Instant::now);
                 continue;
             }
             if let Some(waiter) = client.pending.lock().unwrap().remove(&frame.request_id) {
