@@ -391,6 +391,15 @@ async fn a_second_startup_message_stays_queued_when_the_thread_opens() {
         replay.last_asked("turn/start")["params"]["clientUserMessageId"],
         "m1"
     );
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "completed"}}});
+    replay.agent(&completed.to_string());
+    assert_eq!(
+        replay.last_asked("review/start")["params"]["threadId"],
+        THREAD
+    );
+    assert!(!replay.client.item("m2").unwrap().queued);
 }
 
 /// The whole recorded conversation, with what a client sees at each step.
@@ -2190,6 +2199,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
         json!([inner.clone(), outer.clone()]),
     ] {
         let mut replay = replay();
+        replay.send("m1", "after the review");
+        assert!(!replay.client.item("m1").unwrap().queued);
         replay.connect(&tag(THREAD, Launch::default()));
         initialized(&mut replay);
         replay.agent(
@@ -2197,7 +2208,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
                 "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
             .to_string(),
         );
-        replay.send("m1", "after the review");
+        assert!(replay.client.item("m1").unwrap().queued);
+        replay.send("m2", "and then this");
         assert!(
             replay
                 .written

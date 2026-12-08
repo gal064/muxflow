@@ -283,11 +283,21 @@ struct Held {
 impl Held {
     /// The message as the chat shows it. `opens` when it will open a turn,
     /// which is what makes it one that can be gone back to.
-    fn item(&self, opens: bool) -> v1::ChatItem {
+    fn record_item(
+        &self,
+        opens: bool,
+        queued: &mut BTreeMap<String, (bool, v1::ChatItem)>,
+    ) -> v1::ChatItem {
         let mut item = items::text(self.item_id.clone(), Kind::User, self.text.clone());
         item.attachments = self.attachments.iter().map(Attached::wire).collect();
         item.at_unix_millis = super::now_unix_millis();
         item.rewindable = opens && !is_request(&self.text);
+        item.queued = !opens;
+        if opens {
+            queued.remove(&item.id);
+        } else {
+            queued.insert(item.id.clone(), (false, item.clone()));
+        }
         item
     }
 }
@@ -1199,9 +1209,7 @@ impl Codex {
         // What was sent before the thread was ready is still on its way.
         let opens = self.turn.is_none();
         for (index, held) in self.held.iter().enumerate() {
-            let mut item = held.item(opens && index == 0);
-            item.queued = self.queued.contains_key(&item.id);
-            timeline.push(item);
+            timeline.push(held.record_item(opens && index == 0, &mut self.queued));
         }
         self.state.history_complete = true;
         out.reset(timeline, true);
@@ -1326,6 +1334,7 @@ impl Codex {
         let thread = self.thread.clone();
         let text = match builtin(&held.text) {
             Some((Builtin::Compact, _)) => {
+                self.unqueue(&held.item_id, out);
                 self.starting = true;
                 self.command_turn = true;
                 let params = json!({"threadId": thread});
@@ -1333,6 +1342,7 @@ impl Codex {
                 return self.publish_state(out);
             }
             Some((Builtin::Review, what)) => {
+                self.unqueue(&held.item_id, out);
                 self.starting = true;
                 self.command_turn = true;
                 let params = json!({"threadId": thread, "target": review_target(what)});
@@ -1963,7 +1973,7 @@ impl Codex {
                     // A message sent meanwhile is the next one of the
                     // conversation as it now is.
                     for (index, held) in self.held.iter().enumerate() {
-                        out.publish(Change::Item(held.item(index == 0)));
+                        out.publish(Change::Item(held.record_item(index == 0, &mut self.queued)));
                     }
                 }
                 self.send_held(out);
@@ -2423,13 +2433,7 @@ impl Dialect for Codex {
                 // A message that joins a running turn cannot be gone back to
                 // on its own.
                 let opens = self.turn.is_none() && !self.starting && self.held.is_empty();
-                let mut item = held.item(opens);
-                // One that does not open a turn waits for the step the agent
-                // is on.
-                item.queued = !opens;
-                if item.queued {
-                    self.queued.insert(item.id.clone(), (false, item.clone()));
-                }
+                let item = held.record_item(opens, &mut self.queued);
                 out.publish(Change::Item(item));
                 if waits {
                     self.held.push_back(held);
