@@ -1911,8 +1911,7 @@ async fn background_work_is_listed_and_a_subagents_row_has_its_figures() {
     let mut replay = ready();
     replay.send(M1, "Run a command in the background and count the files.");
 
-    // The background command: listed as soon as the agent says, and its
-    // row ends at once, as its tool says it has.
+    // The tool response confirms the launch. Its row is still running.
     replay.play(&mut lines, "background_tasks_changed");
     let command = (
         "bemhbkm4q".to_owned(),
@@ -1924,9 +1923,10 @@ async fn background_work_is_listed_and_a_subagents_row_has_its_figures() {
     let started = replay.client.state.background[0].started_at_unix_millis;
     assert!(started > 0);
     replay.play(&mut lines, "Command running in background");
+    let command_row = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
     assert_eq!(
-        tool_of(&replay, "toolu_011J1VNnwubb3AU3yZ3Vxr17").status,
-        i32::from(Status::Ok)
+        tool_of(&replay, command_row).status,
+        i32::from(Status::Running)
     );
 
     // The subagent: its type, then what it does and its figures as it works.
@@ -1975,14 +1975,256 @@ async fn background_work_is_listed_and_a_subagents_row_has_its_figures() {
     );
     let before = tool_of(&replay, waiting).clone();
     assert_eq!(before.kind, i32::from(ToolKind::Command));
+    assert_eq!(
+        tool_of(&replay, command_row).status,
+        i32::from(Status::Running)
+    );
 
     // The background command ends: the list empties.
     replay.play(&mut lines, "\"tasks\":[]");
     assert!(replay.client.state.background.is_empty());
+    let finished = tool_of(&replay, command_row);
+    assert_eq!(finished.status, i32::from(Status::Ok));
+    assert!(finished.output_preview.contains("exit code 0"));
     replay.play(&mut lines, "\"task_notification\"");
     assert_eq!(tool_of(&replay, waiting), &before);
     replay.play(&mut lines, "\"type\":\"result\"");
     replay.client.assert_settled();
+}
+
+#[tokio::test]
+async fn background_bash_waits_for_its_own_result_after_the_turn_ends() {
+    let mut lines = TASKS.lines().peekable();
+    let mut replay = ready();
+    replay.send(M1, "Start the command in the background.");
+    replay.play(&mut lines, "Command running in background");
+    let row = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
+    replay.agent(r#"{"type":"result","subtype":"success","result":"Started."}"#);
+    assert_eq!(tool_of(&replay, row).status, i32::from(Status::Running));
+
+    // The command may disappear from the list just before its result arrives.
+    replay.agent(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#);
+    assert_eq!(tool_of(&replay, row).status, i32::from(Status::Running));
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "bemhbkm4q",
+            "status": "failed", "summary": "Command exited with code 1."})
+        .to_string(),
+    );
+    let tool = tool_of(&replay, row);
+    assert_eq!(tool.status, i32::from(Status::Failed));
+    assert_eq!(tool.output_preview, "Command exited with code 1.");
+}
+
+#[tokio::test]
+async fn bash_can_exit_before_its_launch_response() {
+    let mut lines = TASKS.lines().peekable();
+    let mut replay = ready();
+    replay.send(M1, "Start a short command in the background.");
+    replay.play(&mut lines, "\"task_started\"");
+    let row = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
+    assert_eq!(tool_of(&replay, row).status, i32::from(Status::Running));
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "bemhbkm4q",
+            "tool_use_id": row, "status": "completed", "summary": "Command exited with code 0."})
+        .to_string(),
+    );
+    assert_eq!(tool_of(&replay, row).status, i32::from(Status::Ok));
+    replay.play(&mut lines, "Command running in background");
+    let tool = tool_of(&replay, row);
+    assert_eq!(tool.status, i32::from(Status::Ok));
+    assert_eq!(tool.output_preview, "Command exited with code 0.");
+}
+
+#[tokio::test]
+async fn bash_moved_to_the_background_stays_running_when_the_turn_ends() {
+    let mut replay = ready();
+    replay.send(M1, "Start the command in the foreground.");
+    let mut lines = TASKS.lines();
+    let command = lines.next().unwrap();
+    let listed = lines.next().unwrap();
+    let started = lines
+        .next()
+        .unwrap()
+        .replace("\"is_backgrounded\":true", "\"is_backgrounded\":false");
+    let row = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
+    replay.agent(command);
+    replay.agent(&started);
+    assert!(!tool_of(&replay, row).background);
+    replay.agent(listed);
+    assert!(tool_of(&replay, row).background);
+    replay.agent(r#"{"type":"result","subtype":"success","result":"Moved."}"#);
+    assert_eq!(tool_of(&replay, row).status, i32::from(Status::Running));
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "bemhbkm4q",
+            "tool_use_id": row, "status": "completed"})
+        .to_string(),
+    );
+    assert_eq!(tool_of(&replay, row).status, i32::from(Status::Ok));
+}
+
+#[tokio::test]
+async fn background_bash_commands_finish_independently() {
+    let mut replay = ready();
+    replay.send(M1, "Start two background commands.");
+    let row_a = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
+    let row_b = "toolu_second";
+    for line in TASKS.lines().take(4) {
+        replay.agent(line);
+    }
+    for line in TASKS.lines().take(4) {
+        replay.agent(
+            &line
+                .replace(row_a, row_b)
+                .replace("bemhbkm4q", "second")
+                .replace("msg_011Ch83vrxtCuFudfDZQESGm", "msg_second"),
+        );
+    }
+    replay.agent(
+        &json!({"type": "system", "subtype": "task_updated", "task_id": "second",
+            "patch": {"status": "killed"}})
+        .to_string(),
+    );
+    assert_eq!(tool_of(&replay, row_b).result_summary, "stopped");
+    assert_eq!(tool_of(&replay, row_a).status, i32::from(Status::Running));
+    replay.end("");
+    for row in [row_a, row_b] {
+        let tool = tool_of(&replay, row);
+        assert_eq!(tool.status, i32::from(Status::Failed));
+        assert_eq!(tool.result_summary, "stopped");
+    }
+}
+
+#[test]
+fn reads_the_background_bash_result_from_session_history() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    let record = project.join(format!("{SESSION}.jsonl"));
+    let lines: Vec<_> = TASKS.lines().take(4).collect();
+    let mut start: Value = serde_json::from_str(lines[0]).unwrap();
+    start["uuid"] = json!("assistant");
+    let mut launched: Value = serde_json::from_str(lines[3]).unwrap();
+    launched["uuid"] = json!("launched");
+    launched["parentUuid"] = json!("assistant");
+    launched["toolUseResult"] = json!({"backgroundTaskId": "bemhbkm4q"});
+    let row = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
+    let content = format!(
+        "<task-notification><tool-use-id>{row}</tool-use-id><status>completed</status>\
+         <summary>Command exited with code 0.</summary></task-notification>"
+    );
+    let message = json!({
+        "type": "user", "uuid": "notification", "parentUuid": "launched",
+        "origin": {"kind": "task-notification"},
+        "message": {"content": content}
+    });
+    let attachment = json!({
+        "type": "attachment", "uuid": "notification", "parentUuid": "launched",
+        "attachment": {
+            "type": "queued_command", "origin": {"kind": "task-notification"},
+            "prompt": content
+        }
+    });
+    let command = |history: history::History| {
+        history
+            .items
+            .into_iter()
+            .find(|item| item.id == row)
+            .unwrap()
+            .tool
+            .unwrap()
+    };
+    std::fs::write(&record, format!("{start}\n{launched}\n")).unwrap();
+    let read = || command(history::load(home.path(), SESSION, ""));
+    assert_eq!(read().status, i32::from(Status::Running));
+    let mut reopened = ready();
+    reopened.done(Done::History(history::load(home.path(), SESSION, "")));
+    assert_eq!(tool_of(&reopened, row).result_summary, "exit unconfirmed");
+    reopened.agent(
+        &json!({"type": "system", "subtype": "task_notification", "task_id": "bemhbkm4q",
+            "status": "completed", "summary": "Command exited with code 0."})
+        .to_string(),
+    );
+    assert_eq!(tool_of(&reopened, row).status, i32::from(Status::Ok));
+    for notification in [message, attachment] {
+        std::fs::write(&record, format!("{start}\n{launched}\n{notification}\n")).unwrap();
+        let tool = read();
+        assert_eq!(tool.status, i32::from(Status::Ok));
+        assert_eq!(tool.output_preview, "Command exited with code 0.");
+        let before = command(history::load_through(home.path(), SESSION, "launched"));
+        assert_eq!(before.result_summary, "stopped");
+    }
+}
+
+#[tokio::test]
+async fn foreground_output_cannot_imitate_background_launch() {
+    let mut replay = ready();
+    replay.send(M1, "Print the sample.");
+    let mut launch = serde_json::from_str::<Value>(TASKS.lines().next().unwrap()).unwrap();
+    launch["message"]["content"][0]["input"]["run_in_background"] = json!(false);
+    replay.agent(&launch.to_string());
+    replay.agent(TASKS.lines().nth(3).unwrap());
+    let tool = tool_of(&replay, "toolu_011J1VNnwubb3AU3yZ3Vxr17");
+    assert_eq!(tool.status, i32::from(Status::Ok));
+    assert!(!tool.background);
+}
+
+#[tokio::test]
+async fn reopening_an_unanswered_bash_call_does_not_claim_it_is_still_running() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut call = serde_json::from_str::<Value>(TASKS.lines().next().unwrap()).unwrap();
+    call["uuid"] = json!("last-call");
+    call["message"]["content"][0]["input"]["run_in_background"] = json!(false);
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), call.to_string()).unwrap();
+
+    let mut replay = ready();
+    replay.done(Done::History(history::load(home.path(), SESSION, "")));
+    assert_eq!(
+        tool_of(&replay, "toolu_011J1VNnwubb3AU3yZ3Vxr17").result_summary,
+        "exit unconfirmed"
+    );
+}
+
+#[test]
+fn reopening_a_rewind_only_stops_commands_from_the_previous_process() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    let original = "toolu_011J1VNnwubb3AU3yZ3Vxr17";
+    let second = "toolu_new";
+    let mut entries = Vec::new();
+    for (index, tool_id) in [original, second].into_iter().enumerate() {
+        for line in [TASKS.lines().next().unwrap(), TASKS.lines().nth(3).unwrap()] {
+            let suffix = format!("_{index}");
+            let mut entry: Value = serde_json::from_str(
+                &line
+                    .replace(original, tool_id)
+                    .replace("msg_011Ch83vrxtCuFudfDZQESGm", &format!("msg{suffix}")),
+            )
+            .unwrap();
+            let next = entries.len() + 1;
+            entry["uuid"] = json!(format!("record-{next}"));
+            if next > 1 {
+                entry["parentUuid"] = json!(format!("record-{}", next - 1));
+            }
+            entries.push(format!("{entry}\n"));
+        }
+    }
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), entries.concat()).unwrap();
+    let read = history::load_restarted(home.path(), SESSION, "old-branch", "record-2");
+    let status = |id| {
+        read.items
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap()
+            .tool
+            .as_ref()
+            .unwrap()
+            .status
+    };
+    assert_eq!(status(original), i32::from(Status::Failed));
+    assert_eq!(status(second), i32::from(Status::Running));
 }
 
 #[tokio::test]
@@ -2231,7 +2473,11 @@ async fn a_task_outlives_its_turn_is_stopped_from_the_chat_and_the_agent_says_so
     replay.send(M1, "Start the dev server and leave it running.");
     replay.play(&mut lines, "\"type\":\"result\"");
     // The turn is over and the command still runs.
-    replay.client.assert_settled();
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Idle));
+    assert_eq!(
+        tool_of(&replay, "toolu_b1").status,
+        i32::from(Status::Running)
+    );
     assert_eq!(
         listed(&replay),
         [(
@@ -2259,6 +2505,9 @@ async fn a_task_outlives_its_turn_is_stopped_from_the_chat_and_the_agent_says_so
     );
     replay.play(&mut lines, "\"tasks\":[]");
     assert!(replay.client.state.background.is_empty());
+    let stopped = tool_of(&replay, "toolu_b1");
+    assert_eq!(stopped.status, i32::from(Status::Failed));
+    assert_eq!(stopped.result_summary, "stopped");
     replay.play(&mut lines, "@stop_task");
     let notices = |replay: &Replay<Claude>| {
         replay
@@ -3300,6 +3549,48 @@ fn assert_each_notice_starts_a_reply(said: &[(Kind, String)]) {
                 "{text:?} sets nothing apart:\n{said:#?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs the real Claude Code"]
+async fn live_claude_code_reports_background_bash_exit_status() {
+    use super::super::tests::replay::LiveStep;
+    use std::time::Duration;
+    let (replay, read) = live_claude(vec![
+        LiveStep {
+            after: 0,
+            quiet: Duration::from_secs(2),
+            text: Some(concat!(
+                "Use two separate Bash tool calls with run_in_background set to true. ",
+                "Run exactly `sleep 6; echo bash-qa-success` and ",
+                "`sleep 6; echo bash-qa-failure; exit 7`. ",
+                "After starting both commands, reply with 'Started both commands'. ",
+                "Don't use other tools or wait for them yourself."
+            )),
+        },
+        LiveStep {
+            after: 1,
+            quiet: Duration::from_secs(12),
+            text: None,
+        },
+    ]);
+    let status = |items: &[v1::ChatItem], marker: &str| {
+        items
+            .iter()
+            .filter_map(|item| item.tool.as_ref())
+            .find(|tool| tool.kind == i32::from(ToolKind::Command) && tool.detail.contains(marker))
+            .map(|tool| (tool.background, tool.status, tool.result_summary.clone()))
+    };
+    for items in [&replay.client.items, &read] {
+        assert_eq!(
+            status(items, "bash-qa-success"),
+            Some((true, i32::from(Status::Ok), "done".into()))
+        );
+        assert_eq!(
+            status(items, "bash-qa-failure"),
+            Some((true, i32::from(Status::Failed), "failed".into()))
+        );
     }
 }
 

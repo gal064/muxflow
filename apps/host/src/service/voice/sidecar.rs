@@ -24,7 +24,8 @@ use tokio::{
 
 pub(crate) const PYTHON_PIN: &str = "3.12";
 pub(crate) const TRANSCRIBE_CPP_PIN: &str = "0.2.3";
-pub(crate) const EDGE_TTS_PIN: &str = "7.3.1";
+pub(crate) const PIPER_TTS_PIN: &str = "1.9.0";
+pub(crate) const LAMEENC_PIN: &str = "1.9.0";
 /// The largest body the sidecar may answer with: the reply MP3 cap (§2b).
 pub(crate) const MAX_REPLY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
@@ -116,7 +117,9 @@ impl SidecarChild {
             .arg("--with")
             .arg(format!("transcribe-cpp=={TRANSCRIBE_CPP_PIN}"))
             .arg("--with")
-            .arg(format!("edge-tts=={EDGE_TTS_PIN}"))
+            .arg(format!("piper-tts=={PIPER_TTS_PIN}"))
+            .arg("--with")
+            .arg(format!("lameenc=={LAMEENC_PIN}"))
             .arg(script)
             .current_dir(cache_dir)
             .env("PYTHONUNBUFFERED", "1");

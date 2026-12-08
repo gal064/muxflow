@@ -6,7 +6,7 @@ use tmux_agent_protocol::{PROTOCOL_MAJOR, encode_frame, read_frame_sync, v1};
 #[test]
 fn assigned_operation_and_enum_numbers_do_not_move() {
     use v1::Operation::*;
-    assert_eq!(PROTOCOL_MAJOR, 5);
+    assert_eq!(PROTOCOL_MAJOR, 6);
     for (operation, number) in [
         (ReconcileTerminalUpload, 41),
         (SelectTerminalSession, 43),
@@ -37,13 +37,11 @@ fn assigned_operation_and_enum_numbers_do_not_move() {
     assert_eq!(v1::EventKind::TerminalHistory as i32, 19);
     assert_eq!(v1::EventKind::VoiceProvision as i32, 20);
     assert_eq!(v1::EventKind::VoiceReply as i32, 21);
-    assert_eq!(v1::EventKind::VoiceReplyText as i32, 23);
     assert_eq!(v1::EventKind::Chat as i32, 24);
     assert_eq!(v1::EventKind::SessionHistory as i32, 25);
     assert_eq!(v1::EventKind::TerminalColors as i32, 26);
     assert_eq!(v1::ChatAction::SetMode as i32, 10);
     assert_eq!(v1::HistoryAction::Wake as i32, 4);
-    assert_eq!(v1::VoiceProvider::EdgeTts as i32, 1);
     assert_eq!(v1::VoiceReadiness::Ready as i32, 4);
 }
 

@@ -88,10 +88,10 @@ const UTTERANCE_STEPS = new Set(["record", "recorder.stop", "transcribe", "input
 export const MIN_UTTERANCE_MS = 300;
 /**
  * A take still recording this long after the press is sent as if released.
- * The host refuses audio over 120 s (`MAX_AUDIO_MILLIS`); the gap covers
+ * The host refuses audio over 300 s (`MAX_AUDIO_MILLIS`); the gap covers
  * `TAIL_HOLD_MS` and the encoder's clock not matching the phone's.
  */
-export const MAX_UTTERANCE_MS = 115_000;
+export const MAX_UTTERANCE_MS = 295_000;
 /**
  * How long the recorder keeps running after the finger lifts. Android's
  * MediaRecorder drops the audio still in its encoder pipeline when stopped
@@ -101,10 +101,14 @@ export const MAX_UTTERANCE_MS = 115_000;
 export const TAIL_HOLD_MS = 350;
 /** VOICE_SPEAK refuses longer text (`MAX_SPEAK_CHARS` in apps/host/src/service/voice.rs). */
 export const MAX_SPEAK_CHARS = 32 * 1024;
-/** A warm host answers in ~1 s; a cold sidecar may take up to 120 s to load (§4.3). */
-export const TRANSCRIBE_TIMEOUT_MS = 70_000;
+/**
+ * A warm host answers a short take in ~1 s. The budget covers the longest one:
+ * uploading ~1.8 MB over a weak mobile link, a cold sidecar load and ~6 s of
+ * recognition.
+ */
+export const TRANSCRIBE_TIMEOUT_MS = 120_000;
 export const SPEAK_TIMEOUT_MS = 60_000;
-/** The 697 MiB download answers only when done; progress arrives as events. */
+/** The speech model download answers only when done; progress arrives as events. */
 export const PROVISION_TIMEOUT_MS = 60 * 60_000;
 
 /** Refusals that are really a readiness report (§4.6): the card shows them, no toast. */
@@ -272,10 +276,6 @@ export class VoiceController {
   /** Every reconnect is a new connection, and the host's registration is per connection (§4.3). */
   onConnected(): void {
     if (this.disposed) return;
-    // The audio may have been pushed to the connection that just went; Retry gets it, and a late arrival still lands.
-    const store = this.options.store.getState();
-    const reply = latestReply(store.sessions[this.sessionKey]);
-    if (reply?.audioPending) store.setMessageAudioError(this.sessionKey, reply.id, "The connection dropped before the audio arrived.");
     this.reregister();
     if (this.focused) void this.refreshStatus(true);
   }
@@ -653,29 +653,15 @@ export class VoiceController {
 
   // ---- replies ----------------------------------------------------------------
 
-  /** A pushed EVENT_KIND_VOICE_REPLY_TEXT: the reply shows now, and plays once its audio lands. */
-  onVoiceReplyText(speech: VoiceSpeech): void {
-    if (this.disposed) return;
-    this.appendReplyMessage(speech, true);
-  }
-
   /**
-   * A pushed EVENT_KIND_VOICE_REPLY: the audio for a reply already on screen,
-   * or the whole reply if its text never came. `failureDetail` is set when the
-   * host could not synthesize (`audio` empty): the text still shows, with a
-   * Retry that calls VOICE_SPEAK.
+   * A reply, text and audio together: pushed by the host (EVENT_KIND_VOICE_REPLY)
+   * or read aloud for a chat. `failureDetail` is set when the host could not
+   * synthesize (`audio` empty): the text still shows, with a Retry that calls
+   * VOICE_SPEAK.
    */
   onVoiceReply(speech: VoiceSpeech, failureDetail = ""): void {
     if (this.disposed) return;
-    const session = this.options.store.getState().sessions[this.sessionKey];
-    const replyAt = Number(speech.replyAtUnixMillis);
-    const shown = replyAt > 0 ? session?.messages.find((candidate) => candidate.kind === "agent" && candidate.at === replyAt) : undefined;
-    // Only the newest reply keeps audio, and a later reply's text got here first.
-    if (shown && latestReply(session)?.id !== shown.id) {
-      this.log(`reply.audio.stale message=${shown.id}`);
-      return;
-    }
-    const message = shown ?? this.appendReplyMessage(speech, false);
+    const message = this.appendReplyMessage(speech);
     if (!message) return;
     // Only a reply that lands on this screen mid-take is held back; one for a
     // session in the background waits for its own screen, like any other.
@@ -697,7 +683,7 @@ export class VoiceController {
   }
 
   /** The next reply replaces the last one's audio. Answers undefined for a repeat of the same turn. */
-  private appendReplyMessage(speech: VoiceSpeech, audioPending: boolean): VoiceMessage | undefined {
+  private appendReplyMessage(speech: VoiceSpeech): VoiceMessage | undefined {
     if (speech.stateGeneration !== 0n && speech.stateGeneration === this.lastReplyGeneration) {
       this.log(`reply.duplicate generation=${speech.stateGeneration}`);
       return undefined;
@@ -720,7 +706,6 @@ export class VoiceController {
       speechText: speech.speechText,
       truncated: speech.truncated,
       played: false,
-      audioPending,
     });
     store.appendReply(this.sessionKey, message);
     return message;
@@ -1082,7 +1067,6 @@ export class VoiceController {
       truncated: false,
       fileUri: undefined,
       audioError: undefined,
-      audioPending: false,
       played: true,
       ...overrides,
     };

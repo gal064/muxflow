@@ -41,7 +41,7 @@ pub(in crate::service::chat) struct History {
     pub(super) complete: bool,
     /// Where the conversation stands: the tools still running, and the
     /// message its last block belongs to.
-    pub(super) reader: Reader,
+    pub(super) reader: Box<Reader>,
     /// The name the session goes by in its file: the newest the user gave
     /// it, else the newest the agent gave it. Empty when it has none.
     pub(super) name: String,
@@ -52,7 +52,7 @@ impl History {
         Self {
             items: Vec::new(),
             complete: false,
-            reader: Reader::default(),
+            reader: Box::default(),
             name: String::new(),
         }
     }
@@ -225,20 +225,22 @@ fn chain(entries: &BTreeMap<String, Entry>, leaf: &str) -> (Vec<String>, bool) {
 /// dropped. Until a message follows the rewind, the newest entry is of the
 /// branch that was left behind, and the conversation ends before `rewound`;
 /// once one does, the newest entry is of a branch `rewound` is not on.
+#[cfg(test)]
 pub(in crate::service::chat) fn load(
     configuration: &Path,
     session: &str,
     rewound: &str,
 ) -> History {
-    load_within(configuration, session, rewound, MAX_TAIL_BYTES)
+    load_restarted(configuration, session, rewound, "")
 }
 
-/// [`load`], reading no more than `max_window` of the end of the file.
-pub(super) fn load_within(
+/// `resumed_at` is the last entry the new process inherited after a rewind
+/// or fork. A Bash process started before that entry was not inherited.
+pub(super) fn load_restarted(
     configuration: &Path,
     session: &str,
     rewound: &str,
-    max_window: u64,
+    resumed_at: &str,
 ) -> History {
     let file = match session_file(configuration, session) {
         Ok(Some(file)) => file,
@@ -251,14 +253,14 @@ pub(super) fn load_within(
         }
         Err(()) => return History::unavailable(),
     };
-    let Some((entries, Some(newest), name)) = read_back(&file, None, max_window) else {
+    let Some((entries, Some(newest), name)) = read_back(&file, None, MAX_TAIL_BYTES) else {
         return History::unavailable();
     };
     // A rewind does not take the name back: it is the session's, not part
     // of its conversation.
     History {
         name,
-        ..read_chain(&entries, &newest, rewound)
+        ..read_chain(&entries, &newest, rewound, resumed_at)
     }
 }
 
@@ -274,7 +276,9 @@ pub(in crate::service::chat) fn load_through(
     };
     match read_back(&file, Some(through), MAX_TAIL_BYTES) {
         // Without the source's name: the copy is not called that.
-        Some((entries, _, _)) if entries.contains_key(through) => read_chain(&entries, through, ""),
+        Some((entries, _, _)) if entries.contains_key(through) => {
+            read_chain(&entries, through, "", through)
+        }
         _ => History::unavailable(),
     }
 }
@@ -295,7 +299,12 @@ pub(in crate::service::chat) fn last_message(
 
 /// The conversation from `leaf` back to its root, as items, without
 /// `rewound` and what came before it on that chain.
-fn read_chain(entries: &BTreeMap<String, Entry>, leaf: &str, rewound: &str) -> History {
+fn read_chain(
+    entries: &BTreeMap<String, Entry>,
+    leaf: &str,
+    rewound: &str,
+    resumed_at: &str,
+) -> History {
     let (mut ids, rooted) = chain(entries, leaf);
     if let Some(dropped) = ids.iter().position(|id| id == rewound) {
         ids.drain(..=dropped);
@@ -308,7 +317,13 @@ fn read_chain(entries: &BTreeMap<String, Entry>, leaf: &str, rewound: &str) -> H
         reader.learn_launch(&entry.value);
     }
     let mut items = Vec::new();
+    let mut inherited = None;
+    let mut previous = None;
     for id in ids.iter().rev() {
+        if previous == Some(resumed_at) {
+            inherited = Some(items.len());
+        }
+        previous = Some(id.as_str());
         let entry = &entries[id].value;
         match string(entry, "type") {
             "assistant" => {
@@ -346,6 +361,9 @@ fn read_chain(entries: &BTreeMap<String, Entry>, leaf: &str, rewound: &str) -> H
             _ => {}
         }
     }
+    if previous == Some(resumed_at) {
+        inherited = Some(items.len());
+    }
     // Tools that ran side by side each record their result as an entry of
     // its own, and only one of those is on the chain. A tool the chain left
     // running may have its result in an entry beside it.
@@ -361,13 +379,32 @@ fn read_chain(entries: &BTreeMap<String, Entry>, leaf: &str, rewound: &str) -> H
                 }
             }
         }
+        // A notification on the chain can refer to a command whose launch
+        // response was only available off the chain. Stay within the chain
+        // for notifications, since a rewind may cut before the command ends.
+        for id in ids.iter().rev() {
+            if let Some(finished) = reader.recorded_command_end(&entries[id].value)
+                && let Some(item) = items.iter_mut().find(|item| item.id == finished.id)
+            {
+                *item = finished;
+            }
+        }
+    }
+    if let Some(inherited) = inherited {
+        for item in &mut items[..inherited] {
+            if reader.detached.remove(&item.id).is_some()
+                || (super::is_command(item) && reader.open.remove(&item.id).is_some())
+            {
+                super::items::stop(item);
+            }
+        }
     }
     History {
         name: String::new(),
         items,
         // A chain that ran off the part of the file that was read has more.
         complete: rooted,
-        reader,
+        reader: Box::new(reader),
     }
 }
 

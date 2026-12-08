@@ -167,11 +167,7 @@ async fn dispatch(
             })
         }
         v1::Operation::VoiceSpeak => {
-            let provider = v1::VoiceProvider::try_from(request.provider)
-                .map_err(|_| VoiceError::unsupported_provider())?;
-            let speech = service
-                .speak(&request.text, provider, &request.voice, cancellation)
-                .await?;
+            let speech = service.speak(&request.text, cancellation).await?;
             Ok(v1::VoiceResponse {
                 speech: Some(speech),
                 ..Default::default()

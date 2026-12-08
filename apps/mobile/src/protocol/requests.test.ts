@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ChatAction, ChatPermissionMode, ChatSpeed } from "./gen/chat_pb";
-import { CollisionPolicy, GitSummaryBase, Operation, TmuxActionKind, VoiceProvider } from "./gen/envelope_pb";
+import { CollisionPolicy, GitSummaryBase, Operation, TmuxActionKind } from "./gen/envelope_pb";
 import { HistoryAction } from "./gen/history_pb";
 import {
   agentDiagnostics, cancelTerminalUpload, chatAnswer, chatClose, chatInterrupt, chatLoadOlder, chatOpen, chatRewind, chatSend, chatSetOptions, chatSideFork,
@@ -142,15 +142,11 @@ describe("voice request builders", () => {
     expect(request.data.length).toBe(0);
   });
 
-  it("voiceSpeak sends the text, an optional voice, and leaves the provider to the host default", () => {
+  it("voiceSpeak sends the text for the host's voice", () => {
     const request = voiceSpeak("op-5", "Done. Two files changed.");
     expect(request.operation).toBe(Operation.VOICE_SPEAK);
     expect(request.voice?.operationId).toBe("op-5");
     expect(request.voice?.text).toBe("Done. Two files changed.");
-    expect(request.voice?.voice).toBe("");
-    expect(request.voice?.provider).toBe(VoiceProvider.UNSPECIFIED);
-
-    expect(voiceSpeak("op-6", "Hi", "en-GB-SoniaNeural").voice?.voice).toBe("en-GB-SoniaNeural");
   });
 
   it("voiceSession registers a pane id and clears it with the empty string", () => {

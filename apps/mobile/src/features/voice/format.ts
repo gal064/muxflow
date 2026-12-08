@@ -8,7 +8,7 @@ export function formatClock(ms: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
-/** `697 MB`-style sizes for the consent copy and the progress line. */
+/** `758 MB`-style sizes for the consent copy and the progress line. */
 export function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
   if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
@@ -18,7 +18,7 @@ export function formatBytes(bytes: number): string {
 
 const PHASE_LABELS: Record<string, string> = {
   installing_runtime: "Installing the speech runtime…",
-  downloading: "Downloading the speech model…",
+  downloading: "Downloading the speech models…",
   verifying: "Verifying the model…",
   ready: "Ready",
   failed: "Setup failed",
