@@ -1047,13 +1047,10 @@ impl Workspaces {
             pane_id: Some(pane_id.to_owned()),
             through_generation: None,
         });
-        let origin = optimistic
-            .as_ref()
-            .and(view.session.as_ref())
-            .map(|session| Location {
-                session_id: session.id.clone(),
-                window_id: view.window.as_ref().map(|window| window.id.clone()),
-            });
+        let origin = view.session.as_ref().map(|session| Location {
+            session_id: session.id.clone(),
+            window_id: view.window.as_ref().map(|window| window.id.clone()),
+        });
         let intent = Intent {
             key,
             host: view.host.clone(),
@@ -1455,6 +1452,15 @@ impl Workspaces {
             .filter(|guard| current && self.holds_guard(&intent.host, guard, cx));
         if let Some(guard) = intent.optimistic.as_ref().filter(|_| current) {
             let owned = self.holds_guard(&intent.host, guard, cx);
+            // A queued terminal move that could not paint leaves this pane
+            // on screen. Its success now uncovers the terminal permanently.
+            if owned
+                && reached
+                && intent.pane.is_some()
+                && matches!(&finish, Finish::Next(_, next) if next.app_tab.is_none())
+            {
+                self.commit(&intent, cx);
+            }
             match outcome.generation() {
                 // Cut short for a newer move: the host stopped somewhere in
                 // between that nobody asked to see, so the screen stays as
@@ -1489,7 +1495,17 @@ impl Workspaces {
             }
         }
         match &mut finish {
-            Finish::Next(_, next) => next.carried = carried,
+            Finish::Next(_, next) => {
+                next.carried = carried;
+                // The queued click may have seen a pane that only ever
+                // painted. Roll back to the last move the host applied.
+                next.origin = match &outcome {
+                    Outcome::Reached { location, .. } | Outcome::Partial { location, .. } => {
+                        Some(location.clone())
+                    }
+                    Outcome::Unknown => intent.origin.clone().or_else(|| next.origin.clone()),
+                };
+            }
             // The last of the run: what it reached, or the host, stands now.
             _ if carried.is_some() => self.set_guard(&intent.host, None, cx),
             _ => {}

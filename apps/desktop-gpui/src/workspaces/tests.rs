@@ -2099,6 +2099,45 @@ mod agent_seams {
         assert_eq!(shell.selected("main.rs"), Some(true));
     }
 
+    #[gpui_kit::test]
+    fn a_refused_queued_click_returns_to_the_pane_workspace_the_host_reached(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shell = two_hosts(cx);
+        start_agents(&mut shell, HashMap::new());
+        shell.host.state().hold = true;
+        open(&mut shell, "local", "%4");
+        open(&mut shell, "local", "%3");
+        open(&mut shell, "local", "%2");
+        shell
+            .host
+            .state()
+            .answers
+            .push_back(Err("pane disappeared".into()));
+        shell.release();
+        assert_eq!(shell.place(), at("$2", "@3", "%4"));
+    }
+
+    #[gpui_kit::test]
+    fn a_successful_pane_switch_keeps_the_document_hidden_when_the_next_click_is_refused(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shell = shell(cx, json!([doc("a", "main.rs", 0)]), json!({}));
+        start_agents(&mut shell, HashMap::new());
+        shell.publish_caught_up(&zoomed_on_left());
+        shell.click("workspace-tab-app:a");
+        shell.host.state().hold = true;
+        open(&mut shell, "local", "%3");
+        open(&mut shell, "local", "%2");
+        shell
+            .host
+            .state()
+            .answers
+            .push_back(Err("pane disappeared".into()));
+        shell.release();
+        assert_eq!(shell.selected("main.rs"), Some(false));
+    }
+
     fn seed_frame(pane: &str, sequence: u64, text: &str) -> Vec<u8> {
         let mut bytes = vec![1];
         bytes.extend_from_slice(&(pane.len() as u16).to_be_bytes());
