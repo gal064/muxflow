@@ -1386,19 +1386,24 @@ impl ChatPane {
             .into_any_element()
     }
 
+    pub(crate) fn failure(&self) -> Option<&str> {
+        (self.connection() == ChatConnection::Failed).then(|| {
+            if self.chat.state.failure.is_empty() {
+                "The agent could not be started."
+            } else {
+                &self.chat.state.failure
+            }
+        })
+    }
+
     /// Why the agent is not there to talk to, when it is not.
     pub(super) fn agent_status(&self) -> Option<SharedString> {
         if !self.chat.is_held() {
             return None;
         }
         match self.connection() {
-            ChatConnection::Failed => Some(if self.chat.state.failure.is_empty() {
-                "The agent could not be started.".into()
-            } else {
-                self.chat.state.failure.clone().into()
-            }),
             ChatConnection::Ended => Some("The agent has exited.".into()),
-            _ => None,
+            _ => self.failure().map(|reason| reason.to_owned().into()),
         }
     }
 }

@@ -803,6 +803,22 @@ async fn messages_sent_before_the_socket_opens_wait_in_order() {
     assert_eq!(messages, [M1, M2]);
 }
 
+#[tokio::test]
+async fn ending_before_initialization_reports_the_messages_that_never_left_the_queue() {
+    let mut replay = Replay::new(Claude::starting(), ClaudeProvider.capabilities());
+    replay.send(M1, "First.");
+    replay.send(M2, "Second.");
+    replay.end("");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert_eq!(
+        replay.client.state.failure,
+        "Your queued messages could not be delivered."
+    );
+}
+
 /// A daemon that starts while the agent waits on its user finds the
 /// conversation, the turn and the request as they are.
 #[tokio::test]

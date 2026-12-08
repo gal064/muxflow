@@ -2607,7 +2607,6 @@ impl Dialect for Codex {
         self.stopping = false;
         self.steered.clear();
         self.pending.clear();
-        self.held.clear();
         // Nothing waits on an agent that has ended.
         self.release(true, out);
         self.rewind = None;
@@ -2621,13 +2620,8 @@ impl Dialect for Codex {
             items::stop(&mut item);
             out.publish(Change::Item(item));
         }
-        self.state.connection = if failure.is_empty() {
-            Connection::Ended
-        } else {
-            Connection::Failed
-        }
-        .into();
-        self.state.failure = failure.to_owned();
+        super::session::end_state(&mut self.state, failure, self.held.len());
+        self.held.clear();
         self.publish_state(out);
     }
 }

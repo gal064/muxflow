@@ -3048,7 +3048,6 @@ impl Dialect for Claude {
         self.busy = false;
         self.outstanding.clear();
         self.pending.clear();
-        self.held.clear();
         self.rewind = None;
         // Nothing waits on an agent that has ended.
         for item in self.unconfirmed.iter_mut().filter(|item| item.queued) {
@@ -3061,13 +3060,8 @@ impl Dialect for Claude {
         self.withdraw_silent(out);
         // Its tasks went with it.
         self.forget_tasks(out);
-        self.state.connection = if failure.is_empty() {
-            Connection::Ended
-        } else {
-            Connection::Failed
-        }
-        .into();
-        self.state.failure = failure.to_owned();
+        super::session::end_state(&mut self.state, failure, self.held.len());
+        self.held.clear();
         self.publish_state(out);
     }
 }

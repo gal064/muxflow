@@ -378,6 +378,21 @@ fn each_item_of_a_thread_is_drawn_as_the_row_of_its_kind() {
 // --- the recorded session ---------------------------------------------------
 
 #[tokio::test]
+async fn a_held_message_that_never_reached_codex_is_reported_at_exit() {
+    let mut replay = replay();
+    replay.send("m1", "First.");
+    replay.end("The agent did not start as a chat.");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert_eq!(
+        replay.client.state.failure,
+        "The agent did not start as a chat. Your queued message could not be delivered."
+    );
+}
+
+#[tokio::test]
 async fn a_second_startup_message_stays_queued_when_the_thread_opens() {
     let mut replay = replay();
     replay.send("m1", "First.");
