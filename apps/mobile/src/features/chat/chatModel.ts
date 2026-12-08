@@ -407,23 +407,3 @@ export function sideQuestion(catalog: ChatCatalog | undefined, draft: string): s
   const muxflow = catalog.commands.some((command) => command.kind === ChatCommandKind.MUXFLOW && command.name === name);
   return muxflow ? match[2]!.trim() : undefined;
 }
-
-// ---- voice -----------------------------------------------------------------------
-
-/**
- * The reply voice mode reads aloud when a turn ends: the newest assistant
- * message after the newest user message. Undefined when the turn did not just
- * end, when nothing new was said, or when it was already read.
- */
-export function replyToSpeak(previousTurn: ChatTurnState, pane: ChatPane | undefined, lastSpokenId: string | undefined): ChatItem | undefined {
-  if (!pane || turnOf(pane) !== ChatTurnState.IDLE) return undefined;
-  if (previousTurn !== ChatTurnState.WORKING && previousTurn !== ChatTurnState.WAITING) return undefined;
-  for (let index = pane.items.length - 1; index >= 0; index -= 1) {
-    const item = pane.items[index]!;
-    if (item.kind === ChatItemKind.USER) return undefined;
-    if (item.kind === ChatItemKind.ASSISTANT && item.text.trim() !== "") {
-      return item.id === lastSpokenId ? undefined : item;
-    }
-  }
-  return undefined;
-}
