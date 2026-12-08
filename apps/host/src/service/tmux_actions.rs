@@ -166,8 +166,9 @@ pub(super) fn execute(
         // dispatcher has this connection's control client follow, are named
         // in the result.
         v1::TmuxActionKind::FocusPane => {
-            let pane = focus_target(&before, &action).context("pane disappeared")?;
-            configure_focus_pane(&mut command, pane);
+            let pane = focus_target(&before, &action)
+                .context("pane is no longer at the requested location")?;
+            configure_focus_pane(&mut command, &before, pane);
             run(command)?;
             result.session_id = pane.session_id.clone();
             result.window_id = pane.window_id.clone();
@@ -350,21 +351,16 @@ fn staleness_refusal(
 }
 
 /// Where a focus goes. A window linked into several sessions lists its panes
-/// once per session, so the session the caller named is preferred, and any
-/// other the pane is in serves a caller that named none or one it has left.
+/// once per session. A caller that names none can use the first listing.
 fn focus_target<'a>(
     snapshot: &'a tmux_control::TmuxSnapshot,
     action: &v1::TmuxAction,
 ) -> Option<&'a tmux_control::Pane> {
-    let listed = || {
-        snapshot
-            .panes
-            .iter()
-            .filter(|pane| pane.id == action.pane_id)
-    };
-    listed()
-        .find(|pane| pane.session_id == action.session_id)
-        .or_else(|| listed().next())
+    snapshot.panes.iter().find(|pane| {
+        pane.id == action.pane_id
+            && (action.session_id.is_empty() || pane.session_id == action.session_id)
+            && (action.window_id.is_empty() || pane.window_id == action.window_id)
+    })
 }
 
 fn interaction_pane_id(
@@ -533,12 +529,14 @@ fn action_postcondition(
                 }
         }
         v1::TmuxActionKind::FocusPane => {
-            pane(&action.pane_id).is_some_and(|item| item.active)
-                && after.windows.iter().any(|item| {
-                    item.id == result.window_id
-                        && item.session_id == result.session_id
-                        && item.active
-                })
+            after.panes.iter().any(|item| {
+                item.id == action.pane_id
+                    && item.session_id == result.session_id
+                    && item.window_id == result.window_id
+                    && item.active
+            }) && after.windows.iter().any(|item| {
+                item.id == result.window_id && item.session_id == result.session_id && item.active
+            })
         }
         v1::TmuxActionKind::ResizePaneLeft
         | v1::TmuxActionKind::ResizePaneRight

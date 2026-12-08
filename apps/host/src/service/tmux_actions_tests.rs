@@ -731,6 +731,15 @@ fn every_action_has_an_identity_relative_authoritative_postcondition() {
     let mut after = before.clone();
     after.windows[0].active = false;
     after.windows[1].active = true;
+    let mut moved = after.clone();
+    moved.panes[1].window_id = "@1".into();
+    assert!(!action_postcondition(
+        v1::TmuxActionKind::FocusPane,
+        &focus,
+        &focused,
+        &before,
+        &moved
+    ));
     check(v1::TmuxActionKind::FocusPane, focus, focused, after);
     for kind in [
         v1::TmuxActionKind::ResizePaneLeft,
@@ -1193,12 +1202,34 @@ fn a_focus_targets_the_pane_in_the_session_it_names() {
     assert_eq!(target("$2").as_deref(), Some("$2"));
     assert_eq!(target("$1").as_deref(), Some("$1"));
     assert_eq!(target("").as_deref(), Some("$1"), "named none");
-    assert_eq!(target("$9").as_deref(), Some("$1"), "named one it left");
+    assert_eq!(target("$9"), None, "the pane left the requested session");
+    let moved = v1::TmuxAction {
+        session_id: "$1".into(),
+        window_id: "@1".into(),
+        pane_id: "%2".into(),
+        ..Default::default()
+    };
+    assert!(focus_target(&snapshot, &moved).is_none());
     let gone = v1::TmuxAction {
         pane_id: "%9".into(),
         ..Default::default()
     };
     assert!(focus_target(&snapshot, &gone).is_none());
+}
+
+#[test]
+fn focusing_in_the_shown_window_only_selects_the_pane() {
+    let mut snapshot = topology();
+    snapshot.windows.insert(
+        0,
+        tmux_control::Window {
+            session_id: "$2".into(),
+            ..window("@1", 0, false)
+        },
+    );
+    let mut command = std::process::Command::new("tmux");
+    configure_focus_pane(&mut command, &snapshot, &snapshot.panes[0]);
+    assert!(command.get_args().eq(["select-pane", "-t", "%1"]));
 }
 
 /// A tmux server of the test's own, on a private socket, with `/bin/sh` and
@@ -1273,6 +1304,7 @@ fn a_lone_focus_selects_the_window_of_a_pane_in_another_workspace() {
     let mut command = tmux.command();
     configure_focus_pane(
         &mut command,
+        &tmux_control::discover_with_socket_name(&tmux.socket).unwrap(),
         &tmux_control::Pane {
             id: target.clone(),
             session_id: session.clone(),

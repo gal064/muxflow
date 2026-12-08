@@ -191,18 +191,24 @@ pub(super) fn configure_split(
 }
 
 /// `select-pane` alone leaves the pane's workspace on whatever window it was
-/// showing, so the window is selected in that workspace first, in the same
-/// command list: focusing a pane anywhere is one action.
-pub(super) fn configure_focus_pane(command: &mut std::process::Command, pane: &tmux_control::Pane) {
-    command.args([
-        "select-window",
-        "-t",
-        &format!("{}:{}", pane.session_id, pane.window_id),
-        ";",
-        "select-pane",
-        "-t",
-        &pane.id,
-    ]);
+/// showing. Selecting the current window redraws attached clients' status
+/// lines, so include that command only when switching tabs.
+pub(super) fn configure_focus_pane(
+    command: &mut std::process::Command,
+    snapshot: &tmux_control::TmuxSnapshot,
+    pane: &tmux_control::Pane,
+) {
+    if !snapshot.windows.iter().any(|window| {
+        window.id == pane.window_id && window.session_id == pane.session_id && window.active
+    }) {
+        command.args([
+            "select-window",
+            "-t",
+            &format!("{}:{}", pane.session_id, pane.window_id),
+            ";",
+        ]);
+    }
+    command.args(["select-pane", "-t", &pane.id]);
 }
 
 /// `-d` keeps the destination workspace on whatever tab it was showing: the
