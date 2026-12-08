@@ -1428,9 +1428,6 @@ impl ChatPane {
 
     /// Why a message cannot be sent now, if it cannot.
     pub(super) fn send_refusal(&self) -> Option<&'static str> {
-        if self.ending {
-            return Some("Returning to the terminal…");
-        }
         self.agent_refusal().or_else(|| {
             if self.capabilities().send_mid_turn {
                 return None;
@@ -1445,6 +1442,9 @@ impl ChatPane {
 
     /// Why nothing at all can be asked of the agent now.
     pub(super) fn agent_refusal(&self) -> Option<&'static str> {
+        if self.ending {
+            return Some("Returning to the terminal…");
+        }
         if !self.is_live() {
             return Some("The host is not connected.");
         }

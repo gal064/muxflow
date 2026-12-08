@@ -1327,6 +1327,11 @@ fn ctrl_c_stops_the_agent_and_a_second_press_returns_to_the_terminal(cx: &mut Te
     shell.press("enter");
     assert_eq!(shell.host.count(ChatAction::Send), 0);
     assert_eq!(shell.composer_text(), "One more change");
+    shell.press("secondary-a");
+    shell.input("/btw which file?");
+    shell.press("enter");
+    assert_eq!(shell.host.count(ChatAction::SideFork), 0);
+    assert_eq!(shell.composer_text(), "/btw which file?");
     // Once: more presses send nothing more.
     shell.press("ctrl-c");
     assert_eq!(shell.host.count(ChatAction::End), 1);

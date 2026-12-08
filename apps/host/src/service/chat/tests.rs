@@ -2267,6 +2267,14 @@ async fn large_tool_results_can_use_a_full_pages_bytes_to_reach_the_user() {
             assert_eq!(snapshot.items.first(), Some(&user));
             assert_eq!(snapshot.items.len(), index + 1);
             assert_eq!(snapshot.older_cursor, user.id);
+            if index == 60 {
+                let mut queued = item("q2", v1::ChatItemKind::User, "Then run the lints");
+                queued.queued = true;
+                sink.publish(Change::Item(queued.clone()));
+                let reopened = connection.open(&runtime, "%1");
+                assert_eq!(reopened.items.first(), Some(&user));
+                assert_eq!(reopened.items.last(), Some(&queued));
+            }
         }
     }
     // Once the turn exceeds 1 MiB, the snapshot stops at the old page bound.

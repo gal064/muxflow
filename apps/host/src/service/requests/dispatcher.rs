@@ -14,6 +14,7 @@ pub(crate) async fn handle_request(
         overflowed,
         subscribed,
         pending,
+        chat_tasks,
         terminal,
         topology_lock,
         topology_baseline,
@@ -192,6 +193,7 @@ pub(crate) async fn handle_request(
                 connection_id,
                 topology_baseline,
                 pending,
+                &chat_tasks,
             )
             .await;
             return;

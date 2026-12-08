@@ -993,7 +993,14 @@ impl Pane {
         let end = self.items.len();
         let (mut items, mut older_cursor) = self.page(end, MAX_SNAPSHOT_ITEMS, MAX_SNAPSHOT_BYTES);
         let user = i32::from(v1::ChatItemKind::User);
-        if let Some(at) = self.items.iter().rposition(|item| item.kind == user)
+        // A follow-up queued behind a turn does not start that turn. Keep
+        // its earlier tools, including subagents that may still be running.
+        let turn_user = self
+            .items
+            .iter()
+            .rposition(|item| item.kind == user && !item.queued);
+        if let Some(at) =
+            turn_user.or_else(|| self.items.iter().rposition(|item| item.kind == user))
             && end - at > items.len()
         {
             (items, older_cursor) = self.page(end, (end - at).min(MAX_PAGE_ITEMS), MAX_PAGE_BYTES);
