@@ -348,7 +348,7 @@ describe("ChatClient", () => {
     expect(connection.of(Operation.CHAT).at(-2)!.chat!.itemId).toBe("q1");
   });
 
-  it("releases the edit target only after the host accepts its rewind", async () => {
+  it("keeps a refused rewind as an edit and a refused replacement as a regular draft", async () => {
     const { client, actions, answers } = setup();
     client.acquire(PANE);
     await flush();

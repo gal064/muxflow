@@ -78,7 +78,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const title = agent ? agentTitle({ windows, adapters }, agent) : windowName || "Chat";
 
   // The reply field: this chat's draft, kept while the app runs, or the message being edited.
-  const { draft, setDraft, editing, edit, cancelEdit, rewound, sentEdit } = useReplyDraft(serverIdentity, paneId);
+  const { draft, setDraft, editing, edit, cancelEdit, keepReplacement, sentEdit } = useReplyDraft(serverIdentity, paneId);
   // The files on the reply field (S7). Leaving the chat stops their uploads.
   const files = useAttachments(paneId, attachDeps);
   const images = useMemo(() => chatImages(paneId), [paneId]);
@@ -136,7 +136,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     }
     return run(async () => {
       if (target) {
-        await sendWithFiles(files, (attached) => chatClient.rewindAndSend(paneId, target.id, text, attached, rewound));
+        await sendWithFiles(files, (attached) => chatClient.rewindAndSend(paneId, target.id, text, attached, keepReplacement));
         sentEdit();
         return;
       }
@@ -158,7 +158,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         throw error;
       }
     });
-  }, [editing, files, pane?.catalog, paneId, rewound, router, run, setDraft, sentEdit]);
+  }, [editing, files, pane?.catalog, paneId, keepReplacement, router, run, setDraft, sentEdit]);
   const send = useCallback(() => void sendText(draft.trim()), [draft, sendText]);
   // A Send that waits for the files goes once they are up, and is dropped by any change to the draft or its files.
   useEffect(() => {

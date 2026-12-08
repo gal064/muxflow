@@ -211,51 +211,15 @@ Push is an alert channel; it is not an authoritative agent-state store or a
 replacement for fetching the current state over SSH. A delivered alert may
 already be stale when tapped. APNs delivery is not guaranteed.
 
-Any required host/protocol changes must update every affected client in the
-same change and undergo the two-direction review below. Bump the major only
-if the change requires it under the bump rule below, not merely because push adds a
-field or message. Do not add compatibility arms, legacy fields or
-version-dependent branches.
+Update every affected client in the same PR as the host or protocol change.
 
 ### Release skew and admission policy
 
-Today `validateHostContract` checks only the envelope's `protocolMajor`
-(currently 5). `HostConnection.onHelloFrame` logs `helperVersion` and the build
-digest but does not compare either with the app version. A newer helper with
-the same major is admitted; a different major becomes a terminal
-`incompatible` state. The host also refuses a different client major.
-The source comment saying "exact current contract" does not mean the code
-compares schema fingerprints or release versions. Desktop separately compares
-the installed helper's digest with its bundled artifact in
-`compare_installed_artifact`; a mismatch is incompatible. Desktop and helper
-therefore stay matched, while mobile can update independently. The major's
-release-skew role is protecting mobile, not replacing desktop's artifact check.
-Existing additive changes in `c5ba15c` and `d378228` shipped with major 4.
-
-Decision: retain strict major equality at admission, but bump
-`protocolMajor` only for a real incompatibility: the previous released mobile
-app would break or misbehave against the new host, or the new mobile app would
-break or misbehave against the previous released host. Both directions matter:
-desktop may update the helper before the phone updates, or the phone may
-update first. Additive changes that the other side ignores harmlessly do not
-bump. Harmless unknown fields rely only on protobuf's normal handling; do not
-add compatibility arms, legacy fields or version-dependent branches. Do not
-add a semver equality fence or infer mobile compatibility from the helper
-digest. Desktop's existing bundled-artifact digest check remains unchanged.
-
-For every wire change, review must identify the last released mobile build
-and host release used as baselines and explicitly answer:
-
-1. What does the last released mobile app do with the new host's change?
-2. What does the new mobile app do against the last released host, including
-   how that host handles any new fields sent by the app?
-
-If either answer is "breaks or misbehaves", bump; otherwise do not. Include
-behavioral evidence for the answers. Additive syntax alone is not proof of
-safety: an app relying on a new operation, or on a field that an older host
-ignores, can still misbehave. Do not work around that with version-dependent
-request paths. Change affected host/desktop/mobile implementations together
-and regenerate bindings and fixtures whether or not the major changes.
+Mobile admission requires a matching protocol major. Desktop also checks the
+installed helper against its bundled artifact. Follow the [project compatibility
+rule](../../CLAUDE.md#compatibility) when deciding whether to bump the major,
+and [the publishing guide](../release.md) when releasing a phone-affecting
+change. Regenerate the bindings and fixtures for wire changes.
 
 If the host is newer and advertises a different major, iOS must refuse it,
 show the app/helper protocol mismatch and the appropriate distribution update
@@ -281,14 +245,9 @@ iOS users may temporarily be unable to connect after a major bump.
 Failing closed addresses that state without supporting old protocol paths.
 Do not describe the rollout as guaranteed synchronized installation.
 
-Only for a release that bumps `protocolMajor`, prepare affected artifacts from
-the same release source and hold publication of the desktop/host draft until
-the matching iOS build is actually available through the selected distribution
-channel. Upload success alone is not readiness. Releases without a major bump
-do not wait for iOS, including harmless additive wire changes. The major-bump
-gate reduces the unavailable-update window, but user-paced adoption still
-leaves some old iOS installations unable to connect. Document that consequence
-in release notes. Do not quietly implement compatibility arms to avoid it.
+For a host or wire change affecting the phone, hold publication until the
+matching iOS build is available through the selected distribution channel.
+Document any protocol-major mismatch and update instructions in the release notes.
 
 ## 5. Implementation phases and acceptance gates
 
@@ -380,7 +339,7 @@ weaken authentication or host-key verification to make the prototype pass.
   annoying.
 - Implement the strict admission/update experience from section 4 using the
   existing major check. Add both mismatch-direction and same-major additive
-  behavior tests, with released baselines and the two-direction wire review;
+  behavior tests, with released baselines;
   do not add a second compatibility mechanism.
 - Produce a signed internal TestFlight build by the end of this phase and
   validate brief app switches, locking/unlocking, longer background periods,
@@ -435,8 +394,8 @@ accepted as the cost of sharing code.
   distribution channel. Final device QA covers keyboard, fonts, rotation,
   audio interruptions/routes, notification presentation and permission recovery.
 - Integrate iOS version/build checks and distribution readiness into release
-  preparation as described in section 7. Hold the desktop/host draft only
-  when the major bumps; releases without a bump do not wait for iOS. Test
+  preparation as described in section 7. Hold the desktop/host draft until the matching iOS
+  build is available when the host or wire change affects the phone. Test
   both mismatch/update directions and same-major additive behavior with actual
   released builds, not just mocked hello frames.
 
@@ -528,12 +487,11 @@ artifacts can support visual inspection, but do not replace that device QA.
   Connect build identifier. Native prebuild must retain the recorded number.
   Source changes needed for a rejected build require a new release candidate
   for affected artifacts, not a silent iOS-only wire change. Assess any wire
-  change in both directions under the bump rule in section 4; a new candidate or new build
+  change under the bump rule in section 4; a new candidate or new build
   number alone is not a reason to bump the major.
 - Record per-channel install/update destinations and readiness separately
   from the existing Android/Desktop GitHub release manifest. Follow the
-  major-bump release gate in section 4. A release without a major bump does
-  not wait for iOS readiness; App Store processing or review is not a
+  phone release gate in section 4; App Store processing or review is not a
   synchronous successful GitHub job.
 
 Neither a personal Mac nor an Expo account is required for the proposed
