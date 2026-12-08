@@ -906,10 +906,15 @@ impl ChatPane {
     }
 
     /// The working line is shown: the turn works, or the agent compacts,
-    /// whatever the turn says. Not while it waits on the user, whose card is
-    /// the status then.
+    /// whatever the turn says, or a message is on its way to an idle agent,
+    /// whose turn the host reports a round trip later. Not while it waits on
+    /// the user, whose card is the status then.
     pub(super) fn working(&self) -> bool {
-        self.chat.is_held() && (self.turn() == ChatTurnState::Working || self.compacting())
+        let turn = self.turn();
+        self.chat.is_held()
+            && (turn == ChatTurnState::Working
+                || self.compacting()
+                || (turn == ChatTurnState::Idle && !self.sending.is_empty()))
     }
 
     /// The agent is compacting the conversation's context.
@@ -1301,6 +1306,8 @@ impl ChatPane {
             }
         });
         self.rows = (items, trail);
+        // The working line follows the message being sent too.
+        self.sync_ticker(cx);
     }
 
     /// A row's height changed without its item changing.
@@ -1418,16 +1425,23 @@ impl ChatPane {
 
     /// Why a message cannot be sent now, if it cannot.
     pub(super) fn send_refusal(&self) -> Option<&'static str> {
-        self.agent_refusal().or_else(|| {
-            if self.capabilities().send_mid_turn {
-                return None;
-            }
-            match self.turn() {
-                ChatTurnState::Idle => None,
-                ChatTurnState::Waiting => Some("The agent is waiting for your answer."),
-                _ => Some("The agent is working. Stop it, or wait for it to finish."),
-            }
-        })
+        // The host holds a message sent while the agent starts, and sends it
+        // once the agent is ready. An edit rewinds first, which waits.
+        let held = self.is_live()
+            && self.chat.is_held()
+            && self.connection() == ChatConnection::Connecting
+            && self.editing.is_none();
+        if !held && let Some(reason) = self.agent_refusal() {
+            return Some(reason);
+        }
+        if self.capabilities().send_mid_turn {
+            return None;
+        }
+        match self.turn() {
+            ChatTurnState::Idle => None,
+            ChatTurnState::Waiting => Some("The agent is waiting for your answer."),
+            _ => Some("The agent is working. Stop it, or wait for it to finish."),
+        }
     }
 
     /// Why nothing at all can be asked of the agent now.
