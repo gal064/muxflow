@@ -50,8 +50,8 @@ export interface ChatTimelineProps {
   onEdit: (item: ChatItem) => void;
   /** Holding a message, the message that is outlined, and what goes under the newest finished reply. */
   messages: TimelineMessages;
-  /** Drawn after the newest row: voice mode's reply player. */
-  tail?: ReactNode;
+  /** Drawn under the matching finished assistant message. */
+  replyAudio?: ReactNode;
 }
 
 /** The height `view` is laid out at now, where the renderer can say at once. It cannot in a test, or for a view that is gone. */
@@ -75,7 +75,7 @@ function heightNow(view: ViewInstance | null): number | undefined {
  * where it is. Earlier messages are added past the list's far end, which
  * moves nothing on screen.
  */
-export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, onEdit, messages, tail }: ChatTimelineProps) {
+export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, onEdit, messages, replyAudio }: ChatTimelineProps) {
   const list = useRef<FlatList<TimelineRow>>(null);
   // How far the reader is from the newest message, as the list last reported it.
   const offset = useRef(0);
@@ -175,9 +175,9 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
   const resettle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(resettle.current), []);
   // The row the list passes over, away from the end, when it picks the one to
-  // hold still (`minIndexForVisible` below). With a tail the tail is first.
+  // hold still (`minIndexForVisible` below).
   const passedOver = useRef("");
-  passedOver.current = tail ? "" : rows[0]?.key ?? "";
+  passedOver.current = rows[0]?.key ?? "";
 
   const keepLine = useCallback((wanted: number, listHolds: boolean) => {
     const target = Math.max(0, wanted);
@@ -250,6 +250,7 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
     return () => opened.remove();
   }, [editingId]);
 
+  const replyUnder = useMemo(() => replyAudio ? <>{replyAudio}{messages.replyActions}</> : messages.replyActions, [messages.replyActions, replyAudio]);
   const renderRow = useCallback(({ item, index }: ListRenderItemInfo<TimelineRow>) => (
     <RowView
       canEdit={canEdit}
@@ -258,16 +259,15 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
       onEdit={onEdit}
       onHold={messages.onHold}
       row={item}
-      under={item.kind === "item" && item.key === messages.replyEndId ? messages.replyActions : undefined}
+      under={item.kind === "item" && item.key === messages.replyEndId ? replyUnder : undefined}
     />
-  ), [canEdit, editingAt, messages, onEdit]);
+  ), [canEdit, editingAt, messages, onEdit, replyUnder]);
 
   return (
     <TimelineOpenContext.Provider value={timeline}>
       <View style={styles.wrap}>
         <FlatList
           ListFooterComponent={older === "none" || older === "more" ? undefined : <OlderRow older={older} onRetry={onRetryOlder} />}
-          ListHeaderComponent={tail ? <View style={styles.cell}>{tail}</View> : undefined}
           contentContainerStyle={styles.content}
           data={rows}
           inverted

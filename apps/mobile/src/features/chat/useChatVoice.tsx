@@ -2,13 +2,14 @@
 // chat's routing. Each finished reply is read aloud with VOICE_SPEAK, so the
 // controller registers nothing with the host and no reply is pushed twice.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo } from "react";
 
 import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { toast } from "../../session/connectionManager";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
-import { replyToSpeak, turnOf, withDictation, type ChatPane } from "./chatModel";
+import { turnOf, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
+import { followChatReplies } from "./followChatReplies";
 import { readDraft, writeDraft } from "./drafts";
 
 export type ChatVoiceParts = VoiceModeParts;
@@ -59,18 +60,11 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMod
     routing,
   });
 
-  // A turn that ends in voice mode is read aloud: its newest reply, once.
-  const previousTurn = useRef(turnOf(pane));
-  const lastSpoken = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    const before = previousTurn.current;
-    previousTurn.current = turnOf(pane);
-    if (!voiceMode || !controller || controller.isDisposed) return;
-    const spoken = replyToSpeak(before, pane, lastSpoken.current);
-    if (!spoken) return;
-    lastSpoken.current = spoken.id;
-    void controller.speakReply(spoken.text, Number(spoken.atUnixMillis) || Date.now());
-  }, [controller, pane, voiceMode]);
+  // Settle ownership before focus can autoplay a cached reply.
+  useLayoutEffect(() => {
+    if (!controller || controller.isDisposed) return;
+    return followChatReplies(chatStore, paneId, controller);
+  }, [controller, paneId]);
 
   return parts;
 }

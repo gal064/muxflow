@@ -85,7 +85,7 @@ export interface ChatViewProps {
    * card, the newest reply's player, and the talk pane that replaces the
    * reply field once voice is `ready` on the host.
    */
-  voice?: { status: ReactNode; reply: ReactNode; pane: ReactNode; ready: boolean; dictation: ComposerDictation } | undefined;
+  voice?: { status: ReactNode; reply: ReactNode; replyItemId?: string | undefined; pane: ReactNode; ready: boolean; dictation: ComposerDictation } | undefined;
 }
 
 const NO_ROWS: TimelineRow[] = [];
@@ -182,7 +182,7 @@ export function ChatView(props: ChatViewProps) {
         onLoadOlder={props.onLoadOlder}
         onRetryOlder={props.onRetryOlder}
         rows={rows}
-        tail={voiceMode ? voice?.reply : undefined}
+        replyAudio={voiceMode && voice?.replyItemId === messages.timeline.replyEndId ? voice?.reply : undefined}
       />
 
       {pending ? (
