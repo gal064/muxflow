@@ -414,8 +414,16 @@ impl Workspaces {
                 .and_then(|id| app_tabs.iter().find(|tab| tab.id == *id))
                 .cloned()
         };
+        // A pane navigation uncovers the terminal while it flies. Keep the
+        // saved document until success so a refusal can simply drop the guard.
+        let painting_pane = self.protected_app_tab.is_none()
+            && link
+                .optimistic_window
+                .as_ref()
+                .is_some_and(|guard| guard.pane_id.is_some() && guard.through_generation.is_none());
         let selected_app_tab = record
             .as_ref()
+            .filter(|_| !painting_pane)
             .and_then(|record| find(&record.selected_app_tab_id));
         let docked = record.as_ref().and_then(|record| {
             find(&record.docked_app_tab_id)
@@ -1066,7 +1074,11 @@ impl Workspaces {
         // its window and the pane's focus, held against the snapshots that
         // have not seen the move. The host is told after.
         if let Some(guard) = optimistic {
-            self.commit_local(&view.host, session_id, Some(window_id), None, cx);
+            if let Some(controller) = &self.controller {
+                controller.update(cx, |controller, cx| {
+                    controller.set_active_session(&view.host, Some(session_id.to_owned()), cx);
+                });
+            }
             self.set_guard(&view.host, Some(guard), cx);
         }
         self.navigate(intent, false, cx);

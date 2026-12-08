@@ -2077,6 +2077,28 @@ mod agent_seams {
         assert_eq!(guard(&mut shell), None);
     }
 
+    #[gpui_kit::test]
+    fn a_refused_cold_pane_switch_restores_the_document(cx: &mut TestAppContext) {
+        let mut shell = shell(cx, json!([doc("a", "main.rs", 0)]), json!({}));
+        shell.click("workspace-tab-app:a");
+        assert_eq!(shell.selected("main.rs"), Some(true));
+        {
+            let mut host = shell.host.state();
+            host.hold = true;
+            host.answers
+                .push_back(Err("pane left the workspace".into()));
+        }
+        shell.visual.update(|_, cx| {
+            current(cx)
+                .unwrap()
+                .update(cx, |ws, cx| ws.select_pane("local", "%3", cx));
+        });
+        shell.settle();
+        assert_eq!(shell.selected("main.rs"), Some(false));
+        shell.release();
+        assert_eq!(shell.selected("main.rs"), Some(true));
+    }
+
     fn seed_frame(pane: &str, sequence: u64, text: &str) -> Vec<u8> {
         let mut bytes = vec![1];
         bytes.extend_from_slice(&(pane.len() as u16).to_be_bytes());

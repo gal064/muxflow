@@ -131,6 +131,7 @@ fn a_stale_generation_refuses_every_action_but_a_selection() {
         v1::TmuxActionKind::SelectSession,
         v1::TmuxActionKind::SelectWindow,
         v1::TmuxActionKind::FocusPane,
+        v1::TmuxActionKind::FocusPaneInPlace,
     ] {
         assert_eq!(stale(kind), None, "{kind:?}");
         assert!(selection_only(kind), "{kind:?}");
@@ -731,6 +732,13 @@ fn every_action_has_an_identity_relative_authoritative_postcondition() {
     let mut after = before.clone();
     after.windows[0].active = false;
     after.windows[1].active = true;
+    assert!(action_postcondition(
+        v1::TmuxActionKind::FocusPaneInPlace,
+        &focus,
+        &focused,
+        &before,
+        &before
+    ));
     let mut moved = after.clone();
     moved.panes[1].window_id = "@1".into();
     assert!(!action_postcondition(

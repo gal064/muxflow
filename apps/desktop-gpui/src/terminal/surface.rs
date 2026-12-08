@@ -875,12 +875,12 @@ impl TerminalSurface {
             return;
         }
         let action = json!({
-            "kind": "focusPane",
+            "kind": "focusPaneInPlace",
             "session_id": mounted.geometry.session_id,
             "window_id": mounted.geometry.window_id,
             "pane_id": pane_id,
         });
-        // Following focus is navigation, which the Tauri app did silently.
+        // A delayed hover must leave another client's newer tab selection alone.
         self.tmux_action(action, true, cx);
     }
 
