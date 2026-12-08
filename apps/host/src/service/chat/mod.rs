@@ -563,7 +563,7 @@ impl ChatRuntime {
                 })?;
             let (older, older_cursor) = pane.page(end, MAX_PAGE_ITEMS, MAX_PAGE_BYTES);
             Ok(v1::ChatResponse {
-                older,
+                older: older.to_vec(),
                 older_cursor,
                 revision: pane.revision,
                 ..Default::default()
@@ -971,7 +971,7 @@ impl Pane {
     /// The newest page of at most `max_items` items and `max_bytes` ending
     /// before `items[end]`, and the cursor for the page before it: the id of
     /// the page's first item, or empty at the start.
-    fn page(&self, end: usize, max_items: usize, max_bytes: usize) -> (Vec<v1::ChatItem>, String) {
+    fn page(&self, end: usize, max_items: usize, max_bytes: usize) -> (&[v1::ChatItem], String) {
         let mut start = end;
         let mut bytes = 0;
         while start > 0 && end - start < max_items {
@@ -986,23 +986,23 @@ impl Pane {
         } else {
             String::new()
         };
-        (self.items[start..end].to_vec(), cursor)
+        (&self.items[start..end], cursor)
     }
 
     fn snapshot(&self) -> v1::ChatSnapshot {
+        let end = self.items.len();
+        let (mut items, mut older_cursor) = self.page(end, MAX_SNAPSHOT_ITEMS, MAX_SNAPSHOT_BYTES);
         let user = i32::from(v1::ChatItemKind::User);
-        let since_user = self
-            .items
-            .iter()
-            .rposition(|item| item.kind == user)
-            .map_or(0, |at| self.items.len() - at);
-        let max_items = since_user.clamp(MAX_SNAPSHOT_ITEMS, MAX_PAGE_ITEMS);
-        let (items, older_cursor) = self.page(self.items.len(), max_items, MAX_SNAPSHOT_BYTES);
+        if let Some(at) = self.items.iter().rposition(|item| item.kind == user)
+            && end - at > items.len()
+        {
+            (items, older_cursor) = self.page(end, (end - at).min(MAX_PAGE_ITEMS), MAX_PAGE_BYTES);
+        }
         v1::ChatSnapshot {
             revision: self.revision,
             state: Some(self.state.clone()),
             catalog: Some(self.catalog.clone()),
-            items,
+            items: items.to_vec(),
             older_cursor,
         }
     }

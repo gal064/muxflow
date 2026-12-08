@@ -2245,6 +2245,38 @@ async fn a_snapshot_reaches_back_to_the_users_newest_message_as_far_as_a_page() 
 }
 
 #[tokio::test]
+async fn large_tool_results_can_use_a_full_pages_bytes_to_reach_the_user() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    sink.publish(Change::Item(item(
+        "before",
+        v1::ChatItemKind::Assistant,
+        "Earlier reply",
+    )));
+    let user = item("q1", v1::ChatItemKind::User, "Run the checks");
+    sink.publish(Change::Item(user.clone()));
+    for index in 1..=100 {
+        let mut result = item(&format!("t{index}"), v1::ChatItemKind::Tool, "ran");
+        result.tool = Some(v1::ChatTool {
+            output_preview: "x".repeat(12 * 1024),
+            ..Default::default()
+        });
+        sink.publish(Change::Item(result));
+        if matches!(index, 24 | 60) {
+            let snapshot = connection.open(&runtime, "%1");
+            assert_eq!(snapshot.items.first(), Some(&user));
+            assert_eq!(snapshot.items.len(), index + 1);
+            assert_eq!(snapshot.older_cursor, user.id);
+        }
+    }
+    // Once the turn exceeds 1 MiB, the snapshot stops at the old page bound.
+    let snapshot = connection.open(&runtime, "%1");
+    let bytes: usize = snapshot.items.iter().map(prost::Message::encoded_len).sum();
+    assert!(bytes <= MAX_PAGE_BYTES && bytes > MAX_PAGE_BYTES - 16 * 1024);
+    assert_eq!(snapshot.items.last().unwrap().id, "t100");
+}
+
+#[tokio::test]
 async fn a_timeline_past_its_bound_drops_the_oldest_and_says_history_is_incomplete() {
     let directory = tempfile::tempdir().unwrap();
     let (runtime, mut connection, sink) = quiet_runtime(&directory);
