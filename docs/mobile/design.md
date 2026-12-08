@@ -1666,7 +1666,9 @@ simplified to the fields the phone has):
    Remember `(agentId, attentionGeneration)`.
 
 Tap on a notification: open the app to `/terminal/{paneId}` and call
-`agentMarkSeen(agentId, attentionGeneration)`. Dismissing does nothing.
+`agentMarkSeen(agentId, attentionGeneration)`. A tap that launches the app
+opens the pane once the launch connection is up, and only if that host is
+the one that posted the notification. Dismissing does nothing.
 When an agent's `needsAttention` becomes false for any reason (seen on
 desktop, retired), cancel its notification by tag.
 
