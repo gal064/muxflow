@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { toast } from "../../session/connectionManager";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
-import { replyToSpeak, turnOf, withDictation, type ChatPane } from "./chatModel";
+import { replyToSpeak, turnOf, turnToSpeakFrom, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
 import { readDraft, writeDraft } from "./drafts";
 
@@ -60,11 +60,11 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMod
   });
 
   // A turn that ends in voice mode is read aloud: its newest reply, once.
-  const previousTurn = useRef(turnOf(pane));
+  const previousTurn = useRef(ChatTurnState.UNSPECIFIED);
   const lastSpoken = useRef<string | undefined>(undefined);
   useEffect(() => {
     const before = previousTurn.current;
-    previousTurn.current = turnOf(pane);
+    previousTurn.current = turnToSpeakFrom(before, pane);
     if (!voiceMode || !controller || controller.isDisposed) return;
     const spoken = replyToSpeak(before, pane, lastSpoken.current);
     if (!spoken) return;

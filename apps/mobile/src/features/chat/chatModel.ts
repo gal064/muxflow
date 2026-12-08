@@ -427,3 +427,12 @@ export function replyToSpeak(previousTurn: ChatTurnState, pane: ChatPane | undef
   }
   return undefined;
 }
+
+/**
+ * The turn the next `replyToSpeak` starts from. A screen opened onto a kept
+ * chat shows the turn from an earlier visit until the fresh snapshot: one
+ * that ended since did not end on this screen, so it is not read aloud.
+ */
+export function turnToSpeakFrom(before: ChatTurnState, pane: ChatPane | undefined): ChatTurnState {
+  return pane?.resyncing && before === ChatTurnState.UNSPECIFIED ? before : turnOf(pane);
+}

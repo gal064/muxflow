@@ -7,6 +7,7 @@ import {
   compactTokens,
   newChatPane,
   replyToSpeak,
+  turnToSpeakFrom,
   sideQuestion,
   slashMatches,
   usageFraction,
@@ -223,6 +224,16 @@ describe("voice mode", () => {
     // Tools after the reply do not hide it.
     const tooled = { ...idle, items: [...idle.items, tool("t9", { detail: "ls" })] };
     expect(replyToSpeak(ChatTurnState.WAITING, tooled, undefined)?.id).toBe("a1");
+  });
+
+  it("does not read a turn that ended while the chat was off screen", () => {
+    const working = paneFrom([snapshotEvent(0n, chatItems(), { state: state({ turn: ChatTurnState.WORKING }) })]);
+    // Opened onto a kept chat: what it held is from the earlier visit.
+    const kept = { ...working, resyncing: true };
+    expect(turnToSpeakFrom(ChatTurnState.UNSPECIFIED, kept)).toBe(ChatTurnState.UNSPECIFIED);
+    // A reconnect while on screen: the turn it saw still counts.
+    expect(turnToSpeakFrom(ChatTurnState.WORKING, kept)).toBe(ChatTurnState.WORKING);
+    expect(turnToSpeakFrom(ChatTurnState.UNSPECIFIED, working)).toBe(ChatTurnState.WORKING);
   });
 });
 

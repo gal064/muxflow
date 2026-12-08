@@ -867,10 +867,14 @@ No wire change. What the phone does, and where it departs from the mock:
   another tmux server (a restart, or another host) ends a held chat instead
   of opening the same pane id there; a screen opened later on that id follows
   the new pane. An `OPEN` the host does not answer shows
-  Retry; `chat_server_changed` ends the chat.
-- **Routing.** `Pane.chat_adapter_id` is in the session store. The Terminal
-  route redirects a chat pane to `chat/[paneId]`, so every way into a pane
-  (agents, workspaces, notifications, History) lands on the chat. The Voice
+  Retry; `chat_server_changed` ends the chat. The five chats let go most
+  recently are kept in memory, unsubscribed: opened again on the same pane
+  and tmux server, with no other agent session known in it, a chat shows
+  what it held as after a reconnect until the fresh snapshot.
+- **Routing.** `Pane.chat_adapter_id` is in the session store. Agents,
+  workspaces and History open a pane known to be a chat on `chat/[paneId]`
+  directly. The Terminal route redirects a chat pane there, so every other
+  way into a pane (notifications, a new pane) lands on the chat too. The Voice
   route redirects a chat pane to its chat with voice mode on.
 - **Sending.** A sent message shows at once, dimmed, until the host's USER
   item with the same `client_message_id` replaces it; a refusal puts the text
