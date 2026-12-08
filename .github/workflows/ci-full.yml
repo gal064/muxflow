@@ -24,6 +24,11 @@ env:
   CARGO_TERM_COLOR: always
   # The vendor/ crates' build output; see .github/scripts/vendor-build-cache.sh.
   VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
+  # Our crates unoptimized, the dependencies at opt-level 3, and room for the
+  # larger unoptimized futures: as in ci.yml's rust-test, which says why.
+  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUST_MIN_STACK: '8388608'
 
 jobs:
   # The macOS-only code paths (notifications, NSWorkspace, /private/var and
