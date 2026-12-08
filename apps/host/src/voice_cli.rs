@@ -15,7 +15,7 @@ use tmux_agent_protocol::v1;
 
 use crate::service::voice::VoiceService;
 
-const USAGE: &str = "usage: muxflow-host voice <status|provision --yes|transcribe FILE [--mime TYPE]|speak TEXT --out FILE [--voice ID]> [--linger SECS]";
+const USAGE: &str = "usage: muxflow-host voice <status|provision --yes|transcribe FILE [--mime TYPE]|speak TEXT --out FILE> [--linger SECS]";
 
 pub(crate) async fn run(arguments: Vec<String>) -> anyhow::Result<()> {
     let verb = arguments.first().map(String::as_str);
@@ -33,10 +33,7 @@ pub(crate) async fn run(arguments: Vec<String>) -> anyhow::Result<()> {
         .filter(|(index, argument)| {
             !argument.starts_with("--")
                 && !arguments.get(*index).is_some_and(|previous| {
-                    matches!(
-                        previous.as_str(),
-                        "--mime" | "--out" | "--voice" | "--linger"
-                    )
+                    matches!(previous.as_str(), "--mime" | "--out" | "--linger")
                 })
         })
         .map(|(_, argument)| argument)
@@ -51,8 +48,8 @@ pub(crate) async fn run(arguments: Vec<String>) -> anyhow::Result<()> {
         Some("provision") => {
             if !has("--yes") {
                 bail!(
-                    "provision downloads ~{} MB of speech model into {}; re-run with --yes to consent",
-                    crate::service::voice::provision::MODEL_DOWNLOAD_BYTES / 1_000_000,
+                    "provision downloads ~{} MB of speech models into {}; re-run with --yes to consent",
+                    service.status().model_download_bytes / 1_000_000,
                     crate::paths::voice_cache_dir().display()
                 );
             }
@@ -105,9 +102,8 @@ pub(crate) async fn run(arguments: Vec<String>) -> anyhow::Result<()> {
         Some("speak") => {
             let text = positional.first().context(USAGE)?;
             let out = flag("--out").map(PathBuf::from).context(USAGE)?;
-            let voice = flag("--voice").unwrap_or_default();
             let speech = service
-                .speak(text, v1::VoiceProvider::EdgeTts, &voice, &cancel)
+                .speak(text, &cancel)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             std::fs::write(&out, &speech.audio)
@@ -120,7 +116,6 @@ pub(crate) async fn run(arguments: Vec<String>) -> anyhow::Result<()> {
                     "displayMarkdown": speech.display_markdown,
                     "speechText": speech.speech_text,
                     "truncated": speech.truncated,
-                    "voice": speech.voice,
                     "out": out,
                     "roundTripMillis": started.elapsed().as_millis() as u64,
                 })

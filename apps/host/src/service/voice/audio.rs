@@ -17,11 +17,13 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
-/// Hard cap on one utterance payload; a 30 s mono 16 kHz AAC utterance is
-/// ~200 KB, so this is forty times what the phone sends.
+/// Hard cap on one utterance payload; the phone records 48 kbps AAC, so its
+/// longest take (`MAX_AUDIO_MILLIS`) is ~1.8 MB, well inside this.
 pub(crate) const MAX_AUDIO_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MIN_AUDIO_MILLIS: u32 = 200;
-pub(crate) const MAX_AUDIO_MILLIS: u32 = 120_000;
+/// Five minutes. The recognizer takes it in one pass (~6 s, ~320 MB peak on
+/// a laptop CPU), so a long take needs no chunking.
+pub(crate) const MAX_AUDIO_MILLIS: u32 = 300_000;
 const MAX_SKIPPED_PACKETS: u32 = 64;
 const MODEL_SAMPLE_RATE: u32 = 16_000;
 const RESAMPLE_CHUNK: usize = 1024;
@@ -265,9 +267,9 @@ mod tests {
     fn duration_is_derived_from_samples_and_rate() {
         let pcm = PcmMono {
             sample_rate: 16_000,
-            samples: vec![0.0; 16_000 * 121],
+            samples: vec![0.0; 16_000 * 301],
         };
-        assert_eq!(pcm.duration_millis(), 121_000);
+        assert_eq!(pcm.duration_millis(), 301_000);
         assert!(pcm.duration_millis() > MAX_AUDIO_MILLIS);
     }
 

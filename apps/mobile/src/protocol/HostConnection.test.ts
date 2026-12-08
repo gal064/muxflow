@@ -100,7 +100,7 @@ describe("handshake (§7.3)", () => {
     const transport = h.transports[0]!;
     const [hello, subscribe] = transport.drain();
     expect(hello?.requestId).toBe(1n);
-    expect(hello?.protocolMajor).toBe(5);
+    expect(hello?.protocolMajor).toBe(6);
     expect(hello?.payload.case).toBe("clientHello");
     if (hello?.payload.case !== "clientHello") throw new Error("unreachable");
     expect(hello.payload.value.bulkConnection).toBe(false);
@@ -129,10 +129,10 @@ describe("handshake (§7.3)", () => {
     const h = harness();
     h.connection.connect();
     await settle();
-    h.transports[0]!.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor: 6 }));
+    h.transports[0]!.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor: 7 }));
     expect(h.store.getState().connection).toMatchObject({
       state: "incompatible",
-      message: "This host's Muxflow helper speaks protocol v6; this app needs v5. Update Muxflow on this phone, or update the helper from Muxflow desktop.",
+      message: "This host's Muxflow helper speaks protocol v7; this app needs v6. Update Muxflow on this phone, or update the helper from Muxflow desktop.",
     });
     expect(h.transports[0]!.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -352,12 +352,7 @@ describe("ordered events (§7.4)", () => {
         reply: create(VoiceSpeechSchema, { serverIdentity: "server-a", paneId: "%1", displayMarkdown: "**Done.**", speechText: "Done.", audio: new Uint8Array([0xff, 0xfb]), audioMime: "audio/mpeg", stateGeneration: 4n }),
       }),
     }));
-    transport.feed(event(EventKind.VOICE_REPLY_TEXT, 3n, {
-      voice: create(VoiceEventSchema, {
-        reply: create(VoiceSpeechSchema, { serverIdentity: "server-a", paneId: "%1", displayMarkdown: "**Done.**", speechText: "Done." }),
-      }),
-    }));
-    expect(received.map((e) => e.kind)).toEqual([EventKind.VOICE_PROVISION, EventKind.VOICE_REPLY, EventKind.VOICE_REPLY_TEXT]);
+    expect(received.map((e) => e.kind)).toEqual([EventKind.VOICE_PROVISION, EventKind.VOICE_REPLY]);
     expect(received[0]?.voice?.provision?.phase).toBe("downloading");
     expect(received[0]?.voice?.provision?.totalBytes).toBe(671088640n);
     expect(received[1]?.voice?.reply?.paneId).toBe("%1");

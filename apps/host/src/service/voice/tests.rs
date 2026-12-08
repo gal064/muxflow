@@ -28,7 +28,7 @@ fn service(dir: &Path, idle_after: Duration, script: &str) -> Arc<VoiceService> 
         uv_present,
         Box::new(move |_, _, _| tokio::process::Command::new(&script)),
     );
-    service.model().write_fake_complete();
+    service.models().write_fake_complete();
     Arc::new(service)
 }
 
@@ -59,7 +59,10 @@ async fn status_reports_uv_model_and_provisioning_without_spawning() {
     );
     let status = no_model.status();
     assert_eq!(status.readiness, v1::VoiceReadiness::ModelMissing as i32);
-    assert_eq!(status.model_download_bytes, provision::MODEL_DOWNLOAD_BYTES);
+    assert_eq!(
+        status.model_download_bytes,
+        provision::RECOGNIZER.download_bytes() + provision::VOICE.download_bytes()
+    );
     assert!(!status.sidecar_running);
     assert!(
         !dir.path().join("sidecar.log").exists(),
@@ -100,8 +103,8 @@ async fn transcribe_decodes_the_fixture_loads_once_and_single_lines_the_text() {
         .await
         .unwrap();
     assert_eq!(service.sidecar_pid().await, pid);
-    // ping, load, transcribe, transcribe.
-    assert_eq!(service.slot.lock().await.child.as_ref().unwrap().next_id, 4);
+    // ping, load the recognizer, load the voice, transcribe, transcribe.
+    assert_eq!(service.slot.lock().await.child.as_ref().unwrap().next_id, 5);
 }
 
 #[tokio::test]
@@ -138,47 +141,49 @@ async fn transcribe_validates_before_touching_the_sidecar() {
 }
 
 #[tokio::test]
-async fn speak_shapes_text_validates_voice_and_returns_the_body() {
+async fn speak_shapes_text_and_returns_the_body() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, ECHO_SIDECAR);
     let speech = service
-        .speak(
-            "# Done\n`ls` works",
-            v1::VoiceProvider::Unspecified,
-            "",
-            &not_cancelled(),
-        )
+        .speak("# Done\n`ls` works", &not_cancelled())
         .await
         .unwrap();
     assert_eq!(speech.audio, b"MP3!!");
     assert_eq!(speech.audio_mime, "audio/mpeg");
     assert_eq!(speech.display_markdown, "# Done\n`ls` works");
     assert_eq!(speech.speech_text, "Done. ls works");
-    assert_eq!(speech.voice, DEFAULT_VOICE);
-    assert_eq!(speech.provider, v1::VoiceProvider::EdgeTts as i32);
-    for (text, voice, code) in [
-        ("   ", "", "voice_invalid_request"),
-        ("hi", "not a voice", "voice_invalid_request"),
-        ("---\n\n<br/>", "", "voice_nothing_to_say"),
+    for (text, code) in [
+        ("   ", "voice_invalid_request"),
+        ("---\n\n<br/>", "voice_nothing_to_say"),
     ] {
-        let error = service
-            .speak(text, v1::VoiceProvider::EdgeTts, voice, &not_cancelled())
-            .await
-            .unwrap_err();
+        let error = service.speak(text, &not_cancelled()).await.unwrap_err();
         assert_eq!(error.code, code, "{text:?}");
     }
     // `code omitted.` is speakable, so only a reply that is *nothing* is refused.
     assert!(
         service
-            .speak(
-                "```\ncode\n```\nsee above",
-                v1::VoiceProvider::EdgeTts,
-                "",
-                &not_cancelled()
-            )
+            .speak("```\ncode\n```\nsee above", &not_cancelled())
             .await
             .is_ok()
     );
+}
+
+/// Speech needs the voice, so a host whose voice is missing is not set up:
+/// the phone offers the provision that downloads it.
+#[tokio::test]
+async fn speak_without_the_voice_model_is_model_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), DEFAULT_IDLE_AFTER, ECHO_SIDECAR);
+    fs::remove_dir_all(service.models().dir(&provision::VOICE)).unwrap();
+    let error = service.speak("hello", &not_cancelled()).await.unwrap_err();
+    assert_eq!(error.code, "voice_model_missing");
+    let status = service.status();
+    assert_eq!(status.readiness, v1::VoiceReadiness::ModelMissing as i32);
+    assert_eq!(
+        status.model_download_bytes,
+        provision::VOICE.download_bytes()
+    );
+    assert!(service.sidecar_pid().await.is_none());
 }
 
 #[tokio::test]
@@ -219,10 +224,7 @@ async fn a_crash_respawns_and_three_in_a_minute_stop_being_retryable() {
     );
     let mut codes = Vec::new();
     for _ in 0..3 {
-        let error = service
-            .speak("hello", v1::VoiceProvider::EdgeTts, "", &not_cancelled())
-            .await
-            .unwrap_err();
+        let error = service.speak("hello", &not_cancelled()).await.unwrap_err();
         codes.push((error.code, error.retryable));
         assert!(error.message.contains("sidecar.log"));
     }
@@ -234,10 +236,7 @@ async fn a_crash_respawns_and_three_in_a_minute_stop_being_retryable() {
             ("voice_sidecar_failed", false),
         ]
     );
-    let refused = service
-        .speak("hello", v1::VoiceProvider::EdgeTts, "", &not_cancelled())
-        .await
-        .unwrap_err();
+    let refused = service.speak("hello", &not_cancelled()).await.unwrap_err();
     assert_eq!(refused.code, "voice_sidecar_failed");
     assert!(!refused.retryable);
     assert!(service.sidecar_pid().await.is_none());
@@ -247,10 +246,7 @@ async fn a_crash_respawns_and_three_in_a_minute_stop_being_retryable() {
 async fn the_idle_timer_unloads_the_sidecar_and_the_next_request_respawns_it() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path(), Duration::from_millis(200), ECHO_SIDECAR);
-    service
-        .speak("hello", v1::VoiceProvider::EdgeTts, "", &not_cancelled())
-        .await
-        .unwrap();
+    service.speak("hello", &not_cancelled()).await.unwrap();
     let first = service.sidecar_pid().await.expect("hot after a request");
     let gone = async {
         loop {
@@ -264,10 +260,7 @@ async fn the_idle_timer_unloads_the_sidecar_and_the_next_request_respawns_it() {
         .await
         .expect("the idle timer never unloaded the sidecar");
     assert!(!service.status().sidecar_running);
-    service
-        .speak("again", v1::VoiceProvider::EdgeTts, "", &not_cancelled())
-        .await
-        .unwrap();
+    service.speak("again", &not_cancelled()).await.unwrap();
     let second = service.sidecar_pid().await.expect("respawned lazily");
     assert_ne!(first, second);
     service.shutdown().await;
@@ -418,15 +411,6 @@ async fn a_pushed_reply_is_synthesized_and_sent_only_to_the_session_connection()
     // The sink registry is process-wide, so a sibling test's broadcast (a
     // filesystem or agent event) can land on either receiver: only reply
     // events count here.
-    let text = tokio::time::timeout(Duration::from_secs(5), next_reply_text(&mut voice_rx))
-        .await
-        .expect("the text never reached the session connection");
-    assert_eq!(text.scope, "%7");
-    let text = text.voice.unwrap().reply.unwrap();
-    assert!(text.audio.is_empty());
-    assert_eq!(text.display_markdown, "## Done\n\nAll **tests** pass.");
-    assert_eq!(text.speech_text, "Done. All tests pass.");
-    assert_eq!(text.reply_at_unix_millis, 1_700_000_000_000);
     let event = tokio::time::timeout(Duration::from_secs(5), next_reply(&mut voice_rx))
         .await
         .expect("the reply never reached the session connection");
@@ -439,7 +423,6 @@ async fn a_pushed_reply_is_synthesized_and_sent_only_to_the_session_connection()
     assert_eq!(reply.pane_id, "%7");
     assert_eq!(reply.server_identity, "server-a");
     assert_eq!(reply.state_generation, 42);
-    assert_eq!(reply.reply_at_unix_millis, text.reply_at_unix_millis);
     assert_eq!(reply.reply_at_unix_millis, 1_700_000_000_000);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
@@ -455,11 +438,6 @@ async fn a_pushed_reply_is_synthesized_and_sent_only_to_the_session_connection()
 /// The next VOICE_REPLY on `rx`, skipping unrelated broadcasts.
 async fn next_reply(rx: &mut mpsc::Receiver<SequencerControl>) -> v1::HostEvent {
     next_event(rx, v1::EventKind::VoiceReply).await
-}
-
-/// The next VOICE_REPLY_TEXT on `rx`, skipping unrelated broadcasts.
-async fn next_reply_text(rx: &mut mpsc::Receiver<SequencerControl>) -> v1::HostEvent {
-    next_event(rx, v1::EventKind::VoiceReplyText).await
 }
 
 async fn next_event(
@@ -540,11 +518,11 @@ async fn a_full_queue_drops_the_reply_but_keeps_the_session() {
 #[tokio::test]
 async fn a_failed_synthesis_still_pushes_the_text_with_the_error_in_status() {
     let dir = tempfile::tempdir().unwrap();
-    // Every op but the spawn-time ping is refused as a network failure.
+    // Every op but the spawn-time ping is refused by the sidecar.
     let service = service(
         dir.path(),
         DEFAULT_IDLE_AFTER,
-        r#"while IFS= read -r line; do id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); case "$line" in *ping*) printf '{"id":%s,"ok":true}\n' "$id" ;; *) printf '{"id":%s,"ok":false,"class":"network","error":"offline"}\n' "$id" ;; esac; done
+        r#"while IFS= read -r line; do id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); case "$line" in *ping*) printf '{"id":%s,"ok":true}\n' "$id" ;; *) printf '{"id":%s,"ok":false,"class":"internal","error":"voice failed"}\n' "$id" ;; esac; done
 "#,
     );
     let (voice_tx, mut voice_rx) = mpsc::channel::<SequencerControl>(8);
@@ -560,10 +538,6 @@ async fn a_failed_synthesis_still_pushes_the_text_with_the_error_in_status() {
         state_generation: 3,
         occurred_at_unix_millis: 9,
     });
-    // The text does not wait on the synthesis that is about to fail.
-    tokio::time::timeout(Duration::from_secs(5), next_reply_text(&mut voice_rx))
-        .await
-        .unwrap();
     let event = tokio::time::timeout(Duration::from_secs(5), next_reply(&mut voice_rx))
         .await
         .unwrap();
@@ -578,7 +552,7 @@ async fn a_failed_synthesis_still_pushes_the_text_with_the_error_in_status() {
             .status
             .unwrap()
             .detail
-            .contains("voice_network_unavailable")
+            .contains("voice_sidecar_failed")
     );
 }
 
@@ -612,7 +586,7 @@ async fn provision_needs_consent_runs_the_sidecar_and_verifies_by_loading() {
     assert!(status.sidecar_running);
     service.shutdown().await;
 
-    service.model().remove();
+    service.models().remove();
     let outcome = service
         .provision("op-2", true, &not_cancelled(), None, &mut record)
         .await;
@@ -641,7 +615,7 @@ async fn provision_needs_consent_runs_the_sidecar_and_verifies_by_loading() {
     seen.clear();
     let mut record = |progress: &v1::VoiceProvisionProgress| {
         if progress.phase == provision::PHASE_DOWNLOADING {
-            service.model().write_fake_complete();
+            service.models().write_fake_complete();
         }
         seen.push((progress.phase.clone(), progress.transferred_bytes));
     };
@@ -670,10 +644,10 @@ async fn verification_keeps_the_model_unless_the_sidecar_rejects_it() {
         );
     assert!(crashing.contains("load) exit 3"), "fixture edit missed");
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, &crashing);
-    service.model().remove();
+    service.models().remove();
     let mut record = |progress: &v1::VoiceProvisionProgress| {
         if progress.phase == provision::PHASE_DOWNLOADING {
-            service.model().write_fake_complete();
+            service.models().write_fake_complete();
         }
     };
     let error = service
@@ -682,7 +656,7 @@ async fn verification_keeps_the_model_unless_the_sidecar_rejects_it() {
         .unwrap_err();
     assert_eq!(error.code, "voice_sidecar_failed");
     assert!(
-        service.model().complete(),
+        service.models().complete(),
         "a crash during verify deleted the download"
     );
 
@@ -694,10 +668,10 @@ async fn verification_keeps_the_model_unless_the_sidecar_rejects_it() {
             "load) printf '{\"id\":%s,\"ok\":false,\"class\":\"model\",\"error\":\"bad gguf\"}\\n' \"$id\" ;;",
         );
     let strict = super::tests::service(dir.path(), DEFAULT_IDLE_AFTER, &rejecting);
-    strict.model().remove();
+    strict.models().remove();
     let mut record = |progress: &v1::VoiceProvisionProgress| {
         if progress.phase == provision::PHASE_DOWNLOADING {
-            strict.model().write_fake_complete();
+            strict.models().write_fake_complete();
         }
     };
     let error = strict
@@ -706,7 +680,7 @@ async fn verification_keeps_the_model_unless_the_sidecar_rejects_it() {
         .unwrap_err();
     assert_eq!(error.code, "voice_provision_failed");
     assert!(error.message.contains("bad gguf"));
-    assert!(!strict.model().complete(), "a rejected model survived");
+    assert!(!strict.models().complete(), "a rejected model survived");
 }
 
 /// A cancel flag raised during a transcribe or speak must not reach the
@@ -716,13 +690,10 @@ async fn verification_keeps_the_model_unless_the_sidecar_rejects_it() {
 async fn a_cancel_during_speak_leaves_the_hot_sidecar_alone() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, ECHO_SIDECAR);
-    service
-        .speak("warm", v1::VoiceProvider::EdgeTts, "", &not_cancelled())
-        .await
-        .unwrap();
+    service.speak("warm", &not_cancelled()).await.unwrap();
     let pid = service.sidecar_pid().await.unwrap();
     let cancel = AtomicBool::new(false);
-    let speak = service.speak("second", v1::VoiceProvider::EdgeTts, "", &cancel);
+    let speak = service.speak("second", &cancel);
     let flag = async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         cancel.store(true, Ordering::Release);
@@ -773,7 +744,7 @@ async fn a_refused_verification_is_a_retryable_provision_failure() {
     );
     assert!(script.contains("checksum mismatch"), "fixture edit missed");
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, &script);
-    service.model().remove();
+    service.models().remove();
     let error = service
         .provision("op", true, &not_cancelled(), None, &mut |_| {})
         .await
@@ -796,14 +767,14 @@ async fn provision_reverifies_a_complete_model_and_drops_a_rejected_one() {
     );
     assert!(rejecting.contains("bad gguf"), "fixture edit missed");
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, &rejecting);
-    assert!(service.model().complete());
+    assert!(service.models().complete());
     let error = service
         .provision("op", true, &not_cancelled(), None, &mut |_| {})
         .await
         .unwrap_err();
     assert_eq!(error.code, "voice_provision_failed");
     assert!(error.retryable);
-    assert!(!service.model().complete(), "the rejected model was kept");
+    assert!(!service.models().complete(), "the rejected model was kept");
     assert_eq!(
         service.status().readiness,
         v1::VoiceReadiness::ModelMissing as i32
@@ -824,12 +795,12 @@ async fn a_dropped_connection_does_not_cancel_a_provision() {
     );
     assert!(script.contains("provision) if read"), "fixture edit missed");
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, &script);
-    service.model().remove();
+    service.models().remove();
     let cancel = AtomicBool::new(false);
     let closed = AtomicBool::new(false);
     let mut record = |progress: &v1::VoiceProvisionProgress| {
         if progress.phase == provision::PHASE_DOWNLOADING {
-            service.model().write_fake_complete();
+            service.models().write_fake_complete();
         }
     };
     let provision = service.provision("op", true, &cancel, Some(&closed), &mut record);
@@ -845,12 +816,12 @@ async fn a_dropped_connection_does_not_cancel_a_provision() {
     let status = outcome.unwrap();
     assert_eq!(status.readiness, v1::VoiceReadiness::Ready as i32);
     assert!(
-        service.model().complete(),
+        service.models().complete(),
         "a dropped connection threw the download away"
     );
 
     // An explicit Cancel on a live connection does stop it.
-    service.model().remove();
+    service.models().remove();
     let cancel = AtomicBool::new(false);
     let closed = AtomicBool::new(false);
     let mut ignore = |_: &v1::VoiceProvisionProgress| {};
@@ -861,7 +832,7 @@ async fn a_dropped_connection_does_not_cancel_a_provision() {
     };
     let (outcome, ()) = tokio::join!(provision, explicit);
     assert_eq!(outcome.unwrap_err().code, "cancelled");
-    assert!(!service.model().complete());
+    assert!(!service.models().complete());
 }
 
 /// A sidecar the phone cancelled while it was mid-download cannot answer in
@@ -871,7 +842,7 @@ async fn an_unacknowledged_cancel_is_a_cancel_not_a_crash() {
     let dir = tempfile::tempdir().unwrap();
     let script = ECHO_SIDECAR.replace("progress) printf", "provision) sleep 30; printf");
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, &script);
-    service.model().remove();
+    service.models().remove();
     let cancel = AtomicBool::new(true);
     let started = Instant::now();
     let error = service
@@ -883,11 +854,8 @@ async fn an_unacknowledged_cancel_is_a_cancel_not_a_crash() {
     assert!(service.books.lock().unwrap().crashes.is_empty());
     assert!(service.sidecar_pid().await.is_none());
     // And the sidecar is spawned again without any backoff.
-    service.model().write_fake_complete();
-    service
-        .speak("after", v1::VoiceProvider::EdgeTts, "", &not_cancelled())
-        .await
-        .unwrap();
+    service.models().write_fake_complete();
+    service.speak("after", &not_cancelled()).await.unwrap();
 }
 
 /// A model the sidecar refuses to load is reported MODEL_MISSING so the phone
@@ -925,12 +893,12 @@ async fn provision_treats_teardown_and_explicit_cancel_differently_while_startin
         .replace("ping) printf", "ping) sleep 1; printf")
         .replace("progress) printf", "provision) printf");
     let service = service(dir.path(), DEFAULT_IDLE_AFTER, &slow_start);
-    service.model().remove();
+    service.models().remove();
     let cancel = AtomicBool::new(true);
     let closed = AtomicBool::new(true);
     let mut record = |progress: &v1::VoiceProvisionProgress| {
         if progress.phase == provision::PHASE_DOWNLOADING {
-            service.model().write_fake_complete();
+            service.models().write_fake_complete();
         }
     };
     // Raised by teardown before the request even reached the slot: it runs
@@ -950,7 +918,7 @@ async fn provision_treats_teardown_and_explicit_cancel_differently_while_startin
         .replace("ping) printf", "ping) sleep 8; printf")
         .replace("progress) printf", "provision) printf");
     let stuck = super::tests::service(dir.path(), DEFAULT_IDLE_AFTER, &stuck_start);
-    stuck.model().remove();
+    stuck.models().remove();
     let cancel = AtomicBool::new(false);
     let closed = AtomicBool::new(false);
     let mut ignore = |_: &v1::VoiceProvisionProgress| {};
@@ -969,24 +937,4 @@ async fn provision_treats_teardown_and_explicit_cancel_differently_while_startin
     assert!(stuck.books.lock().unwrap().crashes.is_empty());
     assert!(stuck.books.lock().unwrap().provisioning.is_none());
     assert!(stuck.sidecar_pid().await.is_none());
-}
-
-#[test]
-fn voice_ids_are_validated_by_shape() {
-    for voice in [
-        "en-US-AvaNeural",
-        "en-US-AvaMultilingualNeural",
-        "zh-CN-XiaoxiaoNeural",
-    ] {
-        assert!(valid_voice_id(voice), "{voice}");
-    }
-    for voice in [
-        "",
-        "AvaNeural",
-        "en-US-Ava",
-        "en-US-Ava Neural",
-        "en-US-<Neural",
-    ] {
-        assert!(!valid_voice_id(voice), "{voice}");
-    }
 }
