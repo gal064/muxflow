@@ -110,7 +110,7 @@ function Screen({ pane, world, paneId = PANE, server = SERVER, connected = true,
       // As the screen does once the host took the message.
       onSend={() => {
         world.sent.push({ text: draft, editing: editing?.id });
-        if (editing) sentEdit();
+        if (editing) sentEdit(editing);
         else setDraft("");
       }}
       onSetOptions={() => undefined}

@@ -14,9 +14,11 @@ export interface ReplyDraft {
   /** Leaves the edit, and puts back what the field held before it. */
   cancelEdit: () => void;
   /** The host removed the target. A refused replacement can be retried as a regular draft. */
-  keepReplacement: () => void;
+  keepReplacement: (target: ChatItem, text: string) => void;
+  /** A replacement the host refused after rewinding. Retrying it sends the text literally. */
+  replacement: string | undefined;
   /** The edit was sent: the field goes back to the draft from before it. */
-  sentEdit: () => void;
+  sentEdit: (target: ChatItem) => void;
 }
 
 /**
@@ -31,6 +33,7 @@ export interface ReplyDraft {
 export function useReplyDraft(serverIdentity: string, paneId: string): ReplyDraft {
   const [draft, setDraft] = useState(() => readDraft(serverIdentity, paneId));
   const [editing, setEditing] = useState<ChatItem | undefined>(undefined);
+  const [replacement, setReplacement] = useState<string>();
   const now = useRef({ draft, editing });
   now.current = { draft, editing };
   // What the field held when the edit began.
@@ -54,9 +57,14 @@ export function useReplyDraft(serverIdentity: string, paneId: string): ReplyDraf
     if (!editing) writeDraft(server.current, paneId, draft);
   }, [draft, editing, paneId, serverIdentity]);
 
+  useEffect(() => {
+    if (replacement !== undefined && draft.trim() !== replacement) setReplacement(undefined);
+  }, [draft, replacement]);
+
   const edit = useCallback((item: ChatItem) => {
     // Going from one edit to another keeps the draft from before the first.
     if (!now.current.editing) before.current = now.current.draft;
+    setReplacement(undefined);
     setEditing(item);
     setDraft(item.text);
   }, []);
@@ -68,13 +76,18 @@ export function useReplyDraft(serverIdentity: string, paneId: string): ReplyDraf
     before.current = "";
   }, []);
 
-  const keepReplacement = useCallback(() => setEditing(undefined), []);
+  const keepReplacement = useCallback((target: ChatItem, text: string) => {
+    if (now.current.editing !== target) return;
+    setReplacement(text);
+    setEditing(undefined);
+  }, []);
 
-  const sentEdit = useCallback(() => {
+  const sentEdit = useCallback((target: ChatItem) => {
+    if (now.current.editing !== target) return;
     setEditing(undefined);
     setDraft(before.current);
     before.current = "";
   }, []);
 
-  return { draft, setDraft, editing, edit, cancelEdit, keepReplacement, sentEdit };
+  return { draft, setDraft, editing, edit, cancelEdit, keepReplacement, replacement, sentEdit };
 }

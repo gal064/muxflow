@@ -1636,7 +1636,11 @@ impl ChatPane {
         self.notice = None;
         // A side question goes to a fork, so the turn here need not be idle.
         // It takes the text alone: the files wait for the next message.
-        let side = if self.editing.is_none() {
+        let retry = self
+            .resend
+            .as_ref()
+            .is_some_and(|resend| resend.text == text);
+        let side = if self.editing.is_none() && !retry {
             slash::side_question(&self.chat.catalog, &text).map(str::to_owned)
         } else {
             None
