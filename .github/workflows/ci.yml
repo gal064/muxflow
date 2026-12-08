@@ -30,10 +30,11 @@ env:
   VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
 
 jobs:
-  # Compiling the workspace crates, not running the tests, is most of this job.
-  # The host and the desktop app share only small crates, so they build on two
-  # runners side by side. `desktop` takes every crate but the host, so a new
-  # crate is tested without touching this file.
+  # Three legs side by side. The host and the desktop app share only small
+  # crates, so each builds about half the workspace. `desktop` takes every crate
+  # but the host, so a new crate is tested without touching this file. `frames`
+  # renders the desktop app offscreen; it is a custom harness nextest cannot
+  # run, and on its own runner it no longer waits for the desktop tests.
   rust-test:
     name: rust-test (${{ matrix.leg }})
     runs-on: ubuntu-24.04
@@ -66,6 +67,10 @@ jobs:
             apt: >-
               tmux libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
               libvulkan1 mesa-vulkan-drivers libasound2-dev
+          - leg: frames
+            apt: >-
+              libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
+              libvulkan1 mesa-vulkan-drivers libasound2-dev
     steps:
       - uses: actions/checkout@v4
       - name: Install system packages
@@ -78,42 +83,36 @@ jobs:
           # Bump to drop every saved Rust cache at once.
           prefix-key: v1-rust
           # Each leg builds different dependencies, so each keeps its own
-          # cache. A vendor/ change needs a new cache to keep the new build
-          # output.
-          key: ${{ matrix.leg }}-vendor-${{ hashFiles('vendor/**') }}
+          # cache; `frames` builds a part of `desktop` and reads its cache. A
+          # vendor/ change needs a new cache to keep the new build output.
+          key: ${{ matrix.leg == 'frames' && 'desktop' || matrix.leg }}-vendor-${{ hashFiles('vendor/**') }}
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           # Only main saves: a pull request's copy can't be read by anything
           # else, and 1.4 GB per pull request evicts the shared one.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0' }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0') && matrix.leg != 'frames' }}
       - uses: taiki-e/install-action@v2
+        if: matrix.leg != 'frames'
         with:
           tool: cargo-nextest@0.9.152
       - name: Restore the vendor crates' build output
-        if: matrix.leg == 'desktop'
+        if: matrix.leg != 'host'
         run: .github/scripts/vendor-build-cache.sh restore
       - name: Point Vulkan at lavapipe only
-        if: matrix.leg == 'desktop'
+        if: matrix.leg != 'host'
         run: echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
 
       # A process per test, all test binaries at once; see .config/nextest.toml.
       - name: Rust tests
+        if: matrix.leg != 'frames'
         run: cargo nextest run --locked ${{ matrix.packages }} --all-targets --profile ci
       # A retry keeps a flaky test from failing the gate, so it would pass
       # unnoticed. Name each one on the run instead.
       - name: Report flaky tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.leg != 'frames' }}
         run: .github/scripts/report-flaky-tests.sh target/nextest/ci/junit.xml
-      # nextest leaves out this custom harness. `cargo test --test frames` would
-      # select different targets and recompile most dependencies, so ask cargo
-      # for the binary nextest's build already made and run it as cargo would.
       - name: Offscreen frame test
-        if: matrix.leg == 'desktop'
-        run: |
-          set -o pipefail
-          frames=$(cargo test --locked ${{ matrix.packages }} --all-targets --no-run --message-format json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "frames" and .executable != null) | .executable')
-          [ -n "$frames" ] || { echo '::error::cargo built no frames test binary'; exit 1; }
-          cd apps/desktop-gpui && "$frames"
+        if: matrix.leg == 'frames'
+        run: cargo test --locked -p muxflow-gpui --test frames
 
       - name: Keep the vendor crates' build output
         if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.head_ref == 'ci/gate-o0') && matrix.leg == 'desktop' }}
