@@ -723,6 +723,22 @@ describe("Edit and resend", () => {
     expect(byLabel(view, "Message").props.value).toBe("half a thought");
   });
 
+  it("keeps the edit target and draft when a fresh snapshot omits the message", () => {
+    const world = newWorld();
+    const pane = idle(conversation());
+    const view = render(<Screen pane={pane} world={world} />);
+    type(byLabel(view, "Message"), "half a thought");
+    startEdit(view);
+    type(byLabel(view, "Message"), "Run the unit tests only");
+    rerender(view, <Screen connected={false} pane={pane} world={world} />);
+    rerender(view, <Screen pane={idle(conversation().slice(-1), { olderCursor: "a3" })} world={world} />);
+    expect(textOf(view.toJSON())).toContain("Editing an earlier message");
+    expect(byLabel(view, "Message").props.value).toBe("Run the unit tests only");
+    press(byLabel(view, "Send"));
+    expect(world.sent).toEqual([{ text: "Run the unit tests only", editing: "u2" }]);
+    expect(byLabel(view, "Message").props.value).toBe("half a thought");
+  });
+
   it("sending replaces the message, and leaves the edit", () => {
     const world = newWorld();
     const view = render(<Screen pane={idle(conversation())} world={world} />);
@@ -798,22 +814,6 @@ describe("a draft per chat", () => {
     const again = render(<Screen pane={pane} world={newWorld()} />);
     expect(byLabel(again, "Message").props.value).toBe("half a thought");
     expect(textOf(again.toJSON())).not.toContain("Editing an earlier message");
-  });
-
-  it("keeps the edit target and draft when a fresh snapshot omits the message", () => {
-    const world = newWorld();
-    const pane = idle(conversation());
-    const view = render(<Screen pane={pane} world={world} />);
-    type(byLabel(view, "Message"), "half a thought");
-    startEdit(view);
-    type(byLabel(view, "Message"), "Run the unit tests only");
-    rerender(view, <Screen connected={false} pane={pane} world={world} />);
-    rerender(view, <Screen pane={idle(conversation().slice(-1), { olderCursor: "a3" })} world={world} />);
-    expect(textOf(view.toJSON())).toContain("Editing an earlier message");
-    expect(byLabel(view, "Message").props.value).toBe("Run the unit tests only");
-    press(byLabel(view, "Send"));
-    expect(world.sent).toEqual([{ text: "Run the unit tests only", editing: "u2" }]);
-    expect(byLabel(view, "Message").props.value).toBe("half a thought");
   });
 
   it("a chat opened before the phone has connected takes its draft once the server is known", () => {
