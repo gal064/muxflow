@@ -187,8 +187,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           prefix-key: v1-rust
-          shared-key: macos-package
-          key: vendor-${{ hashFiles('vendor/**') }}
+          # shared-key replaces the job id and `key`, so it carries the vendor/ hash.
+          shared-key: macos-package-vendor-${{ hashFiles('vendor/**') }}
           workspaces: ". -> tmp/work/cache/release-target/macos"
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           save-if: false
