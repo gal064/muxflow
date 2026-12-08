@@ -71,10 +71,10 @@ function harness(extra: Partial<TerminalControllerOptions> = {}) {
   return { store, registry, transports, connection, page, snapshots, controller, connect, transport: () => transports.at(-1)! };
 }
 
-/** Answers the next request on the transport with ok and returns it. */
+/** Answers the oldest unread request on the transport with ok and returns it; later ones stay queued. */
 async function answerNext(transport: FakeTransport): Promise<Request> {
   await settle();
-  const [frame] = transport.drain();
+  const frame = transport.sent.shift();
   if (frame?.payload.case !== "request") throw new Error(`expected a request, got ${frame?.payload.case}`);
   transport.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: frame.requestId }));
   await settle();
@@ -403,6 +403,30 @@ describe("TerminalController attach lifecycle (§7.6)", () => {
     expect(h.controller.snapshot.phase).toBe("attaching");
   });
 
+  it("asks for the seed right behind the attach, without waiting for the attach's answer", async () => {
+    const h = harness();
+    const t = await h.connect();
+    h.controller.start();
+    h.controller.onPageMessage({ t: "size", cols: 46, rows: 40 });
+    await settle();
+    // The attach still waits for the window claim's answer.
+    const [claim, ...rest] = t.drain();
+    expect(claim?.payload.case === "request" && claim.payload.value.operation).toBe(Operation.RESIZE_TERMINAL_WINDOW);
+    expect(rest).toHaveLength(0);
+    t.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: claim!.requestId }));
+    await settle();
+    const sent = t.drain();
+    expect(sent.map((frame) => frame.payload.case === "request" && frame.payload.value.operation))
+      .toEqual([Operation.ATTACH_TERMINAL, Operation.REQUEST_TERMINAL_SEED]);
+    // The seed can land before the attach's answer; the 5 s fallback then stays off.
+    t.feed(terminalEvent(EventKind.TERMINAL_SEED, 1n, SEED, 1n));
+    expect(h.controller.snapshot.phase).toBe("seeded");
+    for (const frame of sent) t.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: frame.requestId }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.drain().filter((frame) => frame.payload.case === "request")).toHaveLength(0);
+    expect(h.controller.snapshot.phase).toBe("seeded");
+  });
+
   it("delivers the seed as a reset+write, charges credit, and acks it within 50 ms", async () => {
     const h = harness();
     const t = await h.connect();
@@ -727,6 +751,46 @@ describe("TerminalController attach failure", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     const ops = [await answerNext(t), await answerNext(t)].map((r) => r.operation);
     expect(ops).toEqual([Operation.RESIZE_TERMINAL_WINDOW, Operation.ATTACH_TERMINAL]);
+  });
+
+  it("a refused attach is retried as before, with the seed request sent alongside it", async () => {
+    const lines: string[] = [];
+    const h = harness({ log: (line) => lines.push(line) });
+    const t = await h.connect();
+    h.controller.start();
+    h.controller.onPageMessage({ t: "size", cols: 46, rows: 40 });
+    await answerNext(t); // window claim
+    const [attach, seed] = t.drain();
+    expect(seed?.payload.case === "request" && seed.payload.value.operation).toBe(Operation.REQUEST_TERMINAL_SEED);
+    t.feed(hostEnvelope({ case: "response", value: create(ResponseSchema, { ok: false, errorCode: "terminal_attach_failed", displayMessage: "pane is gone" }) }, { requestId: attach!.requestId }));
+    // The host owes a seed for a pane that is not attached and answers ok.
+    t.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: seed!.requestId }));
+    await settle();
+    expect(h.controller.snapshot).toMatchObject({ phase: "attaching", lastError: undefined });
+    expect(lines.some((line) => line.includes(" attach.failed (1) "))).toBe(true);
+    expect((await answerNext(t)).operation).toBe(Operation.YIELD_TERMINAL_SIZING);
+    await vi.advanceTimersByTimeAsync(ATTACH_RETRY_MS);
+    const ops = [await answerNext(t), await answerNext(t), await answerNext(t)].map((r) => r.operation);
+    expect(ops).toEqual([Operation.RESIZE_TERMINAL_WINDOW, Operation.ATTACH_TERMINAL, Operation.REQUEST_TERMINAL_SEED]);
+  });
+
+  it("a connection lost between the attach and its answer runs the whole open again on reconnect", async () => {
+    const h = harness();
+    const t1 = await h.connect();
+    h.controller.start();
+    h.controller.onPageMessage({ t: "size", cols: 46, rows: 40 });
+    await answerNext(t1); // window claim
+    expect(t1.drain()).toHaveLength(2); // attach and seed request, both unanswered
+    t1.closeFromRemote({ reason: "networkLost" });
+    await settle();
+    expect(h.controller.snapshot.lastError).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const t2 = h.transport();
+    t2.drain(); // ClientHello + Subscribe
+    t2.feed(hostEnvelope({ case: "serverHello", value: serverHello({ connectionEpoch: 2n, terminalOutputWindowBytes: 1000n }) }, { requestId: 1n }));
+    t2.feed(hostEnvelope({ case: "response", value: okResponse({ snapshot: topologySnapshot() }) }, { requestId: 2n }));
+    const ops = [await answerNext(t2), await answerNext(t2), await answerNext(t2)].map((r) => r.operation);
+    expect(ops).toEqual([Operation.RESIZE_TERMINAL_WINDOW, Operation.ATTACH_TERMINAL, Operation.REQUEST_TERMINAL_SEED]);
   });
 
   it("reports a refused attach only once its retries have run out", async () => {

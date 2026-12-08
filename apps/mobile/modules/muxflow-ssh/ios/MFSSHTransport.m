@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -199,6 +200,10 @@ static ssize_t receiveBytes(libssh2_socket_t socket, void *buffer, size_t length
     fcntl(fd, F_SETFL, O_NONBLOCK);
     int noSignal = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal));
+    // libssh2 leaves Nagle on; off, as OpenSSH does for interactive sessions,
+    // so a keystroke does not wait behind an unacknowledged small packet.
+    int noDelay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
     [_condition lock]; _socket = fd; [_condition unlock];
     int result = connect(fd, address->ai_addr, address->ai_addrlen);
     if (result < 0 && errno == EINPROGRESS) {
