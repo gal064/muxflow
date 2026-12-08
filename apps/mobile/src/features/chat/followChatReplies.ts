@@ -7,22 +7,32 @@ import { newestReplyEnd } from "./messageRules";
 export function followChatReplies(store: ChatStore, paneId: string, controller: VoiceController): () => void {
   // A refused send, rewind or short-lived idle snapshot can expose the preceding reply again.
   // Once the next turn starts, that answer stays dismissed.
-  let lastRequested: string | undefined;
-  let dismissed: string | undefined;
+  let lastCompleted: string | undefined;
   const sync = (state: ChatStoreState, previous?: ChatStoreState) => {
     const pane = state.panes[paneId];
+    const before = previous?.panes[paneId];
     const enabled = state.voiceMode[paneId] === true;
-    if (previous && pane === previous.panes[paneId] && enabled === (previous.voiceMode[paneId] === true)) return;
-    if (pane && (pane.outgoing.length > 0 || pane.state?.turn === ChatTurnState.WORKING)) dismissed = lastRequested;
-    const reply = enabled && pane?.status === "open" && !pane.resyncing && pane.state?.turn === ChatTurnState.IDLE
+    if (previous && pane === before && enabled === (previous.voiceMode[paneId] === true)) return;
+    let retire: string | undefined;
+    // A truncate keeps a prefix of the old timeline. Its exposed answer is history,
+    // even if the pane stays busy until a later state event.
+    if (pane && before && pane.items.length < before.items.length && pane.items.at(-1)?.id === before.items[pane.items.length - 1]?.id) {
+      const retained = newestReplyEnd(pane.items, ChatTurnState.IDLE, false);
+      if (retained && retained.id !== lastCompleted) {
+        lastCompleted = retained.id;
+        retire = retained.id;
+      }
+    }
+    if (pane && (pane.outgoing.length > 0 || pane.state?.turn === ChatTurnState.WORKING)) retire = lastCompleted;
+    const reply = pane?.status === "open" && !pane.resyncing && pane.state?.turn === ChatTurnState.IDLE
       ? newestReplyEnd(pane.items, pane.state.turn, pane.outgoing.length > 0)
       : undefined;
-    if (!reply || !reply.text.trim() || reply.id === dismissed) {
-      controller.dismissChatReply();
+    if (reply) lastCompleted = reply.id;
+    if (!reply || !reply.text.trim() || retire) {
+      controller.dismissChatReply(retire);
       return;
     }
-    lastRequested = reply.id;
-    void controller.speakReply(reply.id, reply.text, Number(reply.atUnixMillis));
+    void controller.syncChatReply(enabled, reply.id, reply.text, Number(reply.atUnixMillis));
   };
   sync(store.getState());
   return store.subscribe(sync);

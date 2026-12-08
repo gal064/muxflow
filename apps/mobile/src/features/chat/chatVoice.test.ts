@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChatItemKind, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { createChatStore } from "./ChatClient";
+import { applyChatEvent } from "./chatModel";
 import { followChatReplies } from "./followChatReplies";
-import { PANE, paneFrom, snapshotEvent, state, text } from "./testing";
+import { PANE, paneFrom, snapshotEvent, state, text, truncateEvent } from "./testing";
 import { HostError } from "../../protocol/HostConnection";
 import { Operation, VoiceReadiness } from "../../protocol/gen/envelope_pb";
 import { VoiceRecorderCoordinator } from "../voice/recorderCoordinator";
@@ -82,7 +83,7 @@ describe("voice mode inside a chat", () => {
     const { connection, controller, store, player } = harness();
     controller.focus();
     await vi.advanceTimersByTimeAsync(0);
-    await controller.speakReply("a1", "All **fourteen** link tests pass.", 1_767_225_660_000);
+    await controller.syncChatReply(true, "a1", "All **fourteen** link tests pass.", 1_767_225_660_000);
     expect(connection.of(Operation.VOICE_SPEAK)[0]!.voice!.text).toBe("All **fourteen** link tests pass.");
     let reply = latestReply(store.getState().sessions["%7"]);
     expect(reply).toMatchObject({ displayText: "All **fourteen** link tests pass.", at: 1_767_225_660_000 });
@@ -90,7 +91,7 @@ describe("voice mode inside a chat", () => {
     expect(player.calls).toContain("play");
 
     connection.answer(Operation.VOICE_SPEAK, () => { throw new HostError("voice_model_missing", "Voice isn't set up on this host."); });
-    await controller.speakReply("a2", "Not pushed.", 1_767_225_720_000);
+    await controller.syncChatReply(true, "a2", "Not pushed.", 1_767_225_720_000);
     reply = latestReply(store.getState().sessions["%7"]);
     expect(reply).toMatchObject({ displayText: "Not pushed.", audioError: expect.any(String) });
     controller.dispose();
@@ -107,7 +108,7 @@ describe("reply audio follows the chat timeline", () => {
     const h = harness();
     const chat = createChatStore();
     h.controller.focus();
-    const unfollow = followChatReplies(chat, PANE, h.controller);
+    let unfollow = followChatReplies(chat, PANE, h.controller);
     const show = (items: typeof first[], turn = ChatTurnState.IDLE, sending = false) => {
       const pane = paneFrom([snapshotEvent(1n, items, { state: state({ turn }) })]);
       if (sending) pane.outgoing.push({ id: "u2", text: "Second question?", acked: false });
@@ -115,8 +116,13 @@ describe("reply audio follows the chat timeline", () => {
     };
     const voice = (enabled: boolean) => chat.setState({ voiceMode: { [PANE]: enabled } });
     const reply = () => latestReply(h.store.getState().sessions[PANE]);
+    const reopen = () => {
+      unfollow();
+      chat.setState({ panes: {} });
+      unfollow = followChatReplies(chat, PANE, h.controller);
+    };
     const end = () => { unfollow(); h.controller.dispose(); };
-    return { ...h, chat, show, voice, reply, end };
+    return { ...h, chat, show, voice, reply, reopen, end };
   }
 
   it("dismisses a playing answer on the optimistic send and waits for final text even if idle arrived first", async () => {
@@ -187,6 +193,64 @@ describe("reply audio follows the chat timeline", () => {
     await Promise.resolve();
     expect(h.reply()?.fileUri).toBeDefined();
     expect(h.player.calls.filter((call) => call === "play")).toHaveLength(1);
+    h.end();
+  });
+
+  it("a rewind from another client stops current audio and leaves the earlier answer silent", async () => {
+    const h = chat();
+    h.voice(true);
+    h.show([first, question, second]);
+    await Promise.resolve();
+    expect(h.player.playing).toBe(true);
+
+    const pane = h.chat.getState().panes[PANE]!;
+    const rewound = applyChatEvent(pane, truncateEvent(2n, first.id)).pane;
+    h.chat.setState({ panes: { [PANE]: rewound } });
+    expect(h.reply()).toBeUndefined();
+    expect(h.player.loaded).toBeUndefined();
+    h.voice(false);
+    h.voice(true);
+    expect(h.connection.of(Operation.VOICE_SPEAK)).toHaveLength(1);
+
+    const replacement = text("a3", ChatItemKind.ASSISTANT, "Replacement answer.");
+    h.show([first, question, replacement]);
+    await Promise.resolve();
+    expect(h.reply()).toMatchObject({ chatItemId: replacement.id, played: true });
+    h.end();
+  });
+
+  it("keeps a keyboard reply dismissed if the next send is refused before voice mode opens", async () => {
+    const h = chat();
+    h.show([first]);
+    h.show([first], ChatTurnState.IDLE, true);
+    h.show([first]);
+    h.reopen();
+    h.show([first]);
+    h.voice(true);
+    expect(h.reply()).toBeUndefined();
+    expect(h.connection.of(Operation.VOICE_SPEAK)).toHaveLength(0);
+    h.show([first, question, second]);
+    await Promise.resolve();
+    expect(h.reply()).toMatchObject({ chatItemId: second.id, played: true });
+    h.end();
+  });
+
+  it("keeps a completed reply for immediate replay when switching modes without sending", async () => {
+    const h = chat();
+    h.voice(true);
+    h.show([first]);
+    await Promise.resolve();
+    const heard = h.reply()!;
+    h.voice(false);
+    expect(h.player.playing).toBe(false);
+    h.connection.state = "reconnecting";
+    h.voice(true);
+    expect(h.reply()).toEqual(heard);
+    expect(h.files.deleted).not.toContain(heard.fileUri);
+    h.controller.play(heard.id);
+    expect(h.player.loaded).toBe(heard.fileUri);
+    expect(h.player.playing).toBe(true);
+    expect(h.connection.of(Operation.VOICE_SPEAK)).toHaveLength(1);
     h.end();
   });
 

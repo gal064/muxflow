@@ -73,7 +73,7 @@ export interface VoiceControllerOptions {
   submit?: (text: string, typeIntoPane: (text: string) => Promise<boolean>) => Promise<boolean | void>;
   /**
    * Whether the host pushes this pane's replies (VOICE_SESSION). Default true.
-   * A chat reads its own replies aloud with `speakReply`, so it registers nothing.
+   * A chat reads its own replies aloud with `syncChatReply`, so it registers nothing.
    */
   registerWithHost?: boolean;
 }
@@ -140,6 +140,8 @@ export class VoiceController {
   private synthesis: AbortController | undefined;
   /** Returning to this answer (e.g. after a reconnect) keeps manual playback available without repeating it. */
   private lastPlayedChatReply: VoiceMessage | undefined;
+  /** A superseded chat answer stays dismissed across screen remounts, until this pane's controller is disposed. */
+  private dismissedChatItemId: string | undefined;
   private lastReplyGeneration = 0n;
   private messageCounter = 0;
   /** The `prepare()` in flight, so a press that lands before it settles waits for it instead of failing. */
@@ -712,8 +714,9 @@ export class VoiceController {
   }
 
   /** A new user message, turn, or rewind immediately retires the old chat audio, even mid-request. */
-  dismissChatReply(): void {
+  dismissChatReply(retiredItemId?: string): void {
     if (this.disposed) return;
+    if (retiredItemId) this.dismissedChatItemId = retiredItemId;
     const store = this.options.store.getState();
     const message = latestReply(store.sessions[this.sessionKey]);
     if (!message?.chatItemId) return;
@@ -722,12 +725,20 @@ export class VoiceController {
   }
 
   /** Reserve the reply's identity before requesting audio. A snapshot of the same reply keeps its player. */
-  async speakReply(itemId: string, markdown: string, at: number): Promise<void> {
+  async syncChatReply(voiceMode: boolean, itemId: string, markdown: string, at: number): Promise<void> {
     if (this.disposed) return;
     const store = this.options.store.getState();
     const current = latestReply(store.sessions[this.sessionKey]);
-    if (current?.chatItemId === itemId && current.displayText === markdown) return;
+    if (current?.chatItemId === itemId && current.displayText === markdown) {
+      if (voiceMode) return;
+      // Switching to the keyboard stops playback. The same completed answer can still be replayed offline.
+      if (current.fileUri) {
+        this.stopForExit("keyboard");
+        return;
+      }
+    }
     this.dismissChatReply();
+    if (!voiceMode || itemId === this.dismissedChatItemId) return;
     const message = this.message("agent", markdown, {
       chatItemId: itemId,
       at: at || this.now(),

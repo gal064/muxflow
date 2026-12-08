@@ -413,7 +413,7 @@ describe("phone chat mocks", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(connection.of(Operation.VOICE_SESSION)).toHaveLength(0);
       const reply = "Added a boxed-output fixture. All fourteen link tests pass.";
-      await controller.speakReply("a", reply, 1_767_225_660_000);
+      await controller.syncChatReply(true, "a", reply, 1_767_225_660_000);
       const message = voiceStore.getState().sessions["chat-voice-test"]!.messages.at(-1)!;
       expect(message.fileUri).toBeDefined();
       // Auto-played: replies are read aloud in voice mode.
@@ -462,7 +462,7 @@ describe("phone chat mocks", () => {
       expect(allByLabel(view, "Reply read aloud")).toHaveLength(0);
 
       connection.answer(Operation.VOICE_SPEAK, () => speechResponse(new Uint8Array(), "Second."));
-      const synthesis = controller.speakReply("a2", "Second.", 1_767_225_720_000);
+      const synthesis = controller.syncChatReply(true, "a2", "Second.", 1_767_225_720_000);
       const drawAudio = () => {
         const current = voiceStore.getState().sessions[controller.sessionKey]!.messages.at(-1)!;
         const parts = { ...voice, replyItemId: current.chatItemId, reply: <ChatReplyRow controller={controller} message={current} /> };
