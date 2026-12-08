@@ -1,5 +1,6 @@
 use std::{
     io::{BufReader, Read, Write},
+    os::fd::AsRawFd,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -169,7 +170,7 @@ fn run_bridge_once(
     connected_at: &mut Option<Instant>,
 ) -> Result<(), String> {
     let mut bridge = spawn_bridge(connection, ssh_lease)?;
-    let mut stdin = bridge.stdin.take().ok_or("host bridge stdin unavailable")?;
+    let stdin = bridge.stdin.take().ok_or("host bridge stdin unavailable")?;
     let stdout = bridge
         .stdout
         .take()
@@ -184,10 +185,30 @@ fn run_bridge_once(
         }
         *child = Some(bridge);
     }
+    serve_bridge(
+        stdin,
+        stdout,
+        diagnostic.as_ref(),
+        channel,
+        client,
+        connected_at,
+    )
+}
+
+/// One connection over the bridge's pipes, from the handshake to the end of
+/// its read loop.
+fn serve_bridge(
+    mut stdin: impl Write + AsRawFd + Send + 'static,
+    stdout: impl Read,
+    diagnostic: Option<&BridgeStderr>,
+    channel: &TerminalEventChannel,
+    client: &Arc<TerminalClient>,
+    connected_at: &mut Option<Instant>,
+) -> Result<(), String> {
     let mut reader = BufReader::new(stdout);
     let terminal_epoch = ((Uuid::new_v4().as_u128() as u64) & ((1_u64 << 53) - 1)).max(1);
     let (hello, initial) = handshake_and_snapshot(&mut stdin, &mut reader, terminal_epoch)
-        .map_err(|error| with_bridge_diagnostic(error, diagnostic.as_ref()))?;
+        .map_err(|error| with_bridge_diagnostic(error, diagnostic))?;
     if client.stop_signal.is_stopped() {
         return Err("terminal bridge stopped during handshake".into());
     }
@@ -265,14 +286,20 @@ fn run_bridge_once(
             }
         }
     }
+    // Not waited for: the host runs an attach and the terminal requests after
+    // it (input, resize, visibility, seeds) on one ordered lane, so they are
+    // served after it anyway, and its answer is read by the loop below. Only
+    // scrollback history is served off that lane, and the app asks for none
+    // before its first ordered request (the agent mode, queued behind the
+    // attach) is answered. Waiting cost a whole round trip on every connect
+    // before anything could be shown or typed.
     if let Some((attach_session, attach_panes)) = terminal_scope_value
         && !attach_session.is_empty()
     {
-        let attach_id = 3;
         write_frame_sync(
             &mut stdin,
             &envelope(
-                attach_id,
+                ATTACH_REQUEST_ID,
                 0,
                 Payload::Request(v1::Request {
                     operation: v1::Operation::AttachTerminal.into(),
@@ -283,15 +310,6 @@ fn run_bridge_once(
             ),
         )
         .map_err(|error| error.to_string())?;
-        let buffered = read_until_response(&mut reader, attach_id)?;
-        for frame in buffered {
-            let (next, scoped_seed) =
-                process_event(frame, sequence, &mut server_identity, channel, client)?;
-            sequence = next;
-            if let Some(pane_id) = scoped_seed {
-                write_scoped_seed_request(&mut stdin, client, pane_id)?;
-            }
-        }
     }
     let control_writer =
         ControlWriterHandle::start(stdin, &terminal_epoch.to_string(), terminal_epoch)?;
@@ -330,6 +348,10 @@ fn run_bridge_once(
         client,
     )
 }
+
+/// After ClientHello (1) and Subscribe (2). Every later request takes its id
+/// from `next_request_id`, which starts above all three.
+const ATTACH_REQUEST_ID: u64 = 3;
 
 pub(super) fn handshake_and_snapshot(
     stdin: &mut impl Write,
@@ -444,21 +466,6 @@ fn event_follows_snapshot_barrier(frame: &v1::Envelope, accepted_sequence: u64) 
     matches!(&frame.payload, Some(Payload::Event(_))) && frame.sequence > accepted_sequence
 }
 
-fn read_until_response(
-    reader: &mut impl Read,
-    request_id: u64,
-) -> Result<Vec<v1::Envelope>, String> {
-    let (response, buffered) = read_until_response_with_value(reader, request_id)?;
-    if response.ok {
-        Ok(buffered)
-    } else {
-        Err(format!(
-            "{}: {}",
-            response.error_code, response.display_message
-        ))
-    }
-}
-
 fn read_until_response_with_value(
     reader: &mut impl Read,
     request_id: u64,
@@ -554,6 +561,17 @@ fn read_protocol_stream(
                         detail: None,
                     },
                 );
+                continue;
+            }
+            // A refused attach ends the connection, as it did when the
+            // handshake waited for this answer.
+            if frame.request_id == ATTACH_REQUEST_ID {
+                if !response.ok {
+                    return Err(format!(
+                        "{}: {}",
+                        response.error_code, response.display_message
+                    ));
+                }
                 continue;
             }
             if let Some(waiter) = client.pending.lock().unwrap().remove(&frame.request_id) {
