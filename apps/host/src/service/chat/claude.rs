@@ -209,7 +209,7 @@ impl ChatProvider for ClaudeProvider {
     }
 
     fn connect(&self, _pane_id: &str, sink: ChatSink) -> Box<dyn ChatSession> {
-        Box::new(Session::start(ADAPTER_ID, Claude::default(), sink))
+        Box::new(Session::start(ADAPTER_ID, Claude::starting(), sink))
     }
 
     fn launch(&self, arguments: &[String], resumed: Option<&str>) -> Option<Launch> {
@@ -1279,6 +1279,17 @@ struct Task {
 type Output = Out<Job>;
 
 impl Claude {
+    fn starting() -> Self {
+        // A send can publish state before the pane's socket opens.
+        Self {
+            state: v1::ChatState {
+                connection: Connection::Connecting.into(),
+                ..Default::default()
+            },
+            ..Self::default()
+        }
+    }
+
     fn request(&mut self, body: Value, asked: Asked, out: &mut Output) {
         self.next_request += 1;
         let id = format!("muxflow-{}", self.next_request);

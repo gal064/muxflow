@@ -380,6 +380,8 @@ pub struct ChatPane {
     pub(super) slash_dismissed: Option<String>,
     pub(super) slash_scroll: ScrollHandle,
     pub(super) sending: Vec<Sending>,
+    /// The host echoed a local user message before publishing its turn.
+    awaiting_turn: bool,
     pub(super) answer: Option<AnswerDraft>,
     /// The request an answer is on its way for.
     pub(super) answering: Option<String>,
@@ -581,6 +583,7 @@ impl ChatPane {
             slash_dismissed: None,
             slash_scroll: ScrollHandle::new(),
             sending: Vec::new(),
+            awaiting_turn: false,
             answer: None,
             answering: None,
             expanded: HashSet::new(),
@@ -920,11 +923,19 @@ impl ChatPane {
     /// whose turn the host reports a round trip later. Not while it waits on
     /// the user, whose card is the status then.
     pub(super) fn working(&self) -> bool {
-        let turn = self.turn();
         self.chat.is_held()
-            && (turn == ChatTurnState::Working
-                || self.compacting()
-                || (turn == ChatTurnState::Idle && !self.sending.is_empty()))
+            && (self.agent_working()
+                || (self.turn() == ChatTurnState::Idle
+                    && matches!(
+                        self.connection(),
+                        ChatConnection::Connecting | ChatConnection::Ready
+                    )
+                    && (self.awaiting_turn || !self.sending.is_empty())))
+    }
+
+    /// The host reports work whose elapsed time the pane can show.
+    pub(super) fn agent_working(&self) -> bool {
+        self.turn() == ChatTurnState::Working || self.compacting()
     }
 
     /// The agent is compacting the conversation's context.
@@ -1086,7 +1097,7 @@ impl ChatPane {
             .background
             .iter()
             .any(|task| task.kind == i32::from(ChatTaskKind::Subagent));
-        if !(self.on_screen && (self.working() || self.tasks_open || agent)) {
+        if !(self.on_screen && (self.agent_working() || self.tasks_open || agent)) {
             self.ticker = None;
             return;
         }
@@ -1127,9 +1138,27 @@ impl ChatPane {
     /// Tells the list what an event did to the items, and what that did to
     /// the rows after them.
     fn changed(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        // During startup Codex republishes the held message in a snapshot,
+        // then reports Ready before starting its turn. A ready snapshot on
+        // reopen, on the other hand, already describes the current turn.
+        let before_turn = self.turn() == ChatTurnState::Idle
+            && self.turns_ended == self.chat.state.turns_ended
+            && !matches!(outcome, Outcome::Truncated(_))
+            && match self.connection() {
+                ChatConnection::Connecting => true,
+                ChatConnection::Ready => outcome != Outcome::Reset,
+                _ => false,
+            };
+        self.awaiting_turn &= before_turn;
         let chat = &self.chat;
-        self.sending
-            .retain(|sending| chat.item(&sending.id).is_none());
+        self.sending.retain(|sending| {
+            let Some(item) = chat.item(&sending.id) else {
+                return true;
+            };
+            // A host command such as /rename echoes a notice and has no turn.
+            self.awaiting_turn |= before_turn && item.kind == i32::from(ChatItemKind::User);
+            false
+        });
         if let Some(resend) = self
             .resend
             .take_if(|resend| chat.item(&resend.id).is_some())
@@ -1316,8 +1345,6 @@ impl ChatPane {
             }
         });
         self.rows = (items, trail);
-        // The working line follows the message being sent too.
-        self.sync_ticker(cx);
     }
 
     /// A row's height changed without its item changing.

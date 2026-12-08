@@ -1148,7 +1148,7 @@ impl ChatPane {
                             .child(label),
                     )
                     // "Stopping…" alone, with no time (S7).
-                    .when(self.stopping.is_none(), |line| {
+                    .when(self.stopping.is_none() && self.agent_working(), |line| {
                         line.child(
                             div()
                                 .id("chat-working-time")

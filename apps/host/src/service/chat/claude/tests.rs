@@ -781,6 +781,28 @@ async fn a_named_session_gives_its_pane_its_name() {
     assert_eq!(replay.titles, ["Fix tests (fork)"]);
 }
 
+#[tokio::test]
+async fn messages_sent_before_the_socket_opens_wait_in_order() {
+    let mut replay = Replay::new(Claude::starting(), ClaudeProvider.capabilities());
+    replay.send(M1, "First.");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Connecting)
+    );
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    replay.send(M2, "Second.");
+    assert!(replay.written.is_empty());
+    replay.connect(&tag("", ""));
+    replay.agent(STREAM.lines().next().unwrap());
+    let messages: Vec<_> = replay
+        .written
+        .iter()
+        .filter(|message| message["type"] == "user")
+        .map(|message| message["uuid"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages, [M1, M2]);
+}
+
 /// A daemon that starts while the agent waits on its user finds the
 /// conversation, the turn and the request as they are.
 #[tokio::test]

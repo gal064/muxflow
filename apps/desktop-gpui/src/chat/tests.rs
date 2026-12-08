@@ -1258,7 +1258,8 @@ fn the_working_line_shows_while_a_message_is_on_its_way(cx: &mut TestAppContext)
     assert!(!shell.shows("chat-working-escape"));
     assert!(shell.named("Send"));
     assert!(!shell.named("Stop"));
-    assert!(ticking(&mut shell));
+    assert!(!ticking(&mut shell));
+    assert!(!shell.shows("chat-working-time"));
     // A refused message takes the line with it.
     shell.host.release();
     shell.settle();
@@ -1277,9 +1278,82 @@ fn the_working_line_shows_while_a_message_is_on_its_way(cx: &mut TestAppContext)
             "Also the fixture.",
         )),
     ));
+    assert!(shell.shows("chat-working"));
     shell.chat(event(12, ChatChange::State(state(ChatTurnState::Working))));
     assert!(shell.shows("chat-working"));
     assert!(shell.named("Stop"));
+}
+
+fn send_during_startup(shell: &mut Shell, adapter: &str) -> (ChatState, ChatItem) {
+    let starting = ChatState {
+        adapter_id: adapter.into(),
+        connection: ChatConnection::Connecting.into(),
+        ..state(ChatTurnState::Idle)
+    };
+    shell.chat(snapshot_in(10, starting.clone(), vec![], ""));
+    shell.input("Hello.");
+    shell.press("enter");
+    let sent = shell.host.last(ChatAction::Send);
+    assert_eq!(shell.label("chat-working"), "Working…");
+    let message = item(&sent.client_message_id, ChatItemKind::User, &sent.text);
+    shell.chat(event(11, ChatChange::Item(message.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.shows(&format!("chat-sending-{}", message.id)));
+    (starting, message)
+}
+
+#[gpui_kit::test]
+fn claude_can_be_stopped_once_its_agent_is_ready(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, _) = send_during_startup(&mut shell, "claude-code");
+    state.turn = ChatTurnState::Working.into();
+    shell.chat(event(12, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Send"));
+    assert!(!shell.shows("chat-working-escape"));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 0);
+    state.connection = ChatConnection::Ready.into();
+    shell.chat(event(13, ChatChange::State(state)));
+    assert!(shell.named("Stop"));
+    assert!(shell.shows("chat-working-escape"));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+}
+
+#[gpui_kit::test]
+fn codex_keeps_working_from_send_through_startup(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, message) = send_during_startup(&mut shell, "codex");
+    shell.chat(snapshot_in(12, state.clone(), vec![message], ""));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.named("Stop"));
+    state.connection = ChatConnection::Ready.into();
+    shell.chat(event(13, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.named("Stop"));
+    state.turn = ChatTurnState::Working.into();
+    shell.chat(event(14, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Stop"));
+    state.turn = ChatTurnState::Idle.into();
+    shell.chat(event(15, ChatChange::State(state)));
+    assert!(!shell.shows("chat-working"));
+}
+
+#[gpui_kit::test]
+fn a_held_message_shows_why_the_agent_could_not_start(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, _) = send_during_startup(&mut shell, "codex");
+    state.connection = ChatConnection::Failed.into();
+    state.failure = "The agent did not start as a chat.".into();
+    shell.chat(event(12, ChatChange::State(state)));
+    assert_eq!(
+        shell.label("chat-notice"),
+        "The agent did not start as a chat."
+    );
+    assert!(!shell.shows("chat-working"));
+    assert!(!ticking(&mut shell));
 }
 
 #[gpui_kit::test]

@@ -204,7 +204,7 @@ impl ChatPane {
 
     /// Whether Send is Stop: the agent works, and the host can be told.
     pub(super) fn stoppable(&self) -> bool {
-        self.turn() == ChatTurnState::Working && self.is_live()
+        self.turn() == ChatTurnState::Working && self.agent_refusal().is_none()
     }
 
     /// Closes the command list, or else the background list, or else cancels
