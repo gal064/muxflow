@@ -41,6 +41,8 @@ SCENARIOS = [
     ("switch-same-tab", "Agent switch, target in the same tab (click to target focused)"),
     ("switch-other-tab", "Agent switch, target in another tab (click to target on screen)"),
     ("switch-other-workspace", "Agent switch, target in another workspace (click to target on screen)"),
+    ("switch-cold-other-tab", "First switch in a launch, target in another tab (click to target on screen)"),
+    ("switch-cold-other-workspace", "First switch in a launch, target in another workspace (click to target on screen)"),
     ("compositor-baseline", "Compositor alone, no app window"),
 ]
 
