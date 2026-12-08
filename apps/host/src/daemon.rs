@@ -129,6 +129,16 @@ pub async fn run(socket_path: PathBuf) -> anyhow::Result<()> {
                 service::agents::maintain();
                 // Snoozes end on the host's clock, connected or not.
                 service::history::maintain();
+                // glibc keeps the pages a burst of work freed for reuse, and
+                // `free` never hands back those below a live object, so a
+                // daemon's memory otherwise grows with its uptime. Once a
+                // minute, with the sweep: a trim walks every free block under
+                // the allocator's lock.
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                if sweep_temporaries {
+                    // SAFETY: takes no pointers; it only releases free pages.
+                    unsafe { libc::malloc_trim(0) };
+                }
             })
             .await;
         }
