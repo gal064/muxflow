@@ -14,8 +14,10 @@ generated code, and the voice sidecar contracts.
 exposed to hosted macOS capacity for the gate. A release runs it after the
 macOS package and the draft waits for it. It also runs nightly on main, which
 keeps the macOS Rust cache a release restores (a tag can read only main's
-caches) and reports a macOS-only break the day it lands. Run it by hand from
-the Actions tab before tagging if a change touches macOS-only code.
+caches) and reports a macOS-only break the day it lands. Its nightly run also
+builds the macOS package unsigned, which keeps the cache of the release's
+package build warm and catches a packaging break before a release. Run it by
+hand from the Actions tab before tagging if a change touches macOS-only code.
 The release builds every package beside the CI gate, opens the installed Linux
 x86-64 package in an X window and launches the signed Mac app from its bundle,
 and drafts the release once the gate, the macOS tests and the packages pass.
@@ -101,7 +103,8 @@ uploaded internally, use the distribution action instead of another release tag.
    (ad-hoc signed while the Apple secrets are absent) and exports the app's
    signed helper. Each package carries only its own helper; publishing
    attaches all three to the release (see Remote helpers below). The
-   Android job builds the APK with the release key and
+   Android job builds the APK for the ARM ABIs only (armeabi-v7a and
+   arm64-v8a; no phone needs x86) with the release key and
    checks its certificate against `apps/mobile/release-cert.sha256`.
    For either iOS suffix, the iOS job signs and uploads an IPA using the `ios-testflight` environment,
    waits for valid Apple processing and assigns it to the internal TestFlight
