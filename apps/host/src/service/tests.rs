@@ -84,6 +84,7 @@ async fn bulk_handshake_rejects_stale_server_identity_before_admission() {
                 bulk_connection: true,
                 expected_server_identity: "definitely-stale".into(),
                 connection_epoch: 9_007_199_254_740_993,
+                ..Default::default()
             }),
         ),
     )
@@ -841,4 +842,92 @@ async fn hook_ingests_stuck_on_the_disk_leave_runtime_workers_free() {
     drop(stuck);
     let response = outcome.unwrap();
     assert!(response.ok, "{response:?}");
+}
+
+/// A client that asks gets everything after the ServerHello as one deflate
+/// stream, each answer readable as soon as it is written; one that does not
+/// ask, the phone or anything older, gets the plain frames it always did.
+#[tokio::test]
+async fn the_host_deflates_its_side_only_for_a_client_that_asks() {
+    // A bulk lane carries files, much of them compressed already: plain even
+    // when it asks.
+    for (ask, bulk_connection, chosen) in [
+        (
+            v1::StreamCompression::Deflate,
+            false,
+            v1::StreamCompression::Deflate,
+        ),
+        (
+            v1::StreamCompression::None,
+            false,
+            v1::StreamCompression::None,
+        ),
+        (
+            v1::StreamCompression::Deflate,
+            true,
+            v1::StreamCompression::None,
+        ),
+    ] {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(serve_with_shutdown(server, None));
+        write_frame(
+            &mut client,
+            &envelope(
+                1,
+                0,
+                Payload::ClientHello(v1::ClientHello {
+                    connection_epoch: 3,
+                    bulk_connection,
+                    expected_server_identity: if bulk_connection {
+                        server_identity()
+                    } else {
+                        String::new()
+                    },
+                    accept_stream_compression: ask.into(),
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        let hello = read_frame(&mut client).await.unwrap().unwrap();
+        let Some(Payload::ServerHello(hello)) = hello.payload else {
+            panic!("no ServerHello");
+        };
+        assert_eq!(hello.stream_compression(), chosen);
+        write_frame(
+            &mut client,
+            &envelope(2, 0, Payload::Request(v1::Request::default())),
+        )
+        .await
+        .unwrap();
+
+        let client = client.into_std().unwrap();
+        client.set_nonblocking(false).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let answer = tokio::task::spawn_blocking(move || {
+            let mut stream = tmux_agent_protocol::HostStream::new(std::io::BufReader::new(&client));
+            if chosen == v1::StreamCompression::Deflate {
+                stream.inflate();
+            }
+            loop {
+                let frame = tmux_agent_protocol::read_frame_sync(&mut stream)
+                    .unwrap()
+                    .unwrap();
+                if frame.request_id == 2 {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let Some(Payload::Response(response)) = answer.payload else {
+            panic!("no answer to the request");
+        };
+        // An empty request is refused either way; what matters is that the
+        // refusal was read the way the hello said it would be written.
+        assert!(!response.ok && !response.error_code.is_empty());
+        task.abort();
+    }
 }

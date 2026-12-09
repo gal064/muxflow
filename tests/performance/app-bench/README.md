@@ -111,7 +111,8 @@ capture, ~16 ms):
 3. Idle, 1 workspace x 1 terminal: 60 s after a 15 s settle.
 4. Idle, 8 tabs x 2 panes: 60 s.
 5. Heavy output: `seq 1 3000000`, then `cat` of 200k colored lines (~25 MB),
-   each followed by the sentinel. Wall time from send to sentinel on screen,
+   then 24 MB of random base64 (what no compression can shrink much), each
+   followed by the sentinel. Wall time from send to sentinel on screen,
    CPU-seconds per category, peak PSS (0.5 s samples). Captures run every
    ~70 ms during this scenario and cost some compositor CPU, equally for both.
 6. Agent-like stream: `workloads/stream.pl`, 60 colored, often wrapping lines/s
@@ -214,9 +215,10 @@ each connection passes in `<dir>/wire/`, and every switch sample keeps the
 bytes down and up the link from its click until the pause after it
 (`wire_down`, `wire_up`).
 
-The app asks SSH for compression (`Compression=yes`), and this sshd grants it,
-as OpenSSH does by default. Start it with `SSHD_COMPRESSION=no` to model an SSH
-server that only offers `none`, such as Tailscale SSH.
+The desktop asks the host to deflate its side of the connection and does not
+ask SSH for compression; the phone still asks SSH for it, and this sshd grants
+it, as OpenSSH does by default. Start it with `SSHD_COMPRESSION=no` to model an
+SSH server that only offers `none`, such as Tailscale SSH.
 
 ```sh
 unset TMUX TMUX_PANE        # from inside tmux, always

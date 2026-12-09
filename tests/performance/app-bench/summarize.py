@@ -27,6 +27,7 @@ SCENARIOS = [
     ("idle-8x2", "Idle, 8 tabs x 2 panes"),
     ("heavy-seq", "Heavy output: seq 1 3000000"),
     ("heavy-cat", "Heavy output: cat of 200k colored lines"),
+    ("heavy-base64", "Heavy output: 24 MB of random base64"),
     ("stream", "Agent-like line stream (60 lines/s, 8x2 layout)"),
     ("agents-replay", "Recorded agents: 3 Claude + 3 Codex replays, rows working/done"),
     ("spinner-visible", "6 agents working, no output, window visible"),

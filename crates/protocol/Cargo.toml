@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 bytes.workspace = true
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 prost.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

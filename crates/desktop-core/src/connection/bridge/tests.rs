@@ -121,6 +121,69 @@ fn initial_snapshot_barrier_supersedes_events_already_in_its_sequence() {
     assert!(!event_follows_snapshot_barrier(&response, 41));
 }
 
+/// The desktop asks for a deflated stream and reads the snapshot that way
+/// when the host chose it; a host older than the field ignores the ask and
+/// writes plainly, and is read plainly.
+#[test]
+fn the_snapshot_is_read_the_way_the_host_chose_to_write_it() {
+    let hello = |compression: v1::StreamCompression| {
+        envelope(
+            1,
+            0,
+            Payload::ServerHello(v1::ServerHello {
+                connection_epoch: 9,
+                server_identity: "server-a".into(),
+                stream_compression: compression.into(),
+                ..Default::default()
+            }),
+        )
+    };
+    let response = envelope(
+        2,
+        0,
+        Payload::Response(v1::Response {
+            ok: true,
+            accepted_sequence: 4,
+            snapshot: Some(v1::Snapshot {
+                server_identity: "server-a".into(),
+                generation: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+    );
+    let frame = |envelope: &v1::Envelope| tmux_agent_protocol::encode_frame(envelope).unwrap();
+
+    let mut deflated = frame(&hello(v1::StreamCompression::Deflate));
+    let mut deflater = tmux_agent_protocol::FrameDeflater::new();
+    deflated.extend_from_slice(deflater.frame(&frame(&response)).unwrap());
+    deflated.extend_from_slice(deflater.flush().unwrap());
+    let mut plain = frame(&hello(v1::StreamCompression::None));
+    plain.extend(frame(&response));
+
+    for wire in [deflated, plain] {
+        let mut asked = Vec::new();
+        let (_, initial) = handshake_and_snapshot(
+            &mut asked,
+            &mut HostStream::new(Cursor::new(wire)),
+            9,
+            v1::StreamCompression::Deflate,
+        )
+        .unwrap();
+        assert_eq!(initial.accepted_sequence, 4);
+        let client_hello = tmux_agent_protocol::read_frame_sync(&mut asked.as_slice())
+            .unwrap()
+            .unwrap();
+        let Some(Payload::ClientHello(client_hello)) = client_hello.payload else {
+            panic!("the first frame written is not a ClientHello");
+        };
+        assert_eq!(
+            client_hello.accept_stream_compression(),
+            v1::StreamCompression::Deflate
+        );
+    }
+}
+
 #[test]
 fn client_hello_and_subscribe_are_written_before_the_first_read() {
     let hello = envelope(
@@ -156,7 +219,13 @@ fn client_hello_and_subscribe_are_written_before_the_first_read() {
         checked: false,
     };
 
-    let (_, initial) = handshake_and_snapshot(&mut writer, &mut reader, 9).unwrap();
+    let (_, initial) = handshake_and_snapshot(
+        &mut writer,
+        &mut HostStream::new(BufReader::new(&mut reader)),
+        9,
+        v1::StreamCompression::None,
+    )
+    .unwrap();
 
     assert!(reader.checked);
     assert_eq!(initial.accepted_sequence, 4);
@@ -256,6 +325,7 @@ impl StreamHarness {
             let result = serve_bridge(
                 request_write,
                 host,
+                v1::StreamCompression::None,
                 None,
                 &channel,
                 &client,
@@ -782,10 +852,13 @@ fn handshake_refuses_a_different_contract_or_epoch_without_reading_a_snapshot() 
             }),
         );
         hello.protocol_major = major;
-        let mut reader = Cursor::new(tmux_agent_protocol::encode_frame(&hello).unwrap());
-        let error = handshake_and_snapshot(&mut Vec::new(), &mut reader, 9)
-            .err()
-            .unwrap();
+        let mut reader = HostStream::new(Cursor::new(
+            tmux_agent_protocol::encode_frame(&hello).unwrap(),
+        ));
+        let error =
+            handshake_and_snapshot(&mut Vec::new(), &mut reader, 9, v1::StreamCompression::None)
+                .err()
+                .unwrap();
         assert!(error.contains(expected), "{error}");
     }
 }
@@ -832,22 +905,38 @@ fn every_handshake_failure_names_the_handshake() {
         }),
     );
     let mut failures = vec![
-        handshake_and_snapshot(&mut Vec::new(), &mut Reset, 9),
-        handshake_and_snapshot(&mut Vec::new(), &mut Cursor::new(Vec::new()), 9),
         handshake_and_snapshot(
             &mut Vec::new(),
-            &mut frames(std::slice::from_ref(&refused)),
+            &mut HostStream::new(BufReader::new(Reset)),
             9,
+            v1::StreamCompression::None,
         ),
         handshake_and_snapshot(
             &mut Vec::new(),
-            &mut frames(&[hello(tmux_agent_protocol::PROTOCOL_MAJOR - 1)]),
+            &mut HostStream::new(Cursor::new(Vec::new())),
             9,
+            v1::StreamCompression::None,
         ),
         handshake_and_snapshot(
             &mut Vec::new(),
-            &mut frames(&[hello(tmux_agent_protocol::PROTOCOL_MAJOR), refused]),
+            &mut HostStream::new(frames(std::slice::from_ref(&refused))),
             9,
+            v1::StreamCompression::None,
+        ),
+        handshake_and_snapshot(
+            &mut Vec::new(),
+            &mut HostStream::new(frames(&[hello(tmux_agent_protocol::PROTOCOL_MAJOR - 1)])),
+            9,
+            v1::StreamCompression::None,
+        ),
+        handshake_and_snapshot(
+            &mut Vec::new(),
+            &mut HostStream::new(frames(&[
+                hello(tmux_agent_protocol::PROTOCOL_MAJOR),
+                refused,
+            ])),
+            9,
+            v1::StreamCompression::None,
         ),
     ];
     for result in failures.drain(..) {
