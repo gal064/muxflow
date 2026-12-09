@@ -31,11 +31,32 @@ describe("what the sanitiser strips (§10.3, D4)", () => {
     expect(html).toContain("click");
   });
 
-  it("drops a remote image src and keeps an embedded data image", () => {
-    const remote = renderSafeMarkdown("![x](https://evil.example/pixel.png)");
-    expect(remote).not.toContain("https://evil.example");
+  it("never leaves a web image to load: it is a link, or inside a link its label", () => {
+    const remote = renderSafeMarkdown('![x](https://evil.example/pixel.png)\n\n<img src="http://evil.example/b.png">');
+    expect(remote).not.toContain("<img");
+    expect(remote).toContain('<a href="https://evil.example/pixel.png" rel="noopener noreferrer">x (evil.example)</a>');
+    expect(remote).toContain(">Image (evil.example)</a>");
+    const badge = renderSafeMarkdown("[![build](https://ci.dev/b.svg)](https://ci.dev/run)");
+    expect(badge).toBe('<p><a href="https://ci.dev/run" rel="noopener noreferrer">build (ci.dev)</a></p>\n');
+  });
+
+  it("keeps an embedded image and marks a file image for the app to read", () => {
     const embedded = renderSafeMarkdown("![x](data:image/png;base64,iVBORw0KGgo=)");
-    expect(embedded).toContain("data:image/png;base64,iVBORw0KGgo=");
+    expect(embedded).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+    const file = renderSafeMarkdown('![shot](img/a.png)\n\n<img src="../b.svg" width="20">');
+    expect(file).not.toContain(" src=");
+    expect(file).toContain('data-muxflow-src="img/a.png"');
+    expect(file).toContain('data-muxflow-src="../b.svg"');
+    const picture = renderSafeMarkdown('<picture><source srcset="dark.png"><img src="logo.png" srcset="logo@2x.png 2x"></picture>');
+    expect(picture).not.toContain("srcset");
+    expect(picture).toContain('data-muxflow-src="logo.png"');
+  });
+
+  it("draws any other image as its alt text", () => {
+    const html = renderSafeMarkdown('![log](server.log) ![](file:///etc/passwd) ![svg](data:image/svg+xml,%3Csvg%3E)');
+    expect(html).not.toContain("<img");
+    expect(html).toContain("log");
+    expect(html).toContain("svg");
   });
 });
 
