@@ -27,12 +27,13 @@ import { Sheet } from "../../ui/components/Sheet";
 import { notificationAttention } from "../notifications/attention";
 import { useVoiceMode, type TypeIntoPane, type VoiceRouting } from "../voice/useVoiceMode";
 import { toRouteParam } from "../../navigation/routeParams";
+import { unpinTerminal } from "../../navigation/paneViewPin";
 import { getConnection, toast } from "../../session/connectionManager";
 import { log } from "../../session/log";
 import { prefsStore } from "../../store/prefsStore";
 import { sessionStore } from "../../store/sessionStore";
 import { ConnectionStrip } from "../hosts/ConnectionStrip";
-import { FolderIcon } from "../../ui/components/MediaIcons";
+import { ChatIcon, FolderIcon } from "../../ui/components/MediaIcons";
 import { externalLinkTarget } from "../../ui/externalLinks";
 import { useSession } from "../../ui/hooks";
 import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
@@ -355,6 +356,14 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
       >
         {gone ? null : (
           <>
+            {agentPresent ? (
+              <HeaderButton label="Chat" onPress={() => {
+                unpinTerminal(paneId);
+                router.replace({ pathname: "/chat/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId) } });
+              }}>
+                <ChatIcon color={colors.chromeDim} size={20} />
+              </HeaderButton>
+            ) : null}
             <HeaderButton label="Files" onPress={() => router.push({ pathname: "/files/[paneId]", params: { paneId: toRouteParam(paneId) } })}>
               <FolderIcon color={colors.chromeDim} size={20} />
             </HeaderButton>
