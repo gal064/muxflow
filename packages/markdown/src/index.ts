@@ -3,10 +3,30 @@ import { marked } from "marked";
 
 const SAFE_LINK_URL = /^(?:https?:|mailto:|#)/i;
 const SAFE_EMBEDDED_IMAGE = /^data:image\/(?:png|gif|jpe?g|webp);base64,[a-z\d+/]+={0,2}$/i;
+const WEB_URL = /^https?:/i;
+/** The files the host serves as images, by extension. */
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
+
+/**
+ * Marks an image the page cannot load itself: a file on the host, which the
+ * app reads and hands back as a `data:` URL (the page's CSP allows no other).
+ */
+export const FILE_IMAGE_ATTRIBUTE = "data-muxflow-src";
 
 /** Embedded raster images only; the whole payload must stay base64. */
 export function isEmbeddedMarkdownImage(src: string): boolean {
   return SAFE_EMBEDDED_IMAGE.test(src);
+}
+
+/** `example.com` for `https://example.com/a.png`. */
+export function urlDomain(url: string): string {
+  const rest = url.includes("//") ? url.slice(url.indexOf("//") + 2) : url;
+  return rest.split(/[/?#]/)[0] ?? rest;
+}
+
+/** Whether `src` names a file the host serves as an image. */
+export function isMarkdownFileImage(src: string): boolean {
+  return isMarkdownFileLink(src) && IMAGE_FILE.test(src.split(/[?#]/)[0] ?? "");
 }
 
 /** File paths are inert links; schemes and network-path references are not. */
@@ -21,9 +41,30 @@ export function renderSafeMarkdown(source: string): string {
   const clean = DOMPurify.sanitize(parsed, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ["style", "iframe", "object", "embed", "form", "input", "button", "svg", "math"],
-    FORBID_ATTR: ["style", "srcdoc"],
+    // A `srcset` would win over the file image the app reads.
+    FORBID_ATTR: ["style", "srcdoc", "srcset"],
   });
   const document = new DOMParser().parseFromString(clean, "text/html");
+  // An embedded image draws; a file image is read by the app; a web image is
+  // a link to it (its label alone inside another link); anything else is its
+  // alt text.
+  for (const image of document.querySelectorAll("img")) {
+    const src = image.getAttribute("src")?.trim() ?? "";
+    const alt = image.getAttribute("alt")?.trim() ?? "";
+    image.removeAttribute(FILE_IMAGE_ATTRIBUTE);
+    if (isEmbeddedMarkdownImage(src)) continue;
+    if (isMarkdownFileImage(src)) {
+      image.setAttribute(FILE_IMAGE_ATTRIBUTE, src);
+      image.removeAttribute("src");
+      continue;
+    }
+    if (!WEB_URL.test(src)) {
+      image.replaceWith(document.createTextNode(alt));
+      continue;
+    }
+    const label = `${alt || "Image"} (${urlDomain(src)})`;
+    image.replaceWith(image.closest("a") ? document.createTextNode(label) : anchor(document, src, label));
+  }
   for (const element of document.querySelectorAll<HTMLElement>("[href], [src]")) {
     for (const attribute of ["href", "src"] as const) {
       const value = element.getAttribute(attribute);
@@ -65,4 +106,11 @@ export function renderSafeMarkdown(source: string): string {
     }
   }
   return document.body.innerHTML;
+}
+
+function anchor(document: Document, href: string, text: string): HTMLAnchorElement {
+  const link = document.createElement("a");
+  link.setAttribute("href", href);
+  link.textContent = text;
+  return link;
 }

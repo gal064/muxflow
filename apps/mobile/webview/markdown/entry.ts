@@ -10,8 +10,11 @@
 //   RN → page   { t: "render", source }   render Markdown into the body
 //   page → RN   { t: "ready" }            the page is listening
 //   page → RN   { t: "link", href }       a link was tapped; RN decides
+//   page → RN   { t: "images", srcs }     file images the page shows, as written
+//   RN → page   { t: "image", src, url }  one of them as a `data:` URL, or
+//                                         `null` to show its alt text
 
-import { renderSafeMarkdown } from "../../src/features/files/markdown";
+import { FILE_IMAGE_ATTRIBUTE, renderSafeMarkdown } from "../../src/features/files/markdown";
 
 declare global {
   interface Window {
@@ -19,28 +22,51 @@ declare global {
   }
 }
 
-type Outbound = { t: "ready" } | { t: "link"; href: string };
+type Outbound = { t: "ready" } | { t: "link"; href: string } | { t: "images"; srcs: string[] };
 
 function post(message: Outbound): void {
   window.ReactNativeWebView?.postMessage(JSON.stringify(message));
 }
 
+// The app sends the document more than once, in case one is lost; drawing it
+// again would read its images again.
+let shown: string | undefined;
+
 function render(source: string): void {
   const article = document.getElementById("content");
-  if (!article) return;
+  if (!article || source === shown) return;
+  shown = source;
   article.innerHTML = renderSafeMarkdown(source);
   window.scrollTo(0, 0);
+  const srcs = new Set(fileImages().map((image) => image.getAttribute(FILE_IMAGE_ATTRIBUTE) ?? ""));
+  srcs.delete("");
+  if (srcs.size) post({ t: "images", srcs: [...srcs] });
+}
+
+function fileImages(): HTMLImageElement[] {
+  return [...document.querySelectorAll<HTMLImageElement>(`img[${FILE_IMAGE_ATTRIBUTE}]`)];
+}
+
+/** Only an image `data:` URL may stand in; the CSP refuses any other. */
+function showImage(src: string, url: unknown): void {
+  for (const image of fileImages()) {
+    if (image.getAttribute(FILE_IMAGE_ATTRIBUTE) !== src) continue;
+    image.removeAttribute(FILE_IMAGE_ATTRIBUTE);
+    if (typeof url === "string" && url.startsWith("data:image/")) image.src = url;
+    else image.replaceWith(document.createTextNode(image.getAttribute("alt") ?? ""));
+  }
 }
 
 function handle(data: unknown): void {
   if (typeof data !== "string") return;
-  let message: { t?: unknown; source?: unknown };
+  let message: { t?: unknown; source?: unknown; src?: unknown; url?: unknown };
   try {
-    message = JSON.parse(data) as { t?: unknown; source?: unknown };
+    message = JSON.parse(data) as typeof message;
   } catch {
     return;
   }
   if (message.t === "render" && typeof message.source === "string") render(message.source);
+  if (message.t === "image" && typeof message.src === "string") showImage(message.src, message.url);
 }
 
 // react-native-webview delivers `postMessage` on `document` on Android and on
