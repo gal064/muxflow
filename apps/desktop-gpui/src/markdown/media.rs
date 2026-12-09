@@ -770,11 +770,24 @@ fn decode(bytes: Arc<[u8]>, svg: bool) -> Option<Decoded> {
     .flatten()
 }
 
+/// The system's fonts, read once, for SVG text: usvg cannot draw the app's.
+static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut fonts = resvg::usvg::fontdb::Database::new();
+    fonts.load_system_fonts();
+    Arc::new(fonts)
+});
+
 /// An SVG drawn at twice its size, with its size in CSS pixels. Its links to
 /// other files are never followed.
 fn rasterize_svg(bytes: &[u8]) -> Option<(image::RgbaImage, u32, u32)> {
     use resvg::{tiny_skia, usvg};
     let options = usvg::Options {
+        fontdb: Arc::clone(&SVG_FONTS),
+        // What SVG text that names no font draws in, as inline SVG does;
+        // usvg's default, Times New Roman, a Linux desktop often lacks.
+        font_family: SVG_FONTS
+            .family_name(&usvg::fontdb::Family::SansSerif)
+            .to_owned(),
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(|_, _| None),

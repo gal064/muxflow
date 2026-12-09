@@ -136,3 +136,12 @@ fn only_files_the_host_serves_as_images_are_read() {
         assert!(!is_image_path(path), "{path}");
     }
 }
+
+#[test]
+fn an_svg_file_draws_its_text() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 30"><text x="2" y="22" font-size="20">Layer 1</text></svg>"#;
+    let (image, width, height) = rasterize_svg(svg).unwrap();
+    assert_eq!((width, height), (120, 30));
+    let inked = image.pixels().filter(|p| p[3] > 0).count();
+    assert!(inked > 200, "{inked}");
+}
