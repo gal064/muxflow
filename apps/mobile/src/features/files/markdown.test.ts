@@ -49,7 +49,7 @@ describe("what the sanitiser strips (§10.3, D4)", () => {
     expect(file).not.toContain(" src=");
     expect(file).toContain('data-muxflow-src="img/a.png"');
     expect(file).toContain('data-muxflow-src="../b.svg"');
-    const picture = renderSafeMarkdown('<picture><source srcset="dark.png"><img src="logo.png" srcset="logo@2x.png 2x"></picture>');
+    const picture = renderSafeMarkdown('<picture><source srcset="dark.png"><img src="logo.png" srcset="logo-2x.png 2x"></picture>');
     expect(picture).not.toContain("srcset");
     expect(picture).toContain('data-muxflow-src="logo.png"');
   });
