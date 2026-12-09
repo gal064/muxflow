@@ -3,6 +3,9 @@
 // host's row (§9.1) it then goes to /home, so the user lands where they were
 // going while the connection comes up; a connection that fails for good pops
 // back to Hosts as a tap's does (`ConnectionChrome`'s `returnOnFailure`).
+// A notification tap that launched the app waits for this connection
+// (`createTapNavigator`), so its pane opens over /home, not under it: keep the
+// push here, when the dial starts.
 
 import { router, useIsFocused } from "expo-router";
 import { useEffect } from "react";
