@@ -44,8 +44,4 @@ then stop.
 Keep the desktop app MIT-licensed and exclude GPL and AGPL code. CI enforces
 the permissive allowlist in `deny.toml` with `cargo deny check licenses`.
 
-Do not read, port or paraphrase Zed's `editor`, `terminal`, `terminal_view` or
-`workspace` crates, or any other GPL or AGPL source. Work from the public APIs of
-`gpui`, `gpui-kit` and `alacritty_terminal`.
-
 Pin `gpui-kit` to an exact version and bump it in its own PR.
