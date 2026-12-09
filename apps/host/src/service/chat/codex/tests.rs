@@ -2841,6 +2841,37 @@ fn assert_reads(said: &[(Kind, String)], expected: &[(Kind, &str)]) {
     assert!(matches, "read:\n{said:#?}\nexpected:\n{expected:#?}");
 }
 
+/// What Codex says to the user mid-turn is an `agentMessage` of phase
+/// `commentary` (0.174.0): reply text, as its answer is (see the test after
+/// this one). Its reasoning is a `reasoning` item, and stays reasoning. The
+/// recorded reasoning had no summary; one is given here.
+#[tokio::test]
+async fn reasoning_stays_reasoning_beside_commentary() {
+    let (stream, _) = AGENT_IDLE;
+    let reasoning = "\"type\":\"reasoning\",\"id\":\"rs_038bba828c703b34016b15eef1b1f087d09283fb1e9f91f450\",\"summary\":[]";
+    assert!(stream.contains(reasoning));
+    let stream = stream.replace(
+        reasoning,
+        &reasoning.replace("[]", "[\"Planning the second subagent.\"]"),
+    );
+    let live = played_live(&stream);
+    let item = live
+        .client
+        .items
+        .iter()
+        .find(|item| item.id == "rs_038bba828c703b34016b15eef1b1f087d09283fb1e9f91f450")
+        .unwrap();
+    assert_eq!(
+        (Kind::try_from(item.kind).unwrap(), item.text.as_str()),
+        (Kind::Reasoning, "Planning the second subagent.")
+    );
+    let commentary = conversation(&live.client.items);
+    assert!(commentary.contains(&(
+        Kind::Assistant,
+        "I’ll start the subagent and end my turn without waiting.".into()
+    )));
+}
+
 #[tokio::test]
 async fn a_subagent_that_ends_while_no_turn_runs_is_said_to_have_come_back() {
     let (stream, resumed) = AGENT_IDLE;
