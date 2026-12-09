@@ -33,7 +33,7 @@ mod view;
 mod tests;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::Rc,
     sync::Arc,
 };
@@ -42,7 +42,7 @@ use desktop_core::connection::chat::{
     ChatAction, ChatAgentMode, ChatRequest, ChatResponse, ChatUsage,
 };
 use gpui_kit::{
-    AnyElement, App, BorrowAppContext, Entity, Global, KeyBinding, Pixels, Window, actions,
+    AnyElement, App, Entity, Global, KeyBinding, Pixels, Window, actions,
 };
 use tmux_control::Pane;
 
@@ -69,54 +69,69 @@ pub fn is_chat(pane: &Pane) -> bool {
     !pane.chat_adapter_id.is_empty()
 }
 
-/// The chat panes a person is watching as their terminal instead. Switching
-/// a pane's view is not switching the pane: the host still says it runs an
-/// agent, and the window still keeps its chat open at the host, so the
-/// toggle goes both ways at once. In memory only: a restart shows every
-/// chat as its chat.
-#[derive(Default)]
-pub struct TerminalPins(HashSet<(String, String)>);
-
-impl Global for TerminalPins {}
-
-impl TerminalPins {
-    fn key(server_identity: &str, pane_id: &str) -> (String, String) {
-        (server_identity.to_owned(), pane_id.to_owned())
+/// Swaps a terminal pane to its chat: the agent running in it becomes one,
+/// with its conversation kept. Asks by pane id, so the pane's host must be
+/// `profile_id`'s live connection on `server_identity`, or nothing happens.
+/// A refusal is reported to the connection's status line.
+pub fn to_chat(profile_id: &str, server_identity: &str, pane_id: &str, cx: &mut App) {
+    let Some(chats) = cx.try_global::<Chats>() else {
+        return;
+    };
+    let (controller, backend) = (chats.controller.clone(), chats.backend.clone());
+    let Some(link) = controller.read(cx).link(profile_id) else {
+        return;
+    };
+    if link.host_state.phase != ConnectionPhase::Connected
+        || link.host_state.server_identity.as_deref() != Some(server_identity)
+    {
+        return;
     }
-
-    /// Whether `pane` stays in the terminal view while its chat lives.
-    pub fn pinned(&self, server_identity: &str, pane_id: &str) -> bool {
-        self.0.contains(&Self::key(server_identity, pane_id))
-    }
-
-    /// The terminal view takes the pane from its chat, or the chat takes it
-    /// back. True afterwards means the pane stays a terminal.
-    pub fn toggle(&mut self, server_identity: &str, pane_id: &str) -> bool {
-        let key = Self::key(server_identity, pane_id);
-        if self.0.remove(&key) {
-            false
-        } else {
-            self.0.insert(key);
-            true
+    let Some(client_id) = link.client_id.clone() else {
+        return;
+    };
+    let answer = backend.chat_request(
+        client_id,
+        ChatRequest {
+            action: ChatAction::ToChat.into(),
+            pane_id: pane_id.to_owned(),
+            expected_server_identity: server_identity.to_owned(),
+            ..Default::default()
+        },
+    );
+    cx.spawn(async move |cx| {
+        if let Err(error) = answer.await {
+            cx.update(|cx| {
+                if let Some(chats) = cx.try_global::<Chats>() {
+                    let controller = chats.controller.clone();
+                    controller.update(cx, |controller, cx| {
+                        controller.report_status(format!("Could not open the chat: {error}"), cx)
+                    });
+                }
+            });
         }
-    }
+    })
+    .detach();
 }
 
-/// Whether `pane` is mounted as a chat now: the wire's truth, minus a view
-/// pin. Without a known tmux server nothing is pinned: a chat is of one, and
-/// a mount has no reason to ask about another's pane ids.
-pub fn shows_as_chat(pane: &Pane, server_identity: Option<&str>, cx: &App) -> bool {
-    is_chat(pane)
-        && server_identity.is_none_or(|server| {
-            !cx.try_global::<TerminalPins>()
-                .is_some_and(|pins| pins.pinned(server, &pane.id))
+/// Whether the terminal face of `pane_id` should offer its chat: an agent the
+/// host sees running there, whose adapter the host can run as a chat. The
+/// host owns the provider list; the desktop only reads what the snapshot
+/// says, so it never offers a swap this host cannot perform.
+pub fn agent_can_chat_in_pane(profile_id: &str, pane_id: &str, cx: &App) -> bool {
+    let Some(agents) = cx.try_global::<crate::agents::Agents>() else {
+        return false;
+    };
+    let runtime = agents.runtime.read(cx);
+    runtime
+        .agents(profile_id)
+        .into_iter()
+        .find(|agent| agent.present && agent.pane_id == pane_id)
+        .is_some_and(|agent| {
+            runtime
+                .adapters(profile_id)
+                .iter()
+                .any(|adapter| adapter.id == agent.adapter_id && adapter.supports_chat)
         })
-}
-
-/// Swaps one pane's chat and terminal view, whoever asks: a pill over the
-/// pane, or the command palette. The surface watching the pane redraws it.
-pub fn toggle_view(server_identity: &str, pane_id: &str, cx: &mut App) -> bool {
-    cx.update_global(|pins: &mut TerminalPins, _| pins.toggle(server_identity, pane_id))
 }
 
 /// Which chat a pane holds: its host's profile, its tmux server, its pane.
@@ -514,7 +529,6 @@ fn publish(controller: &Entity<ConnectionController>, cx: &mut App) {
 /// Called once from [`crate::features::init`].
 pub fn init(cx: &mut App) {
     cx.set_global(AgentModes::default());
-    cx.set_global(TerminalPins::default());
     // Below whatever is open inside the chat: a field, a menu or a popover
     // takes Escape first, and the chat has it only when they leave it.
     cx.bind_keys([KeyBinding::new("escape", Escape, Some(CONTEXT))]);

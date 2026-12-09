@@ -181,8 +181,9 @@ pub static COMMANDS: [CommandDefinition; 90] = [
     command("pane.resizeDown", "Resize pane down", PANE).linux_keys("Ctrl+Shift+ArrowDown").mutates().requires(Requires::Pane),
     // Ctrl+E is readline's end-of-line; Ghostty's Ctrl+Shift+Enter instead.
     command("pane.zoom", "Toggle pane zoom", PANE).keys("Meta+E", "Ctrl+Shift+Enter").mutates().requires(Requires::Pane),
-    // One face of the pane that runs an agent or the other: its conversation
-    // or the CLI drawing it. View state only, so it is never frozen.
+    // One face of the pane or the other: the agent's conversation, or the CLI
+    // drawing it. A real swap at the host, offered whenever either face is
+    // possible: a chat, or a terminal running an agent the host can chat with.
     command("pane.toggleChatView", "Toggle chat and terminal view", PANE).requires(Requires::Pane),
     command("pane.close", "Close pane…", PANE).mutates().requires(Requires::Pane).destructive(),
     // On Linux Ctrl+C is also the interrupt: see `keymap::shortcut_disposition`.
@@ -403,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn offers_the_view_toggle_only_while_the_pane_runs_an_agent() {
+    fn offers_the_view_toggle_only_for_a_pane_that_can_take_either_face() {
         assert!(!command_available(
             by_id("pane.toggleChatView"),
             &connected()

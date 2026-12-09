@@ -384,10 +384,20 @@ impl TerminalSurface {
         }
     }
 
-    /// The command palette swapped one of this window's panes between its
-    /// chat and its terminal view. The pins already say so; this redraws.
-    pub fn view_mode_toggled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync(window, cx);
+    /// The command palette swapped this window's pane from its chat to its
+    /// terminal. The pane's chat runs the request; the host's topology
+    /// answers with the swap and [`Self::apply_panes`] remounts. False when
+    /// the pane's chat is not mounted here.
+    pub fn swap_pane_to_terminal(&self, pane_id: &str, cx: &mut App) -> bool {
+        for mounted in &self.panes {
+            if let Mount::Chat(pane) = &mounted.pane {
+                if mounted.id.as_ref() == pane_id {
+                    pane.update(cx, |pane, cx| pane.to_terminal(cx));
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn unmount_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -595,10 +605,9 @@ impl TerminalSurface {
         let probes = link.read(cx).probes();
         let now = Instant::now();
         for geometry in wanted {
-            // The wire's truth minus a view pin: a chat pinned to its
-            // terminal takes the stale-swap path below, like any pane that
-            // changed kind, and keeps its chat among the window's kept ones.
-            let is_chat = chat::shows_as_chat(&geometry, server.as_deref(), cx);
+            // The wire's truth: a swap the person asked for lands here as a
+            // pane that changed kind, and takes the stale-swap path below.
+            let is_chat = chat::is_chat(&geometry);
             // What is mounted under this id is of another kind, or a chat of
             // another tmux server whose pane ids happen to match: it goes
             // before the pane is mounted as what it is now.
@@ -1289,7 +1298,7 @@ impl Render for TerminalSurface {
                         .when(bottom, |frame| {
                             frame.child(self.divider_handle(mounted, Axis::Vertical, cx))
                         })
-                        .when_some(view_toggle(mounted, cx), |frame, pill| frame.child(pill))
+                        .when_some(view_toggle(mounted, self.target.as_ref(), cx), |frame, pill| frame.child(pill))
                 })
                 .collect()
         });
@@ -1403,21 +1412,27 @@ impl Render for TerminalSurface {
     }
 }
 
-/// The pill that swaps a pane's chat and terminal view, on both faces of a
-/// pane that runs an agent. Over a terminal at its top right corner, which
-/// nothing else draws there; over a chat at its top left, because the
-/// Details card owns that face's top right. The plain toolbar tone, so it
-/// reads as chrome rather than as content.
-fn view_toggle(mounted: &Mounted, cx: &mut Context<TerminalSurface>) -> Option<AnyElement> {
-    if mounted.geometry.chat_adapter_id.is_empty() {
-        return None;
-    }
-    let palette = theme::palette(cx);
-    let (label, left) = match &mounted.pane {
-        Mount::Chat(_) => ("Terminal", true),
-        Mount::Terminal(_) => ("Chat", false),
-    };
+/// The pill that swaps a pane between its chat and its terminal, on both
+/// faces of a pane that runs an agent the host can make a chat. Over a
+/// terminal at its top right corner, which nothing else draws there; over a
+/// chat at its top left, because the Details card owns that face's top right.
+/// The plain toolbar tone, so it reads as chrome rather than as content.
+fn view_toggle(
+    mounted: &Mounted,
+    target: Option<&SurfaceTarget>,
+    cx: &mut Context<TerminalSurface>,
+) -> Option<AnyElement> {
+    let profile_id = target.map(|target| target.profile_id.clone())?;
     let pane_id = mounted.id.to_string();
+    let (label, left, chat) = match &mounted.pane {
+        Mount::Chat(pane) => ("Terminal", true, Some(pane.clone())),
+        Mount::Terminal(_) if !chat::agent_can_chat_in_pane(&profile_id, &pane_id, cx) => {
+            return None
+        }
+        Mount::Terminal(_) => ("Chat", false, None),
+    };
+    let server = target.and_then(|target| target.server_identity.clone())?;
+    let palette = theme::palette(cx);
     let pill = div()
         .id(SharedString::from(format!("pane-view-toggle-{pane_id}")))
         .absolute()
@@ -1434,16 +1449,11 @@ fn view_toggle(mounted: &Mounted, cx: &mut Context<TerminalSurface>) -> Option<A
         .text_color(palette.chrome_dim)
         .text_size(ui(theme::metrics::TYPE_META))
         .child(label)
-        .on_click(cx.listener(move |surface, _: &ClickEvent, window, cx| {
-            let Some(server) = surface
-                .target
-                .as_ref()
-                .and_then(|target| target.server_identity.clone())
-            else {
-                return;
-            };
-            chat::toggle_view(&server, &pane_id, cx);
-            surface.sync(window, cx);
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            match &chat {
+                Some(pane) => pane.update(cx, |pane, cx| pane.to_terminal(cx)),
+                None => chat::to_chat(&profile_id, &server, &pane_id, cx),
+            }
         }));
     Some(pill.into_any_element())
 }

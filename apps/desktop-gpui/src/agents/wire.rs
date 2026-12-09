@@ -199,6 +199,7 @@ fn map_adapter(value: &Value) -> Result<AdapterDescriptor, String> {
         supports_resume: flag(value, "supportsResume"),
         supports_hooks: flag(value, "supportsHooks"),
         supports_process_detection: flag(value, "supportsProcessDetection"),
+        supports_chat: flag(value, "supportsChat"),
         hook_config_path: string(value, "hookConfigPath"),
         hook_events: strings(value, "hookEvents"),
         // A wiring state this build does not know has told us nothing; guessing

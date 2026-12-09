@@ -132,6 +132,21 @@ pub(crate) trait ChatProvider: Send + Sync {
     fn terminal_options(&self, _options: &v1::ChatOptions) -> Vec<String> {
         Vec::new()
     }
+
+    /// What starts the agent as its own interactive program on `launch`'s
+    /// program with `arguments` (its options as command-line arguments),
+    /// continuing the conversation `session`: the swap of a chat back to
+    /// its terminal. An empty `session` starts a fresh conversation.
+    fn interactive_command(
+        &self,
+        launch: &Launch,
+        arguments: &[String],
+        _session: &str,
+    ) -> Vec<String> {
+        let mut argv = launch.program.clone();
+        argv.extend(arguments.iter().cloned());
+        argv
+    }
 }
 
 /// One pane's live conversation with its provider.
