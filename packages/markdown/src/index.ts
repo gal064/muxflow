@@ -1,11 +1,13 @@
 import DOMPurify from "dompurify";
-import { marked } from "marked";
+import { marked, type Token, type Tokens } from "marked";
 
 const SAFE_LINK_URL = /^(?:https?:|mailto:|#)/i;
 const SAFE_EMBEDDED_IMAGE = /^data:image\/(?:png|gif|jpe?g|webp);base64,[a-z\d+/]+={0,2}$/i;
 const WEB_URL = /^https?:/i;
 /** The files the host serves as images, by extension. */
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
+/** What a browser would load from elsewhere: each becomes a link to it. */
+const EMBEDS = ["iframe", "video", "audio", "object", "embed"];
 
 /**
  * Marks an image the page cannot load itself: a file on the host, which the
@@ -36,15 +38,69 @@ export function isMarkdownFileLink(href: string): boolean {
     && !/[\u0000-\u001f\u007f\\]/.test(href);
 }
 
+/** How many `<svg>` elements `html` opens and does not close. */
+export function openSvgs(html: string): number {
+  let open = 0;
+  for (const match of html.matchAll(/<(\/?)svg(?=[\s>/]|$)([^>]*)/gi)) {
+    if (match[1]) open -= 1;
+    else if (!(match[2] ?? "").trimEnd().endsWith("/")) open += 1;
+  }
+  return open;
+}
+
+/**
+ * Inline SVG with blank lines inside, drawn whole as a browser would draw the
+ * HTML. CommonMark ends an HTML block at the first blank line, so the lines
+ * after one parse as paragraphs (or indented code) and the SVG falls apart: a
+ * `<p>` inside an `<svg>` closes it. So a top-level HTML block that leaves an
+ * `<svg>` open takes the blocks after it, up to the one that closes it; one
+ * never closed stays as CommonMark reads it. The desktop does the same
+ * (`crates/live-markdown/src/svg.rs`).
+ */
+function joinSvgs(tokens: Token[]): void {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const first = tokens[i];
+    if (first?.type !== "html") continue;
+    let open = openSvgs(first.raw);
+    let j = i;
+    while (open > 0 && j + 1 < tokens.length) {
+      const next = tokens[j + 1]!;
+      const indentedCode = next.type === "code" && (next as Tokens.Code).codeBlockStyle === "indented";
+      if (!["html", "paragraph", "space"].includes(next.type) && !indentedCode) break;
+      j += 1;
+      open += openSvgs(next.raw);
+    }
+    if (j > i && open <= 0) {
+      const raw = tokens.slice(i, j + 1).map((token) => token.raw).join("");
+      tokens.splice(i, j - i + 1, { type: "html", block: true, pre: false, raw, text: raw });
+    }
+  }
+}
+
 export function renderSafeMarkdown(source: string): string {
-  const parsed = marked.parse(source, { async: false, gfm: true, breaks: false }) as string;
-  const clean = DOMPurify.sanitize(parsed, {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ["style", "iframe", "object", "embed", "form", "input", "button", "svg", "math"],
+  const options = { async: false, gfm: true, breaks: false } as const;
+  const tokens = marked.lexer(source, options);
+  joinSvgs(tokens);
+  const parsed = marked.parser(tokens, options);
+  // The sanitiser drops embeds whole; where they had an address, it stays as a link.
+  // "<body>" first keeps a leading `<style>` in the body, not the head.
+  const raw = new DOMParser().parseFromString(`<body>${parsed}`, "text/html");
+  for (const element of raw.querySelectorAll(EMBEDS.join(","))) {
+    const src = (element.getAttribute("src") ?? element.getAttribute("data")
+      ?? element.querySelector("source[src]")?.getAttribute("src") ?? "").trim();
+    element.replaceWith(src ? anchor(raw, src, src) : raw.createTextNode(`[${element.tagName.toLowerCase()}]`));
+  }
+  // Styles and inline SVG draw as in Obsidian; the page's CSP keeps any URL
+  // they name from loading.
+  const clean = DOMPurify.sanitize(raw.body.innerHTML, {
+    USE_PROFILES: { html: true, svg: true, svgFilters: true },
+    FORBID_TAGS: [...EMBEDS, "form", "input", "button", "select", "textarea", "math"],
     // A `srcset` would win over the file image the app reads.
-    FORBID_ATTR: ["style", "srcdoc", "srcset"],
+    FORBID_ATTR: ["srcdoc", "srcset"],
+    // A `<style>` at the start of a fragment is dropped otherwise.
+    FORCE_BODY: true,
   });
-  const document = new DOMParser().parseFromString(clean, "text/html");
+  const document = new DOMParser().parseFromString(`<body>${clean}`, "text/html");
   // An embedded image draws; a file image is read by the app; a web image is
   // a link to it (its label alone inside another link); anything else is its
   // alt text.
