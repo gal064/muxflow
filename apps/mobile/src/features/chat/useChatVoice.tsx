@@ -4,18 +4,18 @@
 
 import { useLayoutEffect, useMemo } from "react";
 
-import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
+import { ChatConnection } from "../../protocol/gen/chat_pb";
 import { toast } from "../../session/connectionManager";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
 import { sessionStore } from "../../store/sessionStore";
-import { hasCurrentSnapshot, turnOf, withDictation, type ChatPane } from "./chatModel";
+import { canStop, hasCurrentSnapshot, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
 import { followChatReplies } from "./followChatReplies";
 import { readDraft, writeDraft } from "./drafts";
 
 export type ChatVoiceParts = VoiceModeParts;
 
-export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping, onStop, onKeyboard, dictate }: {
+export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping, sendsNow, onStop, onKeyboard, dictate }: {
   paneId: string;
   sessionId: string;
   serverIdentity: string;
@@ -25,6 +25,8 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
   connected: boolean;
   /** Stop was pressed and the turn has not stopped yet. */
   stopping: boolean;
+  /** A message waits behind the turn: Stop is Send now. */
+  sendsNow: boolean;
   onStop: () => void;
   /** Leaves voice mode for the reply field. */
   onKeyboard: () => void;
@@ -54,8 +56,9 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
     connected,
     gone: pane?.status === "gone",
     screenHint: chatHint(pane),
-    working: turnOf(pane) === ChatTurnState.WORKING,
+    working: canStop(pane, connected),
     stopping: stopping || !connected || !hasCurrentSnapshot(pane),
+    sendsNow,
     onStop,
     onKeyboard,
     dictate: dictateText,

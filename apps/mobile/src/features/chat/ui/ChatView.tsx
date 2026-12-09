@@ -6,7 +6,7 @@ import { ChatConnection, ChatTurnState, type ChatBackgroundTask, type ChatComman
 import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
 import { filesState } from "../attach/attachState";
 import type { ChatAttachments } from "../attach/useAttachments";
-import { hasCurrentSnapshot, sideQuestion, type ChatPane, type CommandGroup } from "../chatModel";
+import { canStop, EDIT_STARTING, hasCurrentSnapshot, sideQuestion, type ChatPane, type CommandGroup, type ThoughtTime } from "../chatModel";
 import { chatStatus, followTurn, newTurnClock } from "../chatStatus";
 import type { GitDetails } from "../gitDetails";
 import { olderState, timelineRows, type TimelineRow } from "../timelineRows";
@@ -21,6 +21,7 @@ import { DetailsSheet } from "./DetailsSheet";
 import type { PendingAnswer } from "./PendingCard";
 import { RequestDock } from "./RequestDock";
 import { StatusLine } from "./StatusLine";
+import { ThoughtTimesContext } from "./ToolRow";
 import { useMessageActions } from "./useMessageActions";
 
 export interface ChatViewProps {
@@ -63,6 +64,10 @@ export interface ChatViewProps {
   onStop: () => void;
   /** Stop was pressed and the turn has not stopped yet. */
   stopping: boolean;
+  /** A message waits behind the turn: Stop has it answered now, and says Send now. */
+  sendsNow?: boolean;
+  /** Send now was pressed and the message is not read yet: it is off until then. */
+  sendingNow?: boolean;
   /** Stop was pressed for a background task. A promise that rejects says the host refused. */
   onStopTask: (taskId: string) => Promise<void> | void;
   onAnswer: (answer: PendingAnswer) => void;
@@ -91,6 +96,7 @@ export interface ChatViewProps {
 
 const NO_ROWS: TimelineRow[] = [];
 const NO_TASKS: ChatBackgroundTask[] = [];
+const NO_THOUGHTS: Readonly<Record<string, ThoughtTime>> = {};
 
 /**
  * The chat screen (mobile-chat-mock.html, S1 to S4): header, conversation,
@@ -104,6 +110,10 @@ export function ChatView(props: ChatViewProps) {
   const capabilities = pane?.catalog?.capabilities;
   const turn = state?.turn ?? ChatTurnState.UNSPECIFIED;
   const working = turn === ChatTurnState.WORKING;
+  // Stop shows only while the agent can be told to stop.
+  const stoppable = canStop(pane, connected);
+  // An edit rewinds first, which waits for the agent to be ready; a new message the host holds until then.
+  const editRefusal = props.editing !== undefined && state?.connection === ChatConnection.CONNECTING ? EDIT_STARTING : undefined;
   const pending = turn === ChatTurnState.WAITING ? state?.pending : undefined;
   const ended = pane?.status === "gone" || state?.connection === ChatConnection.ENDED || state?.connection === ChatConnection.FAILED;
   const usable = connected && pane?.status === "open" && !ended;
@@ -173,18 +183,20 @@ export function ChatView(props: ChatViewProps) {
         </View>
       ) : null}
 
-      <ChatTimeline
-        canEdit={messages.canEdit}
-        // Another chat is another conversation: what was open in this one is not open in that.
-        key={pane?.paneId ?? ""}
-        messages={messages.timeline}
-        older={olderState(pane, props.olderFailed)}
-        onEdit={messages.edit}
-        onLoadOlder={props.onLoadOlder}
-        onRetryOlder={props.onRetryOlder}
-        rows={rows}
-        replyAudio={voiceMode && voice?.replyItemId === messages.timeline.replyEndId ? voice?.reply : undefined}
-      />
+      <ThoughtTimesContext.Provider value={shown?.thoughts ?? NO_THOUGHTS}>
+        <ChatTimeline
+          canEdit={messages.canEdit}
+          // Another chat is another conversation: what was open in this one is not open in that.
+          key={pane?.paneId ?? ""}
+          messages={messages.timeline}
+          older={olderState(pane, props.olderFailed)}
+          onEdit={messages.edit}
+          onLoadOlder={props.onLoadOlder}
+          onRetryOlder={props.onRetryOlder}
+          rows={rows}
+          replyAudio={voiceMode && voice?.replyItemId === messages.timeline.replyEndId ? voice?.reply : undefined}
+        />
+      </ThoughtTimesContext.Provider>
 
       {pending ? (
         <RequestDock
@@ -220,6 +232,7 @@ export function ChatView(props: ChatViewProps) {
           disabled={!usable}
           draft={props.draft}
           editing={props.editing !== undefined}
+          editRefusal={editRefusal}
           inputRef={messages.field}
           onCancelEdit={props.onCancelEdit}
           onDraft={props.onDraft}
@@ -241,7 +254,9 @@ export function ChatView(props: ChatViewProps) {
           onStop={props.onStop}
           sending={props.busy}
           sideQuestion={!props.retryingReplacement && props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
-          stopping={props.stopping || !usable || !hasCurrentSnapshot(pane)}
+          sendsNow={props.sendsNow}
+          stoppable={stoppable}
+          stopping={props.stopping || props.sendingNow === true || !usable || !hasCurrentSnapshot(pane)}
           waiting={pending !== undefined}
           working={working}
         />

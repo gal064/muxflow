@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { ChatAction, ChatPermissionMode, ChatSpeed } from "./gen/chat_pb";
-import { CollisionPolicy, GitSummaryBase, Operation, TmuxActionKind } from "./gen/envelope_pb";
+import { CollisionPolicy, GitDiffTarget, GitSummaryBase, Operation, TmuxActionKind } from "./gen/envelope_pb";
 import { HistoryAction } from "./gen/history_pb";
 import {
   agentDiagnostics, cancelTerminalUpload, chatAnswer, chatClose, chatInterrupt, chatLoadOlder, chatOpen, chatRewind, chatSend, chatSetOptions, chatSideFork,
-  closeTmuxTarget, commitTerminalUpload, createSession, createWindow, gitBranches, gitBranchSummary, historyList, historyResume, historySnooze, historyWake, prepareTerminalUpload, resolveTerminalFile, setPinnedTarget,
+  closeTmuxTarget, commitTerminalUpload, createSession, createWindow, gitBranches, gitBranchSummary, gitDiff, gitStatus, historyList, historyResume, historySnooze, historyWake, prepareTerminalUpload, resolveTerminalFile, setPinnedTarget,
   UPLOAD_CHUNK_BYTES, voiceProvision, voiceSession, voiceSpeak, voiceStatus, voiceTranscribe, writeTerminalUploadChunk,
 } from "./requests";
 
@@ -100,6 +100,17 @@ describe("git request builders", () => {
     const request = gitBranches("op-3", "/work/repo", "file-v2:root", "server-a");
     expect(request.operation).toBe(Operation.GIT_BRANCHES);
     expect(request.git).toMatchObject({ operationId: "op-3", root: "/work/repo", rootToken: "file-v2:root", expectedServerIdentity: "server-a", summaryBase: GitSummaryBase.UNSPECIFIED, branch: "" });
+  });
+
+  it("asks for the status, and for one file's diff in the repository it named", () => {
+    const status = gitStatus("op-4", "/work/repo", "file-v2:root", "server-a");
+    expect(status.operation).toBe(Operation.GIT_STATUS);
+    expect(status.git).toMatchObject({ operationId: "op-4", root: "/work/repo", rootToken: "file-v2:root", expectedServerIdentity: "server-a", repositoryId: "" });
+
+    const path = new TextEncoder().encode("src/a.rs");
+    const diff = gitDiff("op-5", "/work/repo", "file-v2:root", "server-a", "repo-1", path, GitDiffTarget.STAGED);
+    expect(diff.operation).toBe(Operation.GIT_DIFF);
+    expect(diff.git).toMatchObject({ operationId: "op-5", root: "/work/repo", rootToken: "file-v2:root", expectedServerIdentity: "server-a", repositoryId: "repo-1", path, diffTarget: GitDiffTarget.STAGED, mutation: 0, hunkIndex: 0 });
   });
 });
 

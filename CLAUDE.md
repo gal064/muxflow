@@ -13,6 +13,14 @@ it. Require matching `PROTOCOL_MAJOR` and reject mismatches without fallbacks.
 Bump the major only when a phone that is not updated yet cannot work with the
 new host. Harmless additive changes keep the major.
 
+## Desktop and mobile parity
+
+Keep the UI and features the same on desktop and mobile.
+- Fix a bug on both desktop and mobile in the same PR.
+- Before you build a new feature, confirm with the user whether it is
+  desktop-only. If it is relevant to the phone, build it on both in the same PR.
+- When the two must differ, confirm the difference with the user.
+
 ## Development cycle
 
 After a successful `gdev_cycle`, default to opening a PR and merging it into

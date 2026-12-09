@@ -20,6 +20,7 @@ import {
   chatOpen,
   chatRewind,
   chatSend,
+  chatSendNow,
   chatSetOptions,
   chatSideFork,
   chatStopTask,
@@ -174,6 +175,7 @@ export class ChatClient {
       loadingOlder: false,
       pendingPage: undefined,
       outgoing: [],
+      awaitingTurn: false,
     });
     for (const paneId of this.kept.keys()) {
       if (this.kept.size <= KEPT_CHATS) break;
@@ -468,6 +470,13 @@ export class ChatClient {
     const pane = this.requirePane(paneId);
     if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before stopping the agent.");
     await this.request(chatInterrupt(this.target(pane)));
+  }
+
+  /** Has the messages queued behind the running turn answered now, ending nothing the agent runs: the turn goes on, taking them in. */
+  async sendNow(paneId: string): Promise<void> {
+    const pane = this.requirePane(paneId);
+    if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before sending the message now.");
+    await this.request(chatSendNow(this.target(pane)));
   }
 
   async answer(paneId: string, requestId: string, answer: MessageInitShape<typeof ChatAnswerSchema>): Promise<void> {

@@ -16,7 +16,7 @@ import { VoiceController } from "../../voice/VoiceController";
 import { VoiceRecorderCoordinator } from "../../voice/recorderCoordinator";
 import { FakeConnection, FakeFiles, FakePlayer, FakeRecorder, speechResponse } from "../../voice/testing";
 import { voiceStore } from "../../voice/voiceStore";
-import { newChatPane, slashMatches, withPickedCommand, type ChatPane } from "../chatModel";
+import { newChatPane, slashMatches, stopAction, withPickedCommand, type ChatPane } from "../chatModel";
 import {
   chatItems,
   deltaEvent,
@@ -44,7 +44,7 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 type Calls = { send: string[]; answers: PendingAnswer[]; stop: number; options: unknown[]; edits: string[]; voice: boolean[]; older: number; retryOlder: number; details: boolean[] };
 
 /** ChatView with the screen's own state (draft, edit, details) and every action recorded. */
-function Harness({ pane, calls, connected = true, voiceMode = false, voice, busy = false, stopping = false, olderFailed = false }: { pane: ChatPane | undefined; calls: Calls; connected?: boolean; voiceMode?: boolean; voice?: ChatViewProps["voice"]; busy?: boolean; stopping?: boolean; olderFailed?: boolean }) {
+function Harness({ pane, calls, connected = true, voiceMode = false, voice, busy = false, stopping = false, sendingNow = false, olderFailed = false }: { pane: ChatPane | undefined; calls: Calls; connected?: boolean; voiceMode?: boolean; voice?: ChatViewProps["voice"]; busy?: boolean; stopping?: boolean; sendingNow?: boolean; olderFailed?: boolean }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<ChatItem | undefined>(undefined);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -75,6 +75,8 @@ function Harness({ pane, calls, connected = true, voiceMode = false, voice, busy
       onStopTask={() => undefined}
       onVoiceMode={(on) => calls.voice.push(on)}
       pane={pane}
+      sendingNow={sendingNow}
+      sendsNow={stopAction(pane, stopping) === "sendNow"}
       stopping={stopping}
       title="Wrapped link bug"
       voice={voice}
@@ -464,6 +466,13 @@ describe("phone chat mocks", () => {
       press(byLabel(view, "Stop the agent"));
       press(byLabel(view, "Keyboard"));
       expect(stops).toEqual(["tipDone", "stop", "keyboard"]);
+      // With a message queued, its Stop is Send now: it says so and ends nothing.
+      const sendNow = { ...voice, pane: <ChatVoicePane controller={controller} hint="" onKeyboard={() => undefined} onStop={() => stops.push("sendNow")} onTipDone={() => undefined} phase="idle" sendsNow stopping={false} tip={false} working /> };
+      rerender(view, <Harness calls={calls} pane={pane} voice={sendNow} voiceMode />);
+      expect(allByLabel(view, "Stop the agent")).toHaveLength(0);
+      expect(textOf(view.toJSON())).toContain("Send now");
+      press(byLabel(view, "Send now"));
+      expect(stops.at(-1)).toBe("sendNow");
       // Even if React still has the old voice state, the timeline hides it on send and under another answer.
       const sending = { ...pane, outgoing: [{ id: "u2", text: "Again?", acked: false }] };
       rerender(view, <Harness calls={calls} pane={sending} voice={voice} voiceMode />);
@@ -665,6 +674,13 @@ describe("above the reply field (mobile-chat-mock.html, S3)", () => {
     rerender(view, <Harness calls={calls} pane={workingOn(thinking)} />);
     // Thinking that still streams is what the line says, and not a step yet.
     expect(textOf(view.toJSON())).toContain("Thinking… 6s 1 step so far");
+    // Under it, one line of what it thinks: the line so far, then its latest whole sentence.
+    const preview = () => view.root.findAll((node) => isHost(node, "Text") && node.props.numberOfLines === 1 && node.children.join("").startsWith("Boxed output"));
+    expect(preview().map((node) => node.children.join(""))).toEqual(["Boxed output is hard-wrapped"]);
+    expect(within(preview()[0]!, listOf(view))).toBe(false);
+    const sentences = [...running.slice(0, 2), text("think", ChatItemKind.REASONING, "First the view. Boxed output is hard-wrapped. So the join", { streaming: true })];
+    rerender(view, <Harness calls={calls} pane={workingOn(sentences)} />);
+    expect(preview().map((node) => node.children.join(""))).toEqual(["Boxed output is hard-wrapped."]);
     writeRender("status", view.toJSON());
 
     const agents = [user("q", "Check every caller.", 6), tool("agent", { kind: ChatToolKind.SUBAGENT, title: "agent", detail: "Find the other callers", status: ChatToolStatus.RUNNING })];
@@ -678,6 +694,41 @@ describe("above the reply field (mobile-chat-mock.html, S3)", () => {
     rerender(view, <Harness calls={calls} pane={workingOn(running)} stopping />);
     expect(textOf(view.toJSON())).toContain("Stopping… Send a follow-up while it works");
     expect(byLabel(view, "Stop").props.disabled).toBe(true);
+  });
+
+  it("A message queued while a step runs: said under it, the line stays on the step, and Stop is Send now", () => {
+    const calls = newCalls();
+    const running = [
+      user("q", "Add the fixture.", 6),
+      tool("read", { kind: ChatToolKind.READ, title: "read", detail: "links.rs", path: "src/links.rs" }),
+      tool("run", { title: "run", detail: "cargo test -p terminal-interactions links", status: ChatToolStatus.RUNNING }),
+    ];
+    const queued = text("q2", ChatItemKind.USER, "Also check the plain case.", { queued: true });
+    const view = render(<Harness calls={calls} pane={workingOn([...running, queued])} />);
+    const shown = textOf(view.toJSON());
+    expect(shown).toContain("Also check the plain case. Queued · read after the current step");
+    byLabel(view, "Queued until the current step ends");
+    expect(shown).toMatch(/Running cargo test -p terminal-interactions links… \d+s 2 steps so far/);
+    // Stop has it answered now, and says so; nothing is stopping.
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    expect(shown).toContain("Send now");
+    press(byLabel(view, "Send now"));
+    expect(calls.stop).toBe(1);
+    // Pressed: off until the message is read, and nothing says Stopping.
+    rerender(view, <Harness calls={calls} pane={workingOn([...running, queued])} sendingNow />);
+    expect(byLabel(view, "Send now").props.disabled).toBe(true);
+    expect(textOf(view.toJSON())).not.toContain("Stopping…");
+    writeRender("queued", view.toJSON());
+
+    // Stop already pressed: it stays Stop, off until the turn stops.
+    rerender(view, <Harness calls={calls} pane={workingOn([...running, queued])} stopping />);
+    expect(byLabel(view, "Stop").props.disabled).toBe(true);
+    expect(allByLabel(view, "Send now")).toHaveLength(0);
+
+    // Read: the label goes, and Stop is Stop again.
+    rerender(view, <Harness calls={calls} pane={workingOn([...running, { ...queued, queued: false }])} />);
+    expect(allByLabel(view, "Queued until the current step ends")).toHaveLength(0);
+    byLabel(view, "Stop");
   });
 
   it("The time counts from when the turn was seen to start, once a second", () => {
@@ -705,6 +756,57 @@ describe("above the reply field (mobile-chat-mock.html, S3)", () => {
     rerender(view, <Harness calls={calls} pane={idle} />);
     expect(textOf(view.toJSON())).not.toContain("Working…");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("A message on its way shows Working at once, timed only once the turn starts; Stop waits for the agent to be ready", () => {
+    const calls = newCalls();
+    const items = [user("q0", "Earlier question", 600), text("a0", ChatItemKind.ASSISTANT, "Done.")];
+    const at = (turn: ChatTurnState, connection: ChatConnection, outgoing = true): ChatPane => ({
+      ...paneFrom([snapshotEvent(5n, items, { state: state({ turn, connection }) })]),
+      outgoing: outgoing ? [{ id: "m1", text: "Next.", acked: false }] : [],
+    });
+    const view = render(<Harness calls={calls} pane={at(ChatTurnState.IDLE, ChatConnection.READY)} />);
+    expect(statusOf(view).map((node) => node.children.join(""))).toEqual(["Working…"]);
+    expect(textOf(view.toJSON())).not.toMatch(/Working… \d/);
+    // While the agent starts the host holds the message, and the line says the same.
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.IDLE, ChatConnection.CONNECTING)} />);
+    expect(statusOf(view).map((node) => node.children.join(""))).toEqual(["Working…"]);
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    // A turn the host reports before the agent is ready cannot be stopped yet: Send stays.
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.WORKING, ChatConnection.CONNECTING, false)} />);
+    expect(textOf(view.toJSON())).toContain("Working… 0s");
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    type(byLabel(view, "Message"), "And the docs.");
+    expect(byLabel(view, "Send").props.disabled).toBe(false);
+    // One that takes no message mid-turn has Send off until the turn ends.
+    const starting = at(ChatTurnState.WORKING, ChatConnection.CONNECTING, false);
+    rerender(view, <Harness calls={calls} pane={{ ...starting, catalog: { ...starting.catalog!, capabilities: { ...starting.catalog!.capabilities!, sendMidTurn: false } } }} />);
+    expect(byLabel(view, "Send").props.disabled).toBe(true);
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.WORKING, ChatConnection.READY, false)} />);
+    press(byLabel(view, "Stop"));
+    expect(calls.stop).toBe(1);
+    // Neither while the turn waits on the user, nor once nothing is on its way.
+    rerender(view, <Harness calls={calls} pane={{ ...at(ChatTurnState.WAITING, ChatConnection.READY), state: state({ turn: ChatTurnState.WAITING, pending: permissionRequest() }) }} />);
+    expect(statusOf(view)).toHaveLength(0);
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.IDLE, ChatConnection.READY, false)} />);
+    expect(statusOf(view)).toHaveLength(0);
+  });
+
+  it("While the agent starts a new message is held for it, but an edit is not sent until it is ready", () => {
+    const calls = newCalls();
+    const at = (connection: ChatConnection) => paneFrom([snapshotEvent(5n, chatItems(), { state: state({ connection }) })]);
+    const view = render(<Harness calls={calls} pane={at(ChatConnection.CONNECTING)} />);
+    type(byLabel(view, "Message"), "Next.");
+    expect(byLabel(view, "Send").props.disabled).toBe(false);
+    type(byLabel(view, "Message"), "");
+    // An edit rewinds first, which waits: it can be made, and Send says why it is off.
+    longPress(view.root.find((node) => isHost(node, "Pressable") && node.props.accessibilityHint === "Hold for message actions"));
+    press(byText(view, "Edit and resend"));
+    expect(calls.edits).toEqual(["q1"]);
+    expect(byLabel(view, "Send").props).toMatchObject({ disabled: true, accessibilityHint: "The agent is still starting." });
+    rerender(view, <Harness calls={calls} pane={at(ChatConnection.READY)} />);
+    expect(byLabel(view, "Send").props).toMatchObject({ disabled: false, accessibilityHint: undefined });
   });
 
   it("No status line while the chat cannot be followed", () => {

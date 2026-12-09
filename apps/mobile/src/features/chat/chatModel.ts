@@ -5,6 +5,7 @@
 
 import {
   ChatCommandKind,
+  ChatConnection,
   ChatItemKind,
   ChatTurnState,
   type ChatCatalog,
@@ -85,7 +86,19 @@ export interface ChatPane {
    */
   ignoredUnheldAt: bigint;
   outgoing: OutgoingMessage[];
+  /**
+   * The host showed back a message this phone sent before it said the turn
+   * started: the agent is about to work on it (desktop `awaiting_turn`).
+   */
+  awaitingTurn: boolean;
+  /** Thoughts this phone watched stream, by item id (desktop `thoughts`). */
+  thoughts: Readonly<Record<string, ThoughtTime>>;
 }
+
+/** A thought watched from its start: when it started, then how long it took, in milliseconds. */
+export type ThoughtTime = { since: number } | { took: number };
+
+const NO_THOUGHTS: Readonly<Record<string, ThoughtTime>> = {};
 
 export function newChatPane(paneId: string, serverIdentity: string): ChatPane {
   return {
@@ -104,6 +117,8 @@ export function newChatPane(paneId: string, serverIdentity: string): ChatPane {
     pendingPage: undefined,
     ignoredUnheldAt: 0n,
     outgoing: [],
+    awaitingTurn: false,
+    thoughts: NO_THOUGHTS,
   };
 }
 
@@ -120,13 +135,13 @@ export interface EventOutcome {
  * applies only at exactly the next revision, is ignored at or below the
  * current one, and is a lost change above it.
  */
-export function applyChatEvent(pane: ChatPane, event: ChatEvent): EventOutcome {
+export function applyChatEvent(pane: ChatPane, event: ChatEvent, now: number = Date.now()): EventOutcome {
   const change = event.change;
   if (change.case === "snapshot") {
     const snapshot = change.value;
     const items = [...snapshot.items];
     return {
-      pane: {
+      pane: followSends(pane, {
         ...pane,
         status: "open",
         error: "",
@@ -142,7 +157,9 @@ export function applyChatEvent(pane: ChatPane, event: ChatEvent): EventOutcome {
         ignoredUnheldAt: 0n,
         // The snapshot is the truth for everything the host already accepted.
         outgoing: pane.outgoing.filter((message) => !message.acked && !items.some((item) => item.id === message.id)),
-      },
+        // Not watched from their start.
+        thoughts: NO_THOUGHTS,
+      }, "snapshot"),
       reopen: false,
     };
   }
@@ -156,6 +173,7 @@ export function applyChatEvent(pane: ChatPane, event: ChatEvent): EventOutcome {
       const item = change.value;
       next.items = [...pane.items.filter((held) => held.id !== item.id), item];
       next.outgoing = pane.outgoing.filter((message) => message.id !== item.id);
+      if (item.kind === ChatItemKind.REASONING && item.streaming) next.thoughts = { ...pane.thoughts, [item.id]: { since: now } };
       break;
     }
     case "updated": {
@@ -166,6 +184,10 @@ export function applyChatEvent(pane: ChatPane, event: ChatEvent): EventOutcome {
         break;
       }
       next.items = pane.items.map((held, at) => (at === index ? item : held));
+      const watched = pane.thoughts[item.id];
+      if (item.kind === ChatItemKind.REASONING && !item.streaming && watched && "since" in watched) {
+        next.thoughts = { ...pane.thoughts, [item.id]: { took: Math.max(0, now - watched.since) } };
+      }
       break;
     }
     case "delta": {
@@ -189,23 +211,47 @@ export function applyChatEvent(pane: ChatPane, event: ChatEvent): EventOutcome {
       const after = change.value.afterItemId;
       if (after === "") {
         // Rewinding the first message drops everything, loaded or not.
-        next = { ...next, items: [], olderCursor: "", pendingPage: undefined };
+        next = { ...next, items: [], olderCursor: "", pendingPage: undefined, thoughts: NO_THOUGHTS };
         break;
       }
       const index = pane.items.findIndex((held) => held.id === after);
       if (index < 0) return { pane: { ...pane, resyncing: true }, reopen: true };
       next.items = pane.items.slice(0, index + 1);
+      const kept = new Set(next.items.map((item) => item.id));
+      next.thoughts = Object.fromEntries(Object.entries(pane.thoughts).filter(([id]) => kept.has(id)));
       break;
     }
     default:
       break;
   }
+  next = followSends(pane, next, change.case);
   const page = next.pendingPage;
   if (page && next.revision !== undefined && next.revision >= page.revision) {
     next.pendingPage = undefined;
     return { pane: next, reopen: false, page };
   }
   return { pane: next, reopen: false };
+}
+
+/**
+ * Whether a message on its way still waits for its turn, after an event
+ * took `before` to `next` (desktop pane.rs `changed`). It does from when the
+ * host shows it back, while the agent starts or is ready and idle, until the
+ * turn starts or ends, or the conversation is rewound. During startup Codex
+ * shows a held message again in a snapshot, then says it is ready before its
+ * turn starts; a snapshot of a ready agent already says the current turn.
+ */
+function followSends(before: ChatPane, next: ChatPane, change: ChatEvent["change"]["case"]): ChatPane {
+  const connection = next.state?.connection;
+  const beforeTurn = turnOf(next) === ChatTurnState.IDLE
+    && (next.state?.turnsEnded ?? 0n) === (before.state?.turnsEnded ?? 0n)
+    && change !== "truncate"
+    && (connection === ChatConnection.CONNECTING || (connection === ChatConnection.READY && change !== "snapshot"));
+  // A host command such as /rename shows back a notice, and has no turn.
+  const echoed = before.outgoing.some((message) => !next.outgoing.some((left) => left.id === message.id)
+    && next.items.some((item) => item.id === message.id && item.kind === ChatItemKind.USER));
+  const awaitingTurn = beforeTurn && (before.awaitingTurn || echoed);
+  return awaitingTurn === next.awaitingTurn ? next : { ...next, awaitingTurn };
 }
 
 export type PageOutcome =
@@ -250,6 +296,28 @@ export function hasCurrentSnapshot(pane: ChatPane | undefined): boolean {
 
 export function turnOf(pane: ChatPane | undefined): ChatTurnState {
   return pane?.state?.turn ?? ChatTurnState.UNSPECIFIED;
+}
+
+/**
+ * Stop shows (desktop composer.rs `stoppable`): the turn works and the agent
+ * can be told to stop, so the phone is connected, the chat open and the
+ * agent ready. While it starts, the host could not pass a stop on.
+ */
+export function canStop(pane: ChatPane | undefined, connected: boolean): boolean {
+  return connected && pane?.status === "open" && turnOf(pane) === ChatTurnState.WORKING && pane.state?.connection === ChatConnection.READY;
+}
+
+/** Why an edit cannot be sent now: it rewinds first, which waits for a ready agent (desktop pane.rs `agent_refusal`). */
+export const EDIT_STARTING = "The agent is still starting.";
+
+/**
+ * What Stop does, as the desktop's Escape: nothing more once Stop was
+ * pressed; while a message waits behind the turn, has it answered now,
+ * ending nothing the agent runs; otherwise stops the agent.
+ */
+export function stopAction(pane: ChatPane | undefined, stopping: boolean): "none" | "sendNow" | "interrupt" {
+  if (stopping) return "none";
+  return pane?.items.some((item) => item.queued) ? "sendNow" : "interrupt";
 }
 
 export function currentModel(pane: ChatPane | undefined): ChatModel | undefined {

@@ -204,6 +204,8 @@ function composerElement(fields: Partial<ComposerDictation>, calls: string[], pr
       sending={false}
       sideQuestion={false}
       waiting={false}
+      // A working agent can be told to stop, unless a test says otherwise.
+      stoppable={props.working ?? false}
       working={false}
       {...props}
     />

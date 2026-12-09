@@ -15,6 +15,7 @@ import {
   FileServiceRequestSchema,
   GitRequestSchema,
   GitSummaryBase,
+  type GitDiffTarget,
   Operation,
   RequestSchema,
   TmuxActionKind,
@@ -332,6 +333,34 @@ export function gitBranches(operationId: string, root: string, rootToken: string
   });
 }
 
+/** GIT_STATUS: the repository and its changed files, in `Response.git.status`. */
+export function gitStatus(operationId: string, root: string, rootToken: string, expectedServerIdentity: string): Request {
+  return create(RequestSchema, {
+    operation: Operation.GIT_STATUS,
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity }),
+  });
+}
+
+/**
+ * GIT_DIFF: one file's changes, in `Response.git.diff`, as the desktop's diff
+ * tab reads them. `repositoryId` is the one GIT_STATUS answered with; `path`
+ * is relative to the worktree root, as a status entry carries it.
+ */
+export function gitDiff(
+  operationId: string,
+  root: string,
+  rootToken: string,
+  expectedServerIdentity: string,
+  repositoryId: string,
+  path: Uint8Array,
+  diffTarget: GitDiffTarget,
+): Request {
+  return create(RequestSchema, {
+    operation: Operation.GIT_DIFF,
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget }),
+  });
+}
+
 // Terminal upload (docs/design/mobile-chat-plan.md §3 "Attachments"): how a
 // file reaches the host's upload folder. Bulk lane only, and all four on the
 // same connection: the host keeps an upload with the connection that prepared
@@ -516,6 +545,11 @@ export function chatSend(target: ChatTarget, text: string, clientMessageId: stri
 /** CHAT_ACTION_INTERRUPT: stops the running turn. */
 export function chatInterrupt(target: ChatTarget): Request {
   return chat(ChatAction.INTERRUPT, target);
+}
+
+/** CHAT_ACTION_SEND_NOW: has the messages queued behind the running turn answered now, ending no command or subagent. */
+export function chatSendNow(target: ChatTarget): Request {
+  return chat(ChatAction.SEND_NOW, target);
 }
 
 /** CHAT_ACTION_ANSWER: answers `ChatState.pending`, named by its `requestId`. */

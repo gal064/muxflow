@@ -380,6 +380,7 @@ describe("ChatClient", () => {
     expect(client.pane(PANE)?.status).toBe("error");
     const check = async () => {
       await expect(client.interrupt(PANE)).rejects.toThrow("catch up");
+      await expect(client.sendNow(PANE)).rejects.toThrow("catch up");
       await expect(client.rewindAndSend(PANE, "q1", "edit", [], () => {})).rejects.toThrow("catch up");
     };
     await check();
@@ -388,23 +389,29 @@ describe("ChatClient", () => {
     client.retry(PANE);
     await check();
     expect(actions()).not.toContain(ChatAction.INTERRUPT);
+    expect(actions()).not.toContain(ChatAction.SEND_NOW);
     expect(actions()).not.toContain(ChatAction.REWIND);
   });
 
-  it("answers, interrupts, sets options and forks with the pane named", async () => {
+  it("answers, interrupts, sends now, sets options and forks with the pane named", async () => {
     const { client, answers, connection } = setup();
     client.acquire(PANE);
     await flush();
     await client.answer(PANE, "p1", { allow: true });
     await client.interrupt(PANE);
+    await client.sendNow(PANE);
     await client.setOptions(PANE, { effort: "max" });
     answers[ChatAction.SIDE_FORK] = () => create(ResponseSchema, { ok: true, chat: { forkedPaneId: "%9" } });
     expect(await client.sideFork(PANE, "which file?")).toBe("%9");
     const sent = connection.of(Operation.CHAT).slice(1).map((request) => request.chat!);
-    expect(sent.map((chat) => chat.action)).toEqual([ChatAction.ANSWER, ChatAction.INTERRUPT, ChatAction.SET_OPTIONS, ChatAction.SIDE_FORK]);
+    expect(sent.map((chat) => chat.action)).toEqual([ChatAction.ANSWER, ChatAction.INTERRUPT, ChatAction.SEND_NOW, ChatAction.SET_OPTIONS, ChatAction.SIDE_FORK]);
     expect(sent[0]).toMatchObject({ requestId: "p1", answer: { allow: true } });
-    expect(sent[2]!.options?.effort).toBe("max");
-    expect(sent[3]!.text).toBe("which file?");
+    expect(sent[3]!.options?.effort).toBe("max");
+    expect(sent[4]!.text).toBe("which file?");
+
+    // A refusal is passed on, for the screen to say.
+    answers[ChatAction.SEND_NOW] = () => { throw new HostError("chat_unavailable", "The agent has exited."); };
+    await expect(client.sendNow(PANE)).rejects.toThrow("The agent has exited.");
   });
 
   it("stops a background task by its id, and passes a refusal on", async () => {
