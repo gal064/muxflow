@@ -16,7 +16,36 @@ const LAUNCHER: &str = include_str!("remote_desktop.sh");
 
 pub enum ViewerEvent {
     Ready { open_url: Option<String> },
-    Finished(Result<(), String>),
+    Finished(Result<(), ViewerError>),
+}
+
+/// Why the viewer failed and, when a local dependency is missing, the shell
+/// command that installs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerError {
+    pub message: String,
+    pub install: Option<String>,
+}
+
+impl From<String> for ViewerError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            install: None,
+        }
+    }
+}
+
+// The launcher looks for noVNC in ~/.local/share/novnc and adds ~/.local/bin,
+// where uv installs tools, to its PATH.
+const INSTALL_NOVNC: &str = "mkdir -p ~/.local/share/novnc && curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz | tar -xz --strip-components=1 -C ~/.local/share/novnc";
+const INSTALL_WEBSOCKIFY: &str = "uv tool install 'websockify>=0.11'";
+
+fn missing(message: &str, install: String) -> ViewerError {
+    ViewerError {
+        message: message.into(),
+        install: Some(install),
+    }
 }
 
 pub struct RemoteDesktop {
@@ -82,7 +111,7 @@ impl RemoteDesktop {
                         }
                         Err(error) => {
                             // The UI drops the lease as soon as it receives the error.
-                            let _ = tx.send(ViewerEvent::Finished(Err(error)));
+                            let _ = tx.send(ViewerEvent::Finished(Err(error.into())));
                             let _ = child.wait();
                             return;
                         }
@@ -91,14 +120,18 @@ impl RemoteDesktop {
                 let status = child.wait().ok().and_then(|status| status.code());
                 let result = match status {
                     Some(0) if ready => Ok(()),
-                    Some(10) => Err("noVNC isn’t installed on this computer.".into()),
-                    Some(11) => Err("websockify isn’t installed on this computer.".into()),
-                    Some(12) => Err(format!("WayVNC isn’t installed on {label}.")),
-                    Some(13) => Err(format!("Couldn’t identify a running Wayland desktop on {label}.")),
-                    Some(14) => Err(format!("WayVNC couldn’t start on {label}. Check that its Wayland compositor supports WayVNC.")),
-                    Some(15) => Err(format!("Couldn’t open the SSH tunnel to {label}.")),
-                    Some(17) => Err("Update websockify to 0.11 or later on this computer.".into()),
-                    _ => Err("Couldn’t start the local desktop viewer.".into()),
+                    Some(10) => Err(missing("noVNC isn’t installed on this computer.", INSTALL_NOVNC.into())),
+                    Some(11) => Err(missing("websockify isn’t installed on this computer.", INSTALL_WEBSOCKIFY.into())),
+                    Some(18) => Err(missing(
+                        "noVNC and websockify aren’t installed on this computer.",
+                        format!("{INSTALL_NOVNC} && {INSTALL_WEBSOCKIFY}"),
+                    )),
+                    Some(17) => Err(String::from("Update websockify to 0.11 or later on this computer.").into()),
+                    Some(12) => Err(format!("WayVNC isn’t installed on {label}.").into()),
+                    Some(13) => Err(format!("Couldn’t identify a running Wayland desktop on {label}.").into()),
+                    Some(14) => Err(format!("WayVNC couldn’t start on {label}. Check that its Wayland compositor supports WayVNC.").into()),
+                    Some(15) => Err(format!("Couldn’t open the SSH tunnel to {label}.").into()),
+                    _ => Err(String::from("Couldn’t start the local desktop viewer.").into()),
                 };
                 let _ = tx.send(ViewerEvent::Finished(result));
             })

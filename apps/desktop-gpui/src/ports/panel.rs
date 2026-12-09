@@ -23,7 +23,7 @@ use desktop_core::{
             DetectedPort, PortForward, PortForwards, ports_detect, ports_forward, ports_list,
             ports_stop, ports_stop_host,
         },
-        remote_desktop::{RemoteDesktop, ViewerEvent},
+        remote_desktop::{RemoteDesktop, ViewerError, ViewerEvent},
     },
     platform::{EventBody, EventSink},
 };
@@ -131,7 +131,7 @@ pub(super) enum DesktopSharing {
         viewer: RemoteDesktop,
         status: ViewerStatus,
     },
-    Failed(String),
+    Failed(ViewerError),
 }
 
 pub struct PortsPanel {
@@ -228,7 +228,7 @@ impl PortsPanel {
                         viewer,
                         status: ViewerStatus::Opening,
                     },
-                    Err(error) => DesktopSharing::Failed(error),
+                    Err(error) => DesktopSharing::Failed(error.into()),
                 };
                 self.desktops.insert(host.profile_id, sharing);
             }

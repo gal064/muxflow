@@ -3,9 +3,9 @@
 
 use desktop_core::connection::ports::ForwardState;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window,
     base::TestSupportExt,
     component::{
         Disableable, Icon, Sizable,
@@ -246,8 +246,31 @@ impl Render for PortsPanel {
                             .role(Role::Alert)
                             .text_size(ui(TYPE_SECONDARY))
                             .text_color(palette.danger_ink)
-                            .child(error),
+                            .child(error.message),
                     )
+                    .when_some(error.install, |row, install| {
+                        row.child(
+                            h_flex()
+                                .items_start()
+                                .gap(ui(6.))
+                                .child(
+                                    mono(install.clone(), &palette)
+                                        .id("remote-desktop-install")
+                                        .flex_1()
+                                        .min_w_0(),
+                                )
+                                .child(
+                                    Button::new("remote-desktop-copy-install")
+                                        .xsmall()
+                                        .label("Copy Command")
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                install.clone(),
+                                            ));
+                                        }),
+                                ),
+                        )
+                    })
                 },
             );
 
