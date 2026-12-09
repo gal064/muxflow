@@ -7,7 +7,7 @@ import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { isStep } from "../steps";
 import { latestMark, type OlderState, type TimelineRow } from "../timelineRows";
 import { AttachmentChips } from "./AttachmentChips";
-import { ArrowDownIcon } from "./ChatIcons";
+import { ArrowDownIcon, ShrinkIcon } from "./ChatIcons";
 import { StepsRow } from "./StepsRow";
 import { OpenKeys, TimelineCellContext, TimelineOpenContext, type TimelineOpen } from "./timelineOpen";
 import { StepRow } from "./ToolRow";
@@ -28,6 +28,8 @@ const AWAY_AFTER_MS = 500;
 const RESETTLE_AFTER_MS = 50;
 /** A row that reports a new height later than this after a tap on it changed for another reason. */
 const HOLD_WAIT_MS = 500;
+/** How the host words a compaction's notice (apps/desktop-gpui/src/chat/view.rs). */
+const COMPACTED = "Context compacted";
 /** A touch on a message that lasts this long is a hold: it opens the message's sheet. */
 const HOLD_MS = 350;
 /** What a screen reader offers on your message: the sheet a hold opens, and the edit. */
@@ -409,7 +411,16 @@ const TimelineItem = memo(function TimelineItem({ item, canEdit, onEdit, onHold,
     case ChatItemKind.TOOL:
       return <StepRow item={item} />;
     case ChatItemKind.NOTICE:
-      return <Text style={styles.notice}>{item.text}</Text>;
+      // A notice carries no kind: a compaction's is known by what the host
+      // words it as, and has its mark, as on the desktop.
+      return item.text.startsWith(COMPACTED) ? (
+        <View style={styles.noticeRow}>
+          <ShrinkIcon color={colors.chromeFaint} size={12} />
+          <Text style={styles.noticeText}>{item.text}</Text>
+        </View>
+      ) : (
+        <Text style={styles.notice}>{item.text}</Text>
+      );
     default:
       return null;
   }
@@ -450,6 +461,8 @@ const styles = StyleSheet.create({
   cellDimmed: { opacity: 0.45, paddingHorizontal: 16, paddingVertical: 6 },
   pressed: { opacity: 0.75 },
   notice: { alignSelf: "center", color: colors.chromeDim, fontSize: chatText.meta, textAlign: "center" },
+  noticeRow: { alignItems: "center", alignSelf: "center", flexDirection: "row", gap: 6, maxWidth: "100%" },
+  noticeText: { color: colors.chromeDim, flexShrink: 1, fontSize: chatText.meta, textAlign: "center" },
   olderFailed: { alignItems: "center", flexDirection: "row", justifyContent: "center", paddingVertical: 0 },
   // A touch outside the row goes to its neighbours, so the button itself is the full target.
   retryButton: { justifyContent: "center", minHeight: 44, paddingHorizontal: 8 },

@@ -45,6 +45,7 @@ export default function RootLayout() {
         <Stack.Screen name="files/[paneId]/index" options={{ title: "Files" }} />
         <Stack.Screen name="files/[paneId]/dir" options={{ title: "Files" }} />
         <Stack.Screen name="file/[paneId]" options={{ title: "File" }} />
+        <Stack.Screen name="diff/[paneId]" options={{ title: "Changes" }} />
         <Stack.Screen name="key" options={{ title: "Your SSH key" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
       </Stack>

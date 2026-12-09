@@ -20,6 +20,7 @@ import { waitForPane } from "../terminal/WorkspaceActionsSheet";
 import { attachDeps, chatImages } from "./attach/attachRuntime";
 import { FILES_WAITING, filesRefusal, filesState, waitingSend, waitingSendNow, type WaitingSend } from "./attach/attachState";
 import { ChatImagesContext } from "./attach/chatImages";
+import { targetParam } from "./chatDiff";
 import { chatFileLinks } from "./chatFileLinks";
 import { ChatFilesContext } from "./markdown/ChatMarkdown";
 import { sendWithFiles, useAttachments } from "./attach/useAttachments";
@@ -63,6 +64,9 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const fileLinks = useMemo(() => chatFileLinks(serverIdentity, paneId, folder, (resolved) => router.push({
     pathname: "/file/[paneId]",
     params: { paneId: toRouteParam(paneId), path: toRouteParam(resolved.path), name: toRouteParam(resolved.name) },
+  }), (place) => router.push({
+    pathname: "/diff/[paneId]",
+    params: { paneId: toRouteParam(paneId), repo: toRouteParam(place.repositoryId), path: toRouteParam(place.path), target: toRouteParam(targetParam(place.target)) },
   })), [folder, paneId, router, serverIdentity]);
   useEffect(() => {
     fileLinks.show();

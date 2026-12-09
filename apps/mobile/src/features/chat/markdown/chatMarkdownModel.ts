@@ -243,6 +243,7 @@ function webUrl(code: string): boolean {
 function fileTarget(token: Token): string | undefined {
   if (token.type !== "link") return undefined;
   const href: string = token.href;
+  if (/^file:\/\//iu.test(href)) return fileUrl(href);
   const colon = href.indexOf(":");
   const scheme = colon > 1
     && /^[A-Za-z0-9+.-]+$/u.test(href.slice(0, colon))
@@ -251,6 +252,24 @@ function fileTarget(token: Token): string | undefined {
   const target = href.replace(/[#?].*$/su, "");
   const [path] = splitPosition(target);
   return path && (path.includes("/") || path.includes(".")) ? target : undefined;
+}
+
+/**
+ * The local path of a `file:` URL, `file:///abs/path` or
+ * `file://localhost/abs/path`, without its `#` or `?`: the same rule as the
+ * desktop app's. A file on another machine is no path here.
+ */
+function fileUrl(href: string): string | undefined {
+  const rest = href.slice("file://".length);
+  const encoded = (rest.startsWith("localhost") ? rest.slice("localhost".length) : rest).replace(/[#?].*$/su, "");
+  let path: string;
+  try {
+    // A `%` that starts no escape stays as it is.
+    path = decodeURIComponent(encoded.replace(/%(?![0-9A-Fa-f]{2})/gu, "%25"));
+  } catch {
+    return undefined;
+  }
+  return path.startsWith("/") && path.length > 1 && !/[\u0000-\u001f\u007f]/u.test(path) ? path : undefined;
 }
 
 /** The length of a cell's longest line, for sizing its column; a wide character (CJK, emoji) counts as two. */

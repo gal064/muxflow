@@ -257,10 +257,26 @@ describe("chat Markdown links", () => {
   });
 
   it("turns every other link into its label", () => {
-    const block = only("[js](javascript:alert(1)) [file](file:///etc/passwd) [top](#top) [cdn](//cdn.example/x.js) [intent](intent://x#Intent;end) [data](data:text/html,x) [tel](tel:5551234) [dev](localhost:3000) [readme](README) [app](muxflow://open) [*styled*](vbscript:x)");
+    const block = only("[js](javascript:alert(1)) [share](file://server/share/a.md) [root](file:///) [top](#top) [cdn](//cdn.example/x.js) [intent](intent://x#Intent;end) [data](data:text/html,x) [tel](tel:5551234) [dev](localhost:3000) [readme](README) [app](muxflow://open) [*styled*](vbscript:x)");
     expect(block).toEqual({
       kind: "paragraph",
-      content: [{ text: "js file top cdn intent data tel dev readme app " }, { text: "styled", emphasis: true }],
+      content: [{ text: "js share root top cdn intent data tel dev readme app " }, { text: "styled", emphasis: true }],
+    });
+  });
+
+  // The desktop's cases (apps/desktop-gpui/src/chat/links.rs, `file_url`).
+  it("reads a local file: URL as a link to its path", () => {
+    expect(only("[shot.png](file:///home/me/my%20shots/shot.png) [file:///srv/a.md#L3](file:///srv/a.md#L3) [notes](FILE://localhost/srv/notes.md) [x](file:///srv/a.rs:12)")).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "shot.png", file: "/home/me/my shots/shot.png" },
+        { text: " " },
+        { text: "a.md", file: "/srv/a.md" },
+        { text: " " },
+        { text: "notes", file: "/srv/notes.md" },
+        { text: " " },
+        { text: "x", file: "/srv/a.rs" },
+      ],
     });
   });
 

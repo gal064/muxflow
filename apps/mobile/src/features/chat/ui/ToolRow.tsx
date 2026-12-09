@@ -1,8 +1,9 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useContext, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextLayoutEvent, type TextStyle } from "react-native";
 
 import { ChatItemKind, ChatToolKind, ChatToolStatus, type ChatItem, type ChatTool } from "../../../protocol/gen/chat_pb";
 import { chatText, colors, fonts } from "../../../ui/tokens";
+import { ChatFilesContext } from "../markdown/ChatMarkdown";
 import { figures, startedAt, subagentLine, toolRowText, type ToolRowText } from "../steps";
 import { useHeldOpen } from "./timelineOpen";
 import { useRan } from "./useRan";
@@ -10,7 +11,8 @@ import { useRan } from "./useRan";
 /**
  * One step as a plain row (mobile-chat-mock.html, S2 and S4): a thought on
  * one dim line, or a tool call as verb, subject and outcome, a subagent with
- * a second line under it. A row is a button only when it has more to show.
+ * a second line under it. An edit opens its file's diff, as on the desktop;
+ * any other row is a button only when it has more to show.
  */
 export const StepRow = memo(function StepRow({ item }: { item: ChatItem }) {
   if (item.kind === ChatItemKind.REASONING) return <ThoughtRow id={item.id} text={item.text} />;
@@ -45,7 +47,9 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   const shortened = row.full !== row.subject;
   const [cut, onCut] = useState(false);
   const showFull = shortened || cut;
-  const expandable = tool.outputPreview !== "" || showFull;
+  const files = useContext(ChatFilesContext);
+  const edit = files !== undefined && tool.kind === ChatToolKind.EDIT && tool.path !== "";
+  const expandable = !edit && (tool.outputPreview !== "" || showFull);
   const [held, toggle] = useHeldOpen("rows", item.id);
   const open = held && expandable;
   // A subagent's time runs from when its row appeared. Nothing says when one ended, so a finished one shows no time.
@@ -54,13 +58,13 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   return (
     <View>
       <Pressable
-        accessibilityHint={expandable ? (open ? "Hides the rest" : "Shows the rest") : undefined}
-        accessibilityLabel={`${row.verb} ${row.subject}, ${row.outcome}`}
-        accessibilityRole={expandable ? "button" : "text"}
+        accessibilityHint={edit ? "Opens its changes" : expandable ? (open ? "Hides the rest" : "Shows the rest") : undefined}
+        accessibilityLabel={`${row.verb} ${edit ? row.full : row.subject}, ${row.outcome}`}
+        accessibilityRole={edit || expandable ? "button" : "text"}
         accessibilityState={expandable ? { expanded: open } : undefined}
-        disabled={!expandable}
+        disabled={!edit && !expandable}
         hitSlop={ROW_SLOP}
-        onPress={toggle}
+        onPress={edit ? () => files?.edit(tool.path) : toggle}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <View style={styles.line}>

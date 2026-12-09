@@ -15,6 +15,7 @@ import {
   FileServiceRequestSchema,
   GitRequestSchema,
   GitSummaryBase,
+  type GitDiffTarget,
   Operation,
   RequestSchema,
   TmuxActionKind,
@@ -329,6 +330,34 @@ export function gitBranches(operationId: string, root: string, rootToken: string
   return create(RequestSchema, {
     operation: Operation.GIT_BRANCHES,
     git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity }),
+  });
+}
+
+/** GIT_STATUS: the repository and its changed files, in `Response.git.status`. */
+export function gitStatus(operationId: string, root: string, rootToken: string, expectedServerIdentity: string): Request {
+  return create(RequestSchema, {
+    operation: Operation.GIT_STATUS,
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity }),
+  });
+}
+
+/**
+ * GIT_DIFF: one file's changes, in `Response.git.diff`, as the desktop's diff
+ * tab reads them. `repositoryId` is the one GIT_STATUS answered with; `path`
+ * is relative to the worktree root, as a status entry carries it.
+ */
+export function gitDiff(
+  operationId: string,
+  root: string,
+  rootToken: string,
+  expectedServerIdentity: string,
+  repositoryId: string,
+  path: Uint8Array,
+  diffTarget: GitDiffTarget,
+): Request {
+  return create(RequestSchema, {
+    operation: Operation.GIT_DIFF,
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget }),
   });
 }
 
