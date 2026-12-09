@@ -13,3 +13,17 @@ export function paneRoute(state: Pick<SessionState, "panes">, paneId: string, se
     params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId), ...(voice ? { voice: "1" } : {}) },
   };
 }
+
+/**
+ * Whether the phone's topology says `paneId` is now a terminal pane: it is in
+ * the snapshot and carries no chat adapter. An open chat screen follows this
+ * to its terminal, so a swap landed by any host (the phone, the desktop, the
+ * agent exiting) navigates without waiting on the swap's reply.
+ *
+ * Unlike `paneRoute`, an unknown pane is not terminal: a pane momentarily
+ * absent between snapshots is not a swap, and the chat screen holds.
+ */
+export function paneIsTerminal(state: Pick<SessionState, "panes">, paneId: string): boolean {
+  const pane = state.panes[paneId];
+  return pane !== undefined && (pane.chatAdapterId ?? "") === "";
+}
