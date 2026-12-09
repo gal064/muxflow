@@ -674,6 +674,13 @@ describe("above the reply field (mobile-chat-mock.html, S3)", () => {
     rerender(view, <Harness calls={calls} pane={workingOn(thinking)} />);
     // Thinking that still streams is what the line says, and not a step yet.
     expect(textOf(view.toJSON())).toContain("Thinking… 6s 1 step so far");
+    // Under it, one line of what it thinks: the line so far, then its latest whole sentence.
+    const preview = () => view.root.findAll((node) => isHost(node, "Text") && node.props.numberOfLines === 1 && node.children.join("").startsWith("Boxed output"));
+    expect(preview().map((node) => node.children.join(""))).toEqual(["Boxed output is hard-wrapped"]);
+    expect(within(preview()[0]!, listOf(view))).toBe(false);
+    const sentences = [...running.slice(0, 2), text("think", ChatItemKind.REASONING, "First the view. Boxed output is hard-wrapped. So the join", { streaming: true })];
+    rerender(view, <Harness calls={calls} pane={workingOn(sentences)} />);
+    expect(preview().map((node) => node.children.join(""))).toEqual(["Boxed output is hard-wrapped."]);
     writeRender("status", view.toJSON());
 
     const agents = [user("q", "Check every caller.", 6), tool("agent", { kind: ChatToolKind.SUBAGENT, title: "agent", detail: "Find the other callers", status: ChatToolStatus.RUNNING })];
@@ -749,6 +756,57 @@ describe("above the reply field (mobile-chat-mock.html, S3)", () => {
     rerender(view, <Harness calls={calls} pane={idle} />);
     expect(textOf(view.toJSON())).not.toContain("Working…");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("A message on its way shows Working at once, timed only once the turn starts; Stop waits for the agent to be ready", () => {
+    const calls = newCalls();
+    const items = [user("q0", "Earlier question", 600), text("a0", ChatItemKind.ASSISTANT, "Done.")];
+    const at = (turn: ChatTurnState, connection: ChatConnection, outgoing = true): ChatPane => ({
+      ...paneFrom([snapshotEvent(5n, items, { state: state({ turn, connection }) })]),
+      outgoing: outgoing ? [{ id: "m1", text: "Next.", acked: false }] : [],
+    });
+    const view = render(<Harness calls={calls} pane={at(ChatTurnState.IDLE, ChatConnection.READY)} />);
+    expect(statusOf(view).map((node) => node.children.join(""))).toEqual(["Working…"]);
+    expect(textOf(view.toJSON())).not.toMatch(/Working… \d/);
+    // While the agent starts the host holds the message, and the line says the same.
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.IDLE, ChatConnection.CONNECTING)} />);
+    expect(statusOf(view).map((node) => node.children.join(""))).toEqual(["Working…"]);
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    // A turn the host reports before the agent is ready cannot be stopped yet: Send stays.
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.WORKING, ChatConnection.CONNECTING, false)} />);
+    expect(textOf(view.toJSON())).toContain("Working… 0s");
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    type(byLabel(view, "Message"), "And the docs.");
+    expect(byLabel(view, "Send").props.disabled).toBe(false);
+    // One that takes no message mid-turn has Send off until the turn ends.
+    const starting = at(ChatTurnState.WORKING, ChatConnection.CONNECTING, false);
+    rerender(view, <Harness calls={calls} pane={{ ...starting, catalog: { ...starting.catalog!, capabilities: { ...starting.catalog!.capabilities!, sendMidTurn: false } } }} />);
+    expect(byLabel(view, "Send").props.disabled).toBe(true);
+    expect(allByLabel(view, "Stop")).toHaveLength(0);
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.WORKING, ChatConnection.READY, false)} />);
+    press(byLabel(view, "Stop"));
+    expect(calls.stop).toBe(1);
+    // Neither while the turn waits on the user, nor once nothing is on its way.
+    rerender(view, <Harness calls={calls} pane={{ ...at(ChatTurnState.WAITING, ChatConnection.READY), state: state({ turn: ChatTurnState.WAITING, pending: permissionRequest() }) }} />);
+    expect(statusOf(view)).toHaveLength(0);
+    rerender(view, <Harness calls={calls} pane={at(ChatTurnState.IDLE, ChatConnection.READY, false)} />);
+    expect(statusOf(view)).toHaveLength(0);
+  });
+
+  it("While the agent starts a new message is held for it, but an edit is not sent until it is ready", () => {
+    const calls = newCalls();
+    const at = (connection: ChatConnection) => paneFrom([snapshotEvent(5n, chatItems(), { state: state({ connection }) })]);
+    const view = render(<Harness calls={calls} pane={at(ChatConnection.CONNECTING)} />);
+    type(byLabel(view, "Message"), "Next.");
+    expect(byLabel(view, "Send").props.disabled).toBe(false);
+    type(byLabel(view, "Message"), "");
+    // An edit rewinds first, which waits: it can be made, and Send says why it is off.
+    longPress(view.root.find((node) => isHost(node, "Pressable") && node.props.accessibilityHint === "Hold for message actions"));
+    press(byText(view, "Edit and resend"));
+    expect(calls.edits).toEqual(["q1"]);
+    expect(byLabel(view, "Send").props).toMatchObject({ disabled: true, accessibilityHint: "The agent is still starting." });
+    rerender(view, <Harness calls={calls} pane={at(ChatConnection.READY)} />);
+    expect(byLabel(view, "Send").props).toMatchObject({ disabled: false, accessibilityHint: undefined });
   });
 
   it("No status line while the chat cannot be followed", () => {

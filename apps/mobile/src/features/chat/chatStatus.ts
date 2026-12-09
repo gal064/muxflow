@@ -3,29 +3,57 @@
 // `doing`, `running`; pane.rs, `follow_turn`). Pure: the component that draws
 // it is ui/StatusLine.tsx.
 
-import { ChatItemKind, ChatToolKind, ChatToolStatus, ChatTurnState, type ChatItem, type ChatTool } from "../../protocol/gen/chat_pb";
+import { ChatConnection, ChatItemKind, ChatToolKind, ChatToolStatus, ChatTurnState, type ChatItem, type ChatTool } from "../../protocol/gen/chat_pb";
 import { turnOf, type ChatPane } from "./chatModel";
 import { isRunningSubagent, stepsLabel, stepsSoFar, trailingRunStart } from "./steps";
+
+/** What the status line says the agent does now. */
+export interface Doing {
+  label: string;
+  /** The latest sentence of the thinking that streams, shown under it. */
+  preview?: string | undefined;
+}
 
 /**
  * What the agent does now, from the newest steps: thinking that streams, else
  * a tool that runs, else the subagents it waits on, else that it works.
  */
-export function doing(items: readonly ChatItem[]): string {
+export function doing(items: readonly ChatItem[]): Doing {
   for (let index = items.length - 1, start = trailingRunStart(items); index >= start; index -= 1) {
     const item = items[index]!;
     if (!item.tool) {
-      if (item.streaming) return "Thinking…";
+      if (item.streaming) return { label: "Thinking…", preview: latestSentence(item.text) };
       continue;
     }
     // A subagent is counted below instead.
     if (item.tool.status === ChatToolStatus.RUNNING && item.tool.kind !== ChatToolKind.SUBAGENT && !item.tool.background) {
-      return running(item.tool);
+      return { label: running(item.tool) };
     }
   }
   const subagents = items.filter(isRunningSubagent).length;
-  if (subagents === 0) return "Working…";
-  return subagents === 1 ? "Waiting on 1 subagent…" : `Waiting on ${subagents} subagents…`;
+  if (subagents === 0) return { label: "Working…" };
+  return { label: subagents === 1 ? "Waiting on 1 subagent…" : `Waiting on ${subagents} subagents…` };
+}
+
+/**
+ * The last whole sentence of the last line of `text`, or that line as far as
+ * it has got when it holds none yet; undefined for no text (desktop
+ * `latest_sentence`). A sentence ends at ".", "!" or "?" followed by a space
+ * or the end of the line.
+ */
+export function latestSentence(text: string): string | undefined {
+  const lines = text.trimEnd().split("\n");
+  const line = lines[lines.length - 1]!.trim();
+  if (line === "") return undefined;
+  const ends: number[] = [];
+  for (let at = 0; at < line.length; at += 1) {
+    const mark = line[at];
+    if ((mark === "." || mark === "!" || mark === "?") && (at + 1 === line.length || /\s/.test(line[at + 1]!))) ends.push(at + 1);
+  }
+  if (ends.length === 0) return line;
+  const end = ends[ends.length - 1]!;
+  const start = ends.length > 1 ? ends[ends.length - 2]! : 0;
+  return line.slice(start, end).trim();
 }
 
 /** "Running cargo test…": a running tool's verb and what it acts on. */
@@ -107,6 +135,8 @@ function sentAt(items: readonly ChatItem[]): number | undefined {
 /** What the status line shows. */
 export interface ChatStatus {
   label: string;
+  /** The latest sentence of the thinking that streams, on a line under the label; undefined shows none. */
+  preview?: string | undefined;
   /** Unix milliseconds the time counts from; undefined shows no time. */
   since: number | undefined;
   /** "7 steps so far"; empty shows nothing. */
@@ -114,21 +144,35 @@ export interface ChatStatus {
 }
 
 /**
- * The status line for `pane`, or undefined when there is none: it shows while
- * the turn works or the agent compacts, and not while the turn waits on the
- * user, whose request card says that. `stopping`: Stop was pressed and the
- * turn has not stopped yet.
+ * Whether the status line shows (desktop pane.rs `working`): the turn works,
+ * or the agent compacts, whatever the turn says, or a message is on its way
+ * to an idle agent, whose turn the host reports a round trip later. Not while
+ * the turn waits on the user, whose request card says that.
+ */
+export function isWorking(pane: ChatPane): boolean {
+  const turn = turnOf(pane);
+  if (turn === ChatTurnState.WORKING || pane.state?.compacting === true) return true;
+  const connection = pane.state?.connection;
+  return turn === ChatTurnState.IDLE
+    && (connection === ChatConnection.CONNECTING || connection === ChatConnection.READY)
+    && (pane.awaitingTurn || pane.outgoing.length > 0);
+}
+
+/**
+ * The status line for `pane`, or undefined when there is none (`isWorking`).
+ * `stopping`: Stop was pressed and the turn has not stopped yet. The time
+ * shows once the host says the agent works.
  */
 export function chatStatus(pane: ChatPane | undefined, clock: TurnClock, stopping: boolean): ChatStatus | undefined {
-  if (!pane) return undefined;
+  if (!pane || !isWorking(pane)) return undefined;
   const working = turnOf(pane) === ChatTurnState.WORKING;
   const compacting = pane.state?.compacting === true;
-  if (!working && !compacting) return undefined;
   // "Stopping…" stands alone, with no time.
   if (stopping && working) return { label: "Stopping…", since: undefined, steps: "" };
   const count = working ? stepsSoFar(pane.items, ChatTurnState.WORKING) : 0;
   const steps = count > 0 ? stepsLabel(count, true) : "";
   // Compacting is said whatever else the turn is doing.
   if (compacting) return { label: "Compacting context…", since: clock.compactingSince, steps };
-  return { label: doing(pane.items), since: clock.turnStarted, steps };
+  const now = doing(pane.items);
+  return { label: now.label, preview: now.preview, since: clock.turnStarted, steps };
 }
