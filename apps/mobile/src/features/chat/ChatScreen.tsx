@@ -1,12 +1,13 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 
 import { ChatConnection, ChatTurnState, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../protocol/gen/chat_pb";
+import { paneIsTerminal } from "../../navigation/paneRoute";
 import { toRouteParam } from "../../navigation/routeParams";
 import { toast } from "../../session/connectionManager";
 import { colors } from "../../ui/tokens";
@@ -216,15 +217,31 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const pickCommand = useCallback((command: ChatCommand) => setDraft((current) => withPickedCommand(current, command)), [setDraft]);
   const retry = useCallback(() => chatClient.retry(paneId), [paneId]);
 
+  // The swap changes the pane's kind under its own id: the host ends the chat
+  // and the next topology snapshot says so. Navigation follows that snapshot,
+  // not the swap's reply. The host swaps the pane as it takes the request, so
+  // a reply lost on the phone's connection can no longer strand the screen on
+  // an ended chat; a swap started elsewhere (the desktop, the agent exiting)
+  // is followed the same way. (paneRoute.ts describes this reactivity.)
+  const followedSwap = useRef(false);
+  const isTerminal = useSession((s) => paneIsTerminal(s, paneId));
+  useEffect(() => {
+    if (isTerminal && !followedSwap.current) {
+      followedSwap.current = true;
+      router.replace({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId) } });
+    }
+  }, [isTerminal, paneId, router, sessionId]);
+
   // Swap this chat's pane to its terminal: the host ends the chat and starts
   // the agent's own interactive program in the pane, resumed on the
   // conversation. A host without the action refuses, and the refusal toasts.
+  // A host that takes the swap navigates through the effect above, even if the
+  // answer to this request is lost, so the toast waits on that effect.
   const openTerminal = useCallback(() => {
-    void run(async () => {
-      await chatClient.toTerminal(paneId);
-      router.replace({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId) } });
+    void chatClient.toTerminal(paneId).catch((error: unknown) => {
+      if (!followedSwap.current) toast(refusalText(error));
     });
-  }, [chatClient, paneId, router, run, sessionId]);
+  }, [chatClient, paneId]);
 
   // Stop shows at once, until the turn stops working, the host refuses, the
   // connection goes, or no answer comes. A turn that ends while a message
