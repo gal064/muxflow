@@ -7,7 +7,7 @@ import { liveSteps, stepsChips, stepsLine } from "../steps";
 import type { StepsRow as StepsRowModel } from "../timelineRows";
 import { ChevronDownIcon, ChevronRightIcon } from "./ChatIcons";
 import { useHeldOpen } from "./timelineOpen";
-import { StepRow } from "./ToolRow";
+import { StepRow, ThoughtTimesContext, thoughtTook } from "./ToolRow";
 
 /**
  * A run of tool calls and thinking as one line (mobile-chat-mock.html, S2):
@@ -19,7 +19,8 @@ import { StepRow } from "./ToolRow";
  */
 export const StepsRow = memo(function StepsRow({ row }: { row: StepsRowModel }) {
   const [open, toggle] = useHeldOpen("groups", row.key);
-  const line = stepsLine(row.items, row.live);
+  const thoughts = useContext(ThoughtTimesContext);
+  const line = stepsLine(row.items, row.live, (item) => thoughtTook(thoughts, item.id));
   const shown = open ? row.items : row.live ? liveSteps(row.items) : [];
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const files = useContext(ChatFilesContext);

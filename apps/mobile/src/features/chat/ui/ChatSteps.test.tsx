@@ -212,11 +212,13 @@ describe("steps as one line (mobile-chat-mock.html, S2)", () => {
 
   it("Thinking that streams is not a step until it ends", () => {
     const steps = stepItems().slice(0, 2);
-    const view = render(chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped", { streaming: true })])));
-    expect(textOf(view.toJSON())).not.toContain("Boxed output");
-    expect(textOf(view.toJSON())).toContain("Thinking… 0s 2 steps so far");
+    const view = render(chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped. So the join", { streaming: true })])));
+    // The status line says it, with its latest whole sentence under it, and the conversation does not.
+    expect(allByLabel(view, /^Thought/)).toHaveLength(0);
+    expect(textOf(view.toJSON())).toContain("Thinking… 0s 2 steps so far Boxed output is hard-wrapped. Send");
     rerender(view, chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped by the agent.")])));
-    expect(textOf(view.toJSON())).toContain("3 steps so far Boxed output is hard-wrapped by the agent.");
+    expect(textOf(view.toJSON())).toContain("3 steps so far Thought");
+    expect(textOf(view.toJSON())).not.toContain("Boxed output");
   });
 });
 
@@ -353,19 +355,20 @@ describe("plain rows", () => {
     expect(view.root.findAll((node) => isHost(node, "Text") && node.children.join("") === "cat <<EOF\nboxed\nEOF")).toHaveLength(1);
   });
 
-  it("Thinking is one dim line that opens on all of it", () => {
+  it("A thought is one row, timed when this phone watched it stream, that opens on all of it", () => {
     const thought = "Boxed output is hard-wrapped by the agent.\n\nSo the soft-wrap join never sees it.";
-    const view = render(chat(idle([user("q"), text("t", ChatItemKind.REASONING, thought), says("a"), text("t2", ChatItemKind.REASONING, "Short.")])));
-    const row = byLabel(view, `Thinking: ${thought}`);
-    const line = row.findAll((node) => isHost(node, "Text") && styleOf(node).opacity !== 0);
-    expect(line).toHaveLength(1);
-    expect(line[0]!.props.numberOfLines).toBe(1);
-    expect(styleOf(line[0]!).fontStyle).toBe("italic");
-    expect(line[0]!.children.join("")).toBe("Boxed output is hard-wrapped by the agent. So the soft-wrap join never sees it.");
+    const pane = idle([user("q"), text("t", ChatItemKind.REASONING, thought), says("a"), text("t2", ChatItemKind.REASONING, "Short."), says("b")]);
+    const view = render(chat({ ...pane, thoughts: { t: { took: 8_400 }, t2: { since: 1 } } }));
+    expect(textOf(view.toJSON())).not.toContain("Boxed output");
+    const row = byLabel(view, "Thought for 8s");
+    expect(row.props.accessibilityState).toEqual({ expanded: false });
+    // Seen from its start but not to its end, or not seen at all: not timed.
+    expect(byLabel(view, "Thought").props.accessibilityState).toEqual({ expanded: false });
     press(row);
+    expect(byLabel(view, "Thought for 8s").props.accessibilityState).toEqual({ expanded: true });
     expect(view.root.findAll((node) => isHost(node, "Text") && node.children.join("") === thought)).toHaveLength(1);
-    // One that fits on its line has nothing to open.
-    expect(byLabel(view, "Thinking: Short.").props.disabled).toBe(true);
+    // A thought quicker than a second is still said in whole seconds.
+    expect(allByLabel(render(chat({ ...pane, thoughts: { t: { took: 300 } } })), "Thought for 1s")).toHaveLength(1);
   });
 
   it("An assistant's text is drawn as Markdown, its code in a box that scrolls sideways", () => {

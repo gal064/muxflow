@@ -113,12 +113,25 @@ export interface StepsLine {
   label: string;
 }
 
+/** How long a thought took in milliseconds, when this phone watched it stream. */
+export type ThoughtFor = (item: ChatItem) => number | undefined;
+
+const UNTIMED: ThoughtFor = () => undefined;
+
+/** "Thought for 8s" for a thought this phone watched stream (at least a second), else "Thought". */
+export function thoughtLabel(tookMillis: number | undefined): string {
+  return tookMillis === undefined ? "Thought" : `Thought for ${elapsed(Math.max(tookMillis, 1000))}`;
+}
+
 /**
- * The counts by kind, in the desktop's words. The phone does not time
- * thoughts, so thinking is "thought" or "thought N times".
+ * The counts by kind, in the desktop's words. Thinking leads: "thought for
+ * 8s" when this phone watched every thought stream, else "thought" or
+ * "thought N times".
  */
-export function stepsCounts(steps: readonly ChatItem[]): { counts: string; failed: number; added: number; removed: number; files: string[] } {
+export function stepsCounts(steps: readonly ChatItem[], thoughtFor: ThoughtFor = UNTIMED): { counts: string; failed: number; added: number; removed: number; files: string[] } {
   let thoughts = 0;
+  let thinking = 0;
+  let timed = true;
   let failed = 0;
   let added = 0;
   let removed = 0;
@@ -130,6 +143,9 @@ export function stepsCounts(steps: readonly ChatItem[]): { counts: string; faile
     const tool = item.tool;
     if (!tool) {
       thoughts += 1;
+      const took = thoughtFor(item);
+      if (took === undefined) timed = false;
+      else thinking += took;
       continue;
     }
     const didFail = tool.status === ChatToolStatus.FAILED;
@@ -146,7 +162,8 @@ export function stepsCounts(steps: readonly ChatItem[]): { counts: string; faile
     byKind[kindSlot(tool.kind)]! += 1;
   }
   const parts: string[] = [];
-  if (thoughts === 1) parts.push("thought");
+  if (thoughts > 0 && timed) parts.push(`thought for ${elapsed(Math.max(thinking, 1000))}`);
+  else if (thoughts === 1) parts.push("thought");
   else if (thoughts > 1) parts.push(`thought ${thoughts} times`);
   ["read", "ran", "searched", "fetched", "called"].forEach((verb, slot) => {
     if (byKind[slot]! > 0) parts.push(`${verb} ${byKind[slot]}`);
@@ -181,8 +198,8 @@ function kindSlot(kind: ChatToolKind): number {
 }
 
 /** The line of a group of `steps`; `live` while its turn still adds to them. */
-export function stepsLine(steps: readonly ChatItem[], live: boolean): StepsLine {
-  const said = stepsCounts(steps);
+export function stepsLine(steps: readonly ChatItem[], live: boolean, thoughtFor: ThoughtFor = UNTIMED): StepsLine {
+  const said = stepsCounts(steps, thoughtFor);
   const title = stepsLabel(steps.length, live);
   const failed = said.failed > 0 ? `${said.failed} failed` : "";
   const counts = live ? "" : said.counts;

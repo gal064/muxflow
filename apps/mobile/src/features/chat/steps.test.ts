@@ -10,6 +10,7 @@ import {
   startedAt,
   stepsChips,
   stepsCounts,
+  thoughtLabel,
   stepsLabel,
   stepsLine,
   stepsSoFar,
@@ -113,9 +114,21 @@ describe("a group's line", () => {
     expect(stepsChips(["src/view.rs", "src/pane.rs", "a/b.rs", "c.rs"])).toEqual({ names: ["view.rs", "pane.rs"], rest: 2 });
   });
 
-  it("says thinking first and does not time it", () => {
+  it("says thinking first, timed when this phone watched every thought", () => {
     expect(stepsCounts([thought("t1"), read("r")]).counts).toBe("thought · read 1");
     expect(stepsCounts([thought("t1"), read("r"), thought("t2")]).counts).toBe("thought 2 times · read 1");
+    const steps = [thought("t1"), read("r"), thought("t2")];
+    expect(stepsCounts(steps, () => 4_000).counts).toBe("thought for 8s · read 1");
+    expect(stepsCounts(steps, (item) => (item.id === "t1" ? 1_000 : undefined)).counts).toBe("thought 2 times · read 1");
+    // Quicker than a second is still a second.
+    expect(stepsCounts([thought("t1")], () => 200).counts).toBe("thought for 1s");
+    expect(stepsLine([thought("t1"), read("r"), read("s")], false, () => 65_000).counts).toBe("thought for 1m 05s · read 2");
+  });
+
+  it("labels a thought by how long it took, when this phone watched it", () => {
+    expect(thoughtLabel(undefined)).toBe("Thought");
+    expect(thoughtLabel(8_900)).toBe("Thought for 8s");
+    expect(thoughtLabel(0)).toBe("Thought for 1s");
   });
 
   it("counts a failed step, and not the lines of a failed edit", () => {

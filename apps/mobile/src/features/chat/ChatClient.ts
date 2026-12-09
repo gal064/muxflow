@@ -175,6 +175,7 @@ export class ChatClient {
       loadingOlder: false,
       pendingPage: undefined,
       outgoing: [],
+      awaitingTurn: false,
     });
     for (const paneId of this.kept.keys()) {
       if (this.kept.size <= KEPT_CHATS) break;

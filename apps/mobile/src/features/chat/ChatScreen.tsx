@@ -6,7 +6,7 @@ import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 
-import { ChatTurnState, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../protocol/gen/chat_pb";
+import { ChatConnection, ChatTurnState, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../protocol/gen/chat_pb";
 import { toRouteParam } from "../../navigation/routeParams";
 import { toast } from "../../session/connectionManager";
 import { colors } from "../../ui/tokens";
@@ -24,7 +24,7 @@ import { targetParam } from "./chatDiff";
 import { chatFileLinks } from "./chatFileLinks";
 import { ChatFilesContext } from "./markdown/ChatMarkdown";
 import { sendWithFiles, useAttachments } from "./attach/useAttachments";
-import { sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
+import { EDIT_STARTING, sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
 import { ChatView } from "./ui/ChatView";
@@ -140,6 +140,11 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
       toast(held);
       return Promise.resolve();
     }
+    // An edit rewinds first, which waits for the agent to be ready.
+    if (target && pane?.state?.connection === ChatConnection.CONNECTING) {
+      toast(EDIT_STARTING);
+      return Promise.resolve();
+    }
     return run(async () => {
       if (target) {
         await sendWithFiles(files, (attached) => chatClient.rewindAndSend(paneId, target.id, text, attached, () => keepReplacement(target, text)));
@@ -169,7 +174,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         throw error;
       }
     });
-  }, [editing, files, pane?.catalog, paneId, keepReplacement, replacement, router, run, setDraft, sentEdit]);
+  }, [editing, files, pane?.catalog, pane?.state?.connection, paneId, keepReplacement, replacement, router, run, setDraft, sentEdit]);
   const send = useCallback(() => void sendText(draft.trim()), [draft, sendText]);
   // A Send that waits for the files goes once they are up, and is dropped by any change to the draft or its files.
   useEffect(() => {

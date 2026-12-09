@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { ChatCommandKind, ChatItemKind, ChatToolStatus, ChatTurnState } from "../../protocol/gen/chat_pb";
+import { ChatCommandKind, ChatConnection, ChatItemKind, ChatToolStatus, ChatTurnState } from "../../protocol/gen/chat_pb";
 import {
   applyChatEvent,
   applyOlderPage,
+  canStop,
   compactTokens,
   newChatPane,
   sideQuestion,
@@ -247,5 +248,51 @@ describe("what Stop does (the desktop's Escape)", () => {
   it("does nothing more once Stop was pressed", () => {
     expect(stopAction(working(), true)).toBe("none");
     expect(stopAction(working([...chatItems(), queued]), true)).toBe("none");
+  });
+});
+
+describe("when Stop shows (the desktop's stoppable)", () => {
+  const at = (turn: ChatTurnState, connection: ChatConnection) => paneFrom([snapshotEvent(5n, chatItems(), { state: state({ turn, connection }) })]);
+
+  it("only while the turn works and the agent can be told", () => {
+    expect(canStop(at(ChatTurnState.WORKING, ChatConnection.READY), true)).toBe(true);
+    // The agent still starts: the host could not pass a stop on.
+    expect(canStop(at(ChatTurnState.WORKING, ChatConnection.CONNECTING), true)).toBe(false);
+    expect(canStop(at(ChatTurnState.IDLE, ChatConnection.READY), true)).toBe(false);
+    expect(canStop(at(ChatTurnState.WAITING, ChatConnection.READY), true)).toBe(false);
+    expect(canStop(at(ChatTurnState.WORKING, ChatConnection.READY), false)).toBe(false);
+    expect(canStop({ ...at(ChatTurnState.WORKING, ChatConnection.READY), status: "gone" }, true)).toBe(false);
+    expect(canStop(undefined, true)).toBe(false);
+  });
+});
+
+describe("timing thoughts (the desktop's thought_took)", () => {
+  const T0 = 1_800_000_000_000;
+  const thinking = (streaming: boolean, body = "Look at the view.") => text("t", ChatItemKind.REASONING, body, { streaming });
+
+  it("times a thought from when it appeared streaming to when it ended", () => {
+    const started = applyChatEvent(opened(10n), itemEvent(11n, thinking(true)), T0).pane;
+    expect(started.thoughts).toEqual({ t: { since: T0 } });
+    const grown = applyChatEvent(started, deltaEvent(12n, "t", " Then the pane."), T0 + 2_000).pane;
+    expect(grown.thoughts).toBe(started.thoughts);
+    const ended = applyChatEvent(grown, updatedEvent(13n, thinking(false)), T0 + 8_400).pane;
+    expect(ended.thoughts).toEqual({ t: { took: 8_400 } });
+    // Its time is kept once taken.
+    expect(applyChatEvent(ended, updatedEvent(14n, thinking(false, "Edited.")), T0 + 20_000).pane.thoughts).toEqual({ t: { took: 8_400 } });
+  });
+
+  it("does not time one it did not see start", () => {
+    // Already finished when it arrived, or seen only in a snapshot.
+    expect(applyChatEvent(opened(10n), itemEvent(11n, thinking(false)), T0).pane.thoughts).toEqual({});
+    const inSnapshot = paneFrom([snapshotEvent(10n, [...chatItems(), thinking(true)])]);
+    expect(applyChatEvent(inSnapshot, updatedEvent(11n, thinking(false)), T0).pane.thoughts).toEqual({});
+  });
+
+  it("forgets them on a snapshot, and the ones a rewind removes", () => {
+    const started = applyChatEvent(opened(10n), itemEvent(11n, thinking(true)), T0).pane;
+    expect(applyChatEvent(started, snapshotEvent(20n, chatItems()), T0).pane.thoughts).toEqual({});
+    const items = opened(10n).items;
+    expect(applyChatEvent(started, truncateEvent(12n, items[items.length - 1]!.id), T0).pane.thoughts).toEqual({});
+    expect(applyChatEvent(started, truncateEvent(12n, "t"), T0).pane.thoughts).toEqual({ t: { since: T0 } });
   });
 });
