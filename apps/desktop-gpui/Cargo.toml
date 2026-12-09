@@ -1,6 +1,6 @@
 [package]
 name = "muxflow-gpui"
-version = "0.1.52"
+version = "0.1.53"
 license = "MIT"
 description = "Muxflow's native desktop app, built on GPUI"
 edition.workspace = true
