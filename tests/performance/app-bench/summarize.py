@@ -43,6 +43,7 @@ SCENARIOS = [
     ("switch-other-workspace", "Agent switch, target in another workspace (click to target on screen)"),
     ("switch-cold-other-tab", "First switch in a launch, target in another tab (click to target on screen)"),
     ("switch-cold-other-workspace", "First switch in a launch, target in another workspace (click to target on screen)"),
+    ("switch-cold-launch", "Launch to the first agent's pane on screen"),
     ("compositor-baseline", "Compositor alone, no app window"),
 ]
 
@@ -98,6 +99,7 @@ METRICS = {
         ("Target cursor focused, median", ("metrics", "focused_ms_median"), "ms", 0),
         ("Row drawn selected, median", ("metrics", "row_ms_median"), "ms", 0),
         ("Switches not painted within the timeout", ("metrics", "painted_missed"), "", 0),
+        ("Wire bytes down (loopback link), median", ("metrics", "wire_down_median"), "B", 0),
     ],
     "typing": [
         ("Median latency", ("metrics", "latency_ms_median"), "ms", 1),
