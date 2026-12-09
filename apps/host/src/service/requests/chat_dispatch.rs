@@ -4,7 +4,13 @@
 //! `service::chat`; this maps a `ChatRequest` to a `ChatRuntime` call and its
 //! outcome to a `Response`.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use tmux_agent_protocol::v1;
 
@@ -28,8 +34,111 @@ const MAX_SIDE_QUESTION_BYTES: usize = 8 * 1024;
 
 /// The topology a connection last saw, and the identity of its server.
 type Baseline = Option<(tmux_control::TmuxSnapshot, String)>;
+/// A connection's requests that are not answered yet.
+type Pending = Mutex<HashMap<u64, Arc<AtomicBool>>>;
+
+/// The last outstanding task for each pane on this connection. Only the
+/// ordered lane registers work, so a later request can take its predecessor
+/// before spawning. Finished tasks are discarded on the next chat request.
+pub(in crate::service) type ChatTasks = Mutex<BTreeMap<PaneKey, tokio::task::JoinHandle<()>>>;
 
 pub(super) async fn handle(
+    request_id: u64,
+    request: v1::Request,
+    control_tx: &tokio::sync::mpsc::Sender<SequencerControl>,
+    connection_id: u64,
+    topology_baseline: &Arc<Mutex<Baseline>>,
+    pending: &Arc<Pending>,
+    tasks: &ChatTasks,
+) {
+    use v1::ChatAction as Action;
+    let chat = request.chat.as_ref();
+    let action = chat.and_then(|chat| Action::try_from(chat.action).ok());
+    let key = chat
+        .filter(|_| !matches!(action, Some(Action::TerminalCommands | Action::SetMode)))
+        .map(|chat| PaneKey {
+            server_identity: chat.expected_server_identity.clone(),
+            pane_id: chat.pane_id.clone(),
+        });
+    let mut previous = None;
+    let slow = matches!(action, Some(Action::Fork | Action::SideFork | Action::End));
+    if let Some(key) = &key {
+        let mut tasks = tasks.lock().unwrap();
+        tasks.retain(|_, task| !task.is_finished());
+        previous = tasks.remove(key);
+    }
+    if !slow && previous.is_none() && action != Some(Action::TerminalCommands) {
+        answer(
+            request_id,
+            request,
+            control_tx,
+            connection_id,
+            topology_baseline,
+        )
+        .await;
+        pending.lock().unwrap().remove(&request_id);
+        return;
+    }
+    // Bound the work that can collect beside the ordered lane as well.
+    if pending.lock().unwrap().len() > super::super::ORDERED_REQUEST_QUEUE {
+        if let (Some(previous), Some(key)) = (previous, key) {
+            tasks.lock().unwrap().insert(key, previous);
+        }
+        respond(
+            control_tx,
+            request_id,
+            Err(ChatError::new(
+                "chat_queue_full",
+                "The connection is too busy. Try again.",
+            )),
+        )
+        .await;
+        pending.lock().unwrap().remove(&request_id);
+        return;
+    }
+    let control_tx = control_tx.clone();
+    let topology_baseline = Arc::clone(topology_baseline);
+    let pending = Arc::clone(pending);
+    let task = tokio::spawn(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+            // Cancel and disconnect may have arrived during the wait.
+            let cancelled = pending
+                .lock()
+                .unwrap()
+                .get(&request_id)
+                .is_none_or(|token| token.load(Ordering::Acquire));
+            if cancelled {
+                send_response(
+                    &control_tx,
+                    request_id,
+                    response_error("cancelled", "request was cancelled before execution"),
+                )
+                .await;
+                pending.lock().unwrap().remove(&request_id);
+                return;
+            }
+        }
+        if action == Some(Action::TerminalCommands) {
+            terminal_commands(request_id, request, &control_tx, topology_baseline).await;
+        } else {
+            answer(
+                request_id,
+                request,
+                &control_tx,
+                connection_id,
+                &topology_baseline,
+            )
+            .await;
+        }
+        pending.lock().unwrap().remove(&request_id);
+    });
+    if let Some(key) = key {
+        tasks.lock().unwrap().insert(key, task);
+    }
+}
+
+async fn answer(
     request_id: u64,
     request: v1::Request,
     control_tx: &tokio::sync::mpsc::Sender<SequencerControl>,
@@ -106,17 +215,9 @@ async fn respond(
     send_response(control_tx, request_id, response).await;
 }
 
-/// The request is TERMINAL_COMMANDS, which [`terminal_commands`] answers.
-pub(super) fn lists_terminal_commands(request: &v1::Request) -> bool {
-    request
-        .chat
-        .as_ref()
-        .is_some_and(|chat| chat.action == i32::from(v1::ChatAction::TerminalCommands))
-}
-
 /// Answers TERMINAL_COMMANDS, on the blocking pool: the pane's agent may be
 /// started to ask it.
-pub(super) async fn terminal_commands(
+async fn terminal_commands(
     request_id: u64,
     request: v1::Request,
     control_tx: &tokio::sync::mpsc::Sender<SequencerControl>,
@@ -470,7 +571,7 @@ mod tests {
         };
 
         assert_eq!(outcome(request(Action::Open, OLD, PANE)), Ok(()));
-        assert_eq!(snapshot().items.len(), 200);
+        assert_eq!(snapshot().items.len(), 50);
         assert_eq!(outcome(send(OLD, PANE)), Ok(()));
         // Another server's pane, and a pane this server does not have.
         assert_eq!(outcome(send(NEW, PANE)), Err("chat_server_changed"));
@@ -488,7 +589,7 @@ mod tests {
         // message sent to the old one.
         assert_eq!(outcome(request(Action::Open, NEW, PANE)), Ok(()));
         let reopened = snapshot();
-        assert_eq!(reopened.items.len(), 200);
+        assert_eq!(reopened.items.len(), 50);
         assert!(reopened.items.iter().all(|item| item.id != "m1"));
         assert_eq!(outcome(send(NEW, PANE)), Ok(()));
 
@@ -535,10 +636,10 @@ mod tests {
         assert!(seen.lock().unwrap().is_some(), "nothing was opened");
     }
 
-    /// A fork, which is run on the blocking pool, is answered as any other
-    /// request is: through the connection's ordered lane.
+    /// A fork, which runs beside the ordered lane, is answered as any other
+    /// request is, and its id is let go once it is.
     #[tokio::test]
-    async fn a_fork_is_answered_on_the_ordered_lane() {
+    async fn a_fork_is_answered_from_beside_the_ordered_lane() {
         const SERVER: &str = "dispatch-test-fork-lane-server";
         const PANE: &str = "%9121";
         let (sender, _queue) = tokio::sync::mpsc::channel(4096);
@@ -563,7 +664,17 @@ mod tests {
                 chat: Some(chat),
                 ..Default::default()
             };
-            handle(7, request, &control_tx, connection.id, &seen).await;
+            let pending = Arc::new(Mutex::new(HashMap::from([(7, Arc::default())])));
+            handle(
+                7,
+                request,
+                &control_tx,
+                connection.id,
+                &seen,
+                &pending,
+                &ChatTasks::default(),
+            )
+            .await;
             let Some(SequencerControl::Response {
                 request_id,
                 response,
@@ -574,6 +685,8 @@ mod tests {
             };
             assert_eq!(request_id, 7);
             assert!(!response.ok);
+            tokio::task::yield_now().await;
+            assert!(pending.lock().unwrap().is_empty());
             // The reply is not in the chat; a side question needs its text.
             let expected = match action {
                 Action::Fork => "chat_item_not_found",
@@ -582,6 +695,88 @@ mod tests {
             assert_eq!(response.error_code, expected);
         }
         assert!(seen.lock().unwrap().is_some(), "nothing was opened");
+    }
+
+    /// An end or a fork can take seconds, and what the connection sends after
+    /// one is answered meanwhile. Here each waits on the connection's
+    /// topology, which is held, as an end waits for its agent to go.
+    #[tokio::test]
+    async fn what_follows_a_slow_end_or_fork_is_answered_before_it() {
+        const SERVER: &str = "dispatch-test-beside-server";
+        const PANE: &str = "%9141";
+        let seen = Arc::new(Mutex::new(baseline(SERVER, &[PANE])));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let _held = seen.lock().unwrap();
+                held.send(()).unwrap();
+                let _ = released.recv();
+            })
+        };
+        holding.recv().unwrap();
+
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let (control_tx, mut control_rx) = tokio::sync::mpsc::channel(8);
+        let chat = |chat| v1::Request {
+            chat: Some(chat),
+            ..Default::default()
+        };
+        let fork = v1::ChatRequest {
+            item_id: "no-such-item".into(),
+            ..request(Action::Fork, SERVER, PANE)
+        };
+        let tasks = ChatTasks::default();
+        let lane = [
+            (1, request(Action::End, SERVER, "%9142")),
+            (2, fork),
+            (3, request(Action::SideFork, SERVER, PANE)),
+            (5, request(Action::Rewind, SERVER, PANE)),
+            // Refused before anything the ones above wait on.
+            (4, request(Action::Interrupt, SERVER, "")),
+        ];
+        // One after another, as the lane runs them.
+        for (request_id, request) in lane {
+            pending.lock().unwrap().insert(request_id, Arc::default());
+            let handled = handle(
+                request_id,
+                chat(request),
+                &control_tx,
+                0,
+                &seen,
+                &pending,
+                &tasks,
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(5), handled)
+                .await
+                .expect("the lane waited for the request");
+        }
+        async fn answered(
+            control_rx: &mut tokio::sync::mpsc::Receiver<SequencerControl>,
+        ) -> (u64, bool) {
+            match control_rx.recv().await {
+                Some(SequencerControl::Response {
+                    request_id,
+                    response,
+                    ..
+                }) => (request_id, response.ok),
+                _ => panic!("no response"),
+            }
+        }
+        assert_eq!(answered(&mut control_rx).await, (4, false));
+        assert_eq!(pending.lock().unwrap().len(), 4);
+
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let mut rest = Vec::new();
+        for _ in 0..4 {
+            rest.push(answered(&mut control_rx).await);
+        }
+        rest.retain(|(id, _)| *id != 1);
+        assert_eq!(rest, [(2, false), (3, false), (5, false)]);
+        tokio::task::yield_now().await;
+        assert!(pending.lock().unwrap().is_empty());
     }
 
     /// The pane is checked as a chat's is; one with no agent in it, here
@@ -618,9 +813,17 @@ mod tests {
             chat: Some(request(Action::TerminalCommands, SERVER, PANE)),
             ..Default::default()
         };
-        assert!(lists_terminal_commands(&wanted));
         let (control_tx, mut control_rx) = tokio::sync::mpsc::channel(4);
-        terminal_commands(9, wanted, &control_tx, Arc::clone(&seen)).await;
+        handle(
+            9,
+            wanted,
+            &control_tx,
+            0,
+            &seen,
+            &Arc::default(),
+            &ChatTasks::default(),
+        )
+        .await;
         let Some(SequencerControl::Response {
             request_id,
             response,

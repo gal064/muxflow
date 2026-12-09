@@ -1,8 +1,10 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { useEffect } from "react";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 
 import { ConnectionModals } from "../src/features/hosts/ConnectionModals";
+import { notificationsNavigatorReady } from "../src/features/notifications";
 import { wireApp } from "../src/session/appWiring";
 import { colors, typeScale } from "../src/ui/tokens";
 
@@ -14,6 +16,9 @@ wireApp();
  * The Terminal screen is the one screen without a standard app bar (§9.5).
  */
 export default function RootLayout() {
+  // expo-router binds `router` in a layout effect of this first commit, so by
+  // this effect a notification tap that launched the app can be routed.
+  useEffect(notificationsNavigatorReady, []);
   return (
     <KeyboardProvider>
       <StatusBar style="light" />
@@ -40,6 +45,7 @@ export default function RootLayout() {
         <Stack.Screen name="files/[paneId]/index" options={{ title: "Files" }} />
         <Stack.Screen name="files/[paneId]/dir" options={{ title: "Files" }} />
         <Stack.Screen name="file/[paneId]" options={{ title: "File" }} />
+        <Stack.Screen name="diff/[paneId]" options={{ title: "Changes" }} />
         <Stack.Screen name="key" options={{ title: "Your SSH key" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
       </Stack>

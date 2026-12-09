@@ -199,8 +199,9 @@ fn reconnect_jitter_is_bounded_and_changes_by_attempt() {
 
 #[test]
 fn reconnect_backoff_stays_quick_for_a_blip_and_tops_out_at_a_minute() {
-    // A blip must not be punished: the first retries are sub-second.
-    assert!(reconnect_delay_millis("client-a", 1) < 600);
+    // A blip must not be punished: the first retry is at once and the next
+    // is sub-second.
+    assert_eq!(reconnect_delay_millis("client-a", 1), 0);
     assert!(reconnect_delay_millis("client-a", 2) < 1_000);
     // A machine that is away all afternoon must not retry ten times a
     // minute forever, and the ceiling must hold for every later attempt

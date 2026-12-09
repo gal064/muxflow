@@ -38,6 +38,7 @@ mod tmux_action_dispatch;
 mod voice_dispatch;
 #[cfg(test)]
 pub(super) use agent_dispatch::{TEST_AGENT_WORK, TEST_AGENT_WORK_GATE, TEST_AGENT_WORK_WAITING};
+pub(super) use chat_dispatch::ChatTasks;
 pub(super) use dispatcher::handle_request;
 
 #[derive(Clone)]
@@ -48,6 +49,7 @@ pub(super) struct RequestContext {
     pub(super) overflowed: Arc<AtomicBool>,
     pub(super) subscribed: Arc<AtomicBool>,
     pub(super) pending: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    pub(super) chat_tasks: Arc<ChatTasks>,
     pub(super) terminal: Arc<Mutex<TerminalClients>>,
     pub(super) topology_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) topology_baseline: Arc<Mutex<Option<(tmux_control::TmuxSnapshot, String)>>>,

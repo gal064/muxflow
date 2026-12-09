@@ -9,9 +9,10 @@ use std::{
 };
 
 use tmux_agent_protocol::{
-    FrameError, HELPER_VERSION, PROTOCOL_MAJOR, envelope, read_frame,
+    FrameDeflater, FrameError, HELPER_VERSION, PROTOCOL_MAJOR, envelope, flush_host_frames,
+    read_frame,
     v1::{self, envelope::Payload},
-    write_frame,
+    write_frame, write_host_frame,
 };
 use tokio::{
     net::UnixStream,
@@ -418,12 +419,22 @@ async fn serve_connection(
         return (outcome, ended(ConnectionEndReason::HandshakeFailed));
     }
     let output_credit_enabled = !client_hello.bulk_connection;
+    // A bulk lane carries files and git content, much of it compressed
+    // already, so it is never deflated, whatever it asks.
+    let stream_compression = if !client_hello.bulk_connection
+        && client_hello.accept_stream_compression() == v1::StreamCompression::Deflate
+    {
+        v1::StreamCompression::Deflate
+    } else {
+        v1::StreamCompression::None
+    };
     let output_credit = Arc::new(OutputCredit::new());
     let mut server_hello = envelope(
         hello.request_id,
         0,
         Payload::ServerHello(v1::ServerHello {
             helper_version: HELPER_VERSION.into(),
+            stream_compression: stream_compression.into(),
             helper_build_digest: crate::build_identity::digest()
                 .expect("daemon initializes its executable digest before serving")
                 .to_owned(),
@@ -473,6 +484,8 @@ async fn serve_connection(
     let perf_connection_epoch =
         crate::diagnostics::PerfConnectionEpoch::new(client_hello.connection_epoch);
     let writer_connection_epoch = perf_connection_epoch;
+    let mut deflater =
+        (stream_compression == v1::StreamCompression::Deflate).then(FrameDeflater::new);
     let mut writer_task = tokio::spawn(async move {
         let mut sequencer = ProtocolSequencer::default();
         let mut gap_fault = events::GapFaultInjector::for_connection();
@@ -481,10 +494,51 @@ async fn serve_connection(
         loop {
             let message = match pending_message.take() {
                 Some(message) => message,
-                None => match control_rx.recv().await {
-                    Some(message) => message,
-                    None => break,
-                },
+                None => {
+                    // About to wait with nothing queued: whatever the
+                    // deflate stream holds must be readable now, not when
+                    // the next frame comes. Frames queued back to back
+                    // share this one flush.
+                    if let Some(deflater) = deflater.as_mut().filter(|_| control_rx.is_empty()) {
+                        let flush_started = Instant::now();
+                        match timeout(
+                            PROTOCOL_WRITE_TIMEOUT,
+                            flush_host_frames(&mut writer, deflater),
+                        )
+                        .await
+                        {
+                            Ok(Ok(0)) => {}
+                            // Deflated frames mostly reach the socket here, so
+                            // a slow link shows up as a slow flush.
+                            Ok(Ok(flushed)) => {
+                                writer_activity.mark_host_frame();
+                                crate::diagnostics::record_frame_write(
+                                    writer_connection_epoch,
+                                    "deflateFlush",
+                                    None,
+                                    None,
+                                    0,
+                                    || flushed,
+                                    flush_started.elapsed(),
+                                );
+                            }
+                            Ok(Err(error)) => {
+                                stopped_reason = WriterStop::Failed(format!(
+                                    "host event writer failed: {error}"
+                                ));
+                                break;
+                            }
+                            Err(_) => {
+                                stopped_reason = WriterStop::Deadline;
+                                break;
+                            }
+                        }
+                    }
+                    match control_rx.recv().await {
+                        Some(message) => message,
+                        None => break,
+                    }
+                }
             };
             let (message, pending) = events::coalesce_adjacent_terminal_output(
                 message,
@@ -523,7 +577,12 @@ async fn serve_connection(
             };
             let frame_bytes = || prost::Message::encoded_len(&frame);
             let write_started = Instant::now();
-            match timeout(PROTOCOL_WRITE_TIMEOUT, write_frame(&mut writer, &frame)).await {
+            match timeout(
+                PROTOCOL_WRITE_TIMEOUT,
+                write_host_frame(&mut writer, deflater.as_mut(), &frame),
+            )
+            .await
+            {
                 Ok(Ok(())) => {
                     writer_activity.mark_host_frame();
                     let write_elapsed = write_started.elapsed();
@@ -562,7 +621,12 @@ async fn serve_connection(
             }
             if let Some(injected_gap) = injected_gap {
                 let frame = sequencer.frame(injected_gap);
-                match timeout(PROTOCOL_WRITE_TIMEOUT, write_frame(&mut writer, &frame)).await {
+                match timeout(
+                    PROTOCOL_WRITE_TIMEOUT,
+                    write_host_frame(&mut writer, deflater.as_mut(), &frame),
+                )
+                .await
+                {
                     Ok(Ok(())) => writer_activity.mark_host_frame(),
                     Ok(Err(error)) => {
                         stopped_reason =
@@ -584,6 +648,7 @@ async fn serve_connection(
     let overflowed = Arc::new(AtomicBool::new(false));
     let subscribed = Arc::new(AtomicBool::new(false));
     let pending = Arc::new(Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new()));
+    let chat_tasks = Arc::new(requests::ChatTasks::default());
     // tmux says nothing when a window retitles itself or a pane's cwd moves, so
     // the reader threads turn the pane output that always accompanies those
     // changes into a debounced dirty mark for the actor below.
@@ -810,6 +875,7 @@ async fn serve_connection(
                     overflowed: Arc::clone(&overflowed),
                     subscribed: Arc::clone(&subscribed),
                     pending: Arc::clone(&pending),
+                    chat_tasks: Arc::clone(&chat_tasks),
                     terminal: Arc::clone(&terminal),
                     topology_lock: Arc::clone(&topology_lock),
                     topology_baseline: Arc::clone(&topology_baseline),

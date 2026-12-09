@@ -186,6 +186,8 @@ impl OperationPolicy {
             // it sent them. Each touches memory or hands a command to the
             // provider, which must not make the lane wait: the first request
             // for a pane also loads its history and connects its session.
+            // The few that can take seconds, an end or a fork, run beside
+            // the lane (`chat_dispatch::handle`).
             v1::Operation::Chat => (Lane::Control, Scheduling::Inline, Handler::Chat),
             v1::Operation::SessionHistory => (Lane::Control, Scheduling::Inline, Handler::History),
             // Detached: GET and SET_ENABLED read and write the plugin's

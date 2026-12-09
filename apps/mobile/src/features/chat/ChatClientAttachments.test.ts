@@ -120,7 +120,7 @@ describe("ChatClient, a message with files", () => {
     const { client, connection } = setup();
     client.acquire(PANE);
     await flush();
-    await client.rewindAndSend(PANE, "q1", "Only boxed output.", [SHOT]);
+    await client.rewindAndSend(PANE, "q1", "Only boxed output.", [SHOT], () => {});
     const [rewind, send] = connection.of(Operation.CHAT).slice(-2).map((request) => request.chat!);
     expect(rewind).toMatchObject({ action: ChatAction.REWIND, itemId: "q1" });
     expect(rewind!.attachments).toEqual([]);

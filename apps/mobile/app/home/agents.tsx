@@ -7,10 +7,10 @@ import { agentTitle, noAdapterWired } from "../../src/features/agents/agentViews
 import { markSeenIfNeeded } from "../../src/features/agents/markSeen";
 import { refreshAgents } from "../../src/features/agents/refresh";
 import { AgentList } from "../../src/features/agents/ui/AgentList";
-import { toRouteParam } from "../../src/navigation/routeParams";
+import { paneRoute } from "../../src/navigation/paneRoute";
 import { toast } from "../../src/session/connectionManager";
 import { log } from "../../src/session/log";
-import type { Agent } from "../../src/store/sessionStore";
+import { sessionStore, type Agent } from "../../src/store/sessionStore";
 import { EmptyState } from "../../src/ui/components/EmptyState";
 import { useSession } from "../../src/ui/hooks";
 import { QuickCreateBar } from "../../src/features/terminal/QuickCreateBar";
@@ -87,7 +87,7 @@ export default function AgentsScreen() {
       return;
     }
     markSeenIfNeeded(agent);
-    router.push({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(agent.route.paneId), sessionId: toRouteParam(agent.route.sessionId) } });
+    router.push(paneRoute(sessionStore.getState(), agent.route.paneId, agent.route.sessionId));
   }, [router]);
   const talk = useCallback((agent: Agent) => {
     if (!agent.route.paneId) {
@@ -95,7 +95,7 @@ export default function AgentsScreen() {
       return;
     }
     markSeenIfNeeded(agent);
-    router.push({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(agent.route.paneId), sessionId: toRouteParam(agent.route.sessionId), voice: "1" } });
+    router.push(paneRoute(sessionStore.getState(), agent.route.paneId, agent.route.sessionId, true));
   }, [router]);
 
   const snooze = useCallback(async (agent: Agent, untilMs: number) => {

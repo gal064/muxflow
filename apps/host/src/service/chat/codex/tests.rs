@@ -377,6 +377,46 @@ fn each_item_of_a_thread_is_drawn_as_the_row_of_its_kind() {
 
 // --- the recorded session ---------------------------------------------------
 
+#[tokio::test]
+async fn a_held_message_that_never_reached_codex_is_reported_at_exit() {
+    let mut replay = replay();
+    replay.send("m1", "First.");
+    replay.end("The agent did not start as a chat.");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert_eq!(
+        replay.client.state.failure,
+        "Your queued message could not be delivered. The agent did not start as a chat."
+    );
+}
+
+#[tokio::test]
+async fn a_second_startup_message_stays_queued_when_the_thread_opens() {
+    let mut replay = replay();
+    replay.send("m1", "First.");
+    replay.send("m2", "/review");
+    assert!(replay.client.item("m2").unwrap().queued);
+    replay.connect(&tag("", Launch::default()));
+    replay.play(&mut STREAM.lines().peekable(), "@thread/start");
+    assert!(!replay.client.item("m1").unwrap().queued);
+    assert!(replay.client.item("m2").unwrap().queued);
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "m1"
+    );
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "completed"}}});
+    replay.agent(&completed.to_string());
+    assert_eq!(
+        replay.last_asked("review/start")["params"]["threadId"],
+        THREAD
+    );
+    assert!(!replay.client.item("m2").unwrap().queued);
+}
+
 /// The whole recorded conversation, with what a client sees at each step.
 #[tokio::test]
 async fn the_recorded_session_reads_as_the_conversation_it_was() {
@@ -2174,6 +2214,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
         json!([inner.clone(), outer.clone()]),
     ] {
         let mut replay = replay();
+        replay.send("m1", "after the review");
+        assert!(!replay.client.item("m1").unwrap().queued);
         replay.connect(&tag(THREAD, Launch::default()));
         initialized(&mut replay);
         replay.agent(
@@ -2181,7 +2223,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
                 "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
             .to_string(),
         );
-        replay.send("m1", "after the review");
+        assert!(replay.client.item("m1").unwrap().queued);
+        replay.send("m2", "and then this");
         assert!(
             replay
                 .written
@@ -2205,6 +2248,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
             "m1",
             "{turns}"
         );
+        assert!(!replay.client.item("m1").unwrap().queued);
+        assert!(replay.client.item("m2").unwrap().queued);
     }
 }
 

@@ -2750,3 +2750,204 @@ fn an_unreadable_host_preference_stays_unwritable_and_reports_the_failure(cx: &m
         "reconnecting retries without silently queuing a mode change"
     );
 }
+
+fn agent_mode_frame(mode: &str) -> Vec<u8> {
+    frame(
+        14,
+        "snapshot",
+        0,
+        json!({ "agentMode": mode }).to_string().as_bytes(),
+    )
+}
+
+fn answer_mode(harness: &Harness, cx: &mut TestAppContext, mode: ChatAgentMode) {
+    harness
+        .fake
+        .state()
+        .mode_answers
+        .remove(0)
+        .send(Ok(desktop_core::connection::chat::ChatResponse {
+            mode: mode.into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn writable(harness: &Harness, cx: &mut TestAppContext) -> bool {
+    harness.read(cx, |controller| {
+        let link = controller.active_link().unwrap();
+        link.host_state.phase == ConnectionPhase::Connected && link.client_id.is_some()
+    })
+}
+
+/// The host keeps a saved mode, so a reconnect or a resync of the same bridge
+/// has nothing to ask.
+#[gpui_kit::test]
+fn a_reconnect_after_the_mode_is_saved_is_writable_without_asking_again(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    harness.publish(cx, 0, vec![state_frame("connected")]);
+    answer_mode(&harness, cx, ChatAgentMode::Terminal);
+    assert!(writable(&harness, cx));
+    harness.publish(cx, 0, vec![state_frame("disconnected")]);
+    assert!(!writable(&harness, cx));
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("terminal"), state_frame("connected")],
+    );
+    assert!(writable(&harness, cx));
+    harness.publish(
+        cx,
+        0,
+        vec![state_frame("resyncing"), state_frame("connected")],
+    );
+    assert!(writable(&harness, cx));
+    assert_eq!(harness.fake.state().mode_requests.len(), 1);
+}
+
+/// A host reports Chat only once that choice is saved, and a saved choice
+/// wins over initializing it.
+#[gpui_kit::test]
+fn a_host_that_reports_chat_is_writable_without_asking(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("chat"), state_frame("connected")],
+    );
+    assert!(writable(&harness, cx));
+    assert!(harness.fake.state().mode_requests.is_empty());
+}
+
+/// An unset host reports Terminal too, which is what a desktop preferring
+/// Terminal would set: the client opens at once and the choice is saved
+/// behind it.
+#[gpui_kit::test]
+fn a_terminal_desktop_opens_a_terminal_host_at_once_and_saves_the_choice(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("terminal"), state_frame("connected")],
+    );
+    assert!(writable(&harness, cx));
+    let request = harness.fake.state().mode_requests[0].1.clone();
+    assert!(request.initialize_if_unset);
+    assert_eq!(request.mode, i32::from(ChatAgentMode::Terminal));
+    answer_mode(&harness, cx, ChatAgentMode::Terminal);
+    assert!(writable(&harness, cx));
+    cx.update(|cx| assert_eq!(crate::chat::agent_mode("remote-a", cx), Some(false)));
+    harness.publish(
+        cx,
+        0,
+        vec![
+            state_frame("disconnected"),
+            agent_mode_frame("terminal"),
+            state_frame("connected"),
+        ],
+    );
+    assert!(writable(&harness, cx));
+    assert_eq!(harness.fake.state().mode_requests.len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_late_background_save_preserves_a_newer_explicit_choice(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    cx.update(|cx| {
+        crate::chat::start(
+            harness.controller.clone(),
+            Arc::new(harness.fake.clone()),
+            cx,
+        )
+    });
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("terminal"), state_frame("connected")],
+    );
+    let initialization = harness.fake.state().mode_answers.remove(0);
+    cx.update(|cx| crate::chat::set_agent_mode(true, cx));
+    answer_mode(&harness, cx, ChatAgentMode::Chat);
+    initialization
+        .send(Ok(desktop_core::connection::chat::ChatResponse {
+            mode: ChatAgentMode::Terminal.into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(crate::chat::agent_mode("remote-a", cx), Some(true)));
+}
+
+/// Terminal may mean unset, and a desktop preferring Chat would set it: the
+/// first answer still comes before the client.
+#[gpui_kit::test]
+fn a_chat_desktop_still_waits_on_a_host_that_reports_terminal(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::app::init(
+            crate::app::Core::at(Path::new("/nonexistent/app-state.json")),
+            cx,
+        );
+        let mut changed = PersistedAppState::default();
+        changed.shell.new_host_chat = Some(true);
+        crate::settings::reload(&changed, cx);
+    });
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("terminal"), state_frame("connected")],
+    );
+    assert!(!writable(&harness, cx));
+    let request = harness.fake.state().mode_requests[0].1.clone();
+    assert!(request.initialize_if_unset);
+    assert_eq!(request.mode, i32::from(ChatAgentMode::Chat));
+    answer_mode(&harness, cx, ChatAgentMode::Chat);
+    assert!(writable(&harness, cx));
+}
+
+/// Saving the choice behind an open client can fail: that is said once, the
+/// link stays open, and its next reconnect tries again.
+#[gpui_kit::test]
+fn a_choice_that_could_not_be_saved_behind_an_open_client_is_said_and_retried(
+    cx: &mut TestAppContext,
+) {
+    let harness = ssh_host(cx, |fake| fake.state().hold_modes = true);
+    let statuses = harness.statuses(cx);
+    harness.publish(
+        cx,
+        0,
+        vec![agent_mode_frame("terminal"), state_frame("connected")],
+    );
+    harness
+        .fake
+        .state()
+        .mode_answers
+        .remove(0)
+        .send(Err("saved settings are corrupt".into()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(writable(&harness, cx));
+    assert!(
+        statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("saved settings are corrupt"))
+    );
+    harness.read(cx, |controller| {
+        assert!(controller.active_link().unwrap().detail.is_empty())
+    });
+    harness.publish(
+        cx,
+        0,
+        vec![
+            state_frame("disconnected"),
+            agent_mode_frame("terminal"),
+            state_frame("connected"),
+        ],
+    );
+    assert!(writable(&harness, cx));
+    assert_eq!(harness.fake.state().mode_requests.len(), 2);
+}

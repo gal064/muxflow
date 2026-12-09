@@ -9,14 +9,16 @@ export interface ReplyDraft {
   setDraft: (text: SetStateAction<string>) => void;
   /** Your message being edited, when one is. */
   editing: ChatItem | undefined;
-  /** Ends the edit (`undefined`) and leaves the field as it is: it was sent, or its message is gone. */
-  setEditing: (item: ChatItem | undefined) => void;
   /** Starts editing `item`: the field takes its text. */
   edit: (item: ChatItem) => void;
   /** Leaves the edit, and puts back what the field held before it. */
   cancelEdit: () => void;
+  /** The host removed the target. A refused replacement can be retried as a regular draft. */
+  keepReplacement: (target: ChatItem, text: string) => void;
+  /** A replacement the host refused after rewinding. Retrying it sends the text literally. */
+  replacement: string | undefined;
   /** The edit was sent: the field goes back to the draft from before it. */
-  sentEdit: () => void;
+  sentEdit: (target: ChatItem) => void;
 }
 
 /**
@@ -29,16 +31,13 @@ export interface ReplyDraft {
  * `paneId` is fixed for a screen (the route keys the screen by it).
  */
 export function useReplyDraft(serverIdentity: string, paneId: string): ReplyDraft {
-  const [draft, setDraftState] = useState(() => readDraft(serverIdentity, paneId));
-  const [editing, setEditingState] = useState<ChatItem | undefined>(undefined);
+  const [draft, setDraft] = useState(() => readDraft(serverIdentity, paneId));
+  const [editing, setEditing] = useState<ChatItem | undefined>(undefined);
+  const [replacement, setReplacement] = useState<string>();
   const now = useRef({ draft, editing });
   now.current = { draft, editing };
   // What the field held when the edit began.
   const before = useRef("");
-  // The field still holds the text of an edit that ended without it being
-  // sent or cancelled. That is not a draft until it is changed.
-  const leftover = useRef(false);
-
   // The tmux server whose chat this screen shows. A screen opened before the
   // phone has connected learns it later; from then on it stays, because a
   // server that replaces it has other chats behind the same pane ids.
@@ -50,48 +49,45 @@ export function useReplyDraft(serverIdentity: string, paneId: string): ReplyDraf
     if (!kept) return;
     // What was typed meanwhile stays; an empty field takes the chat's draft.
     if (now.current.editing) before.current ||= kept;
-    else setDraftState((current) => current || kept);
+    else setDraft((current) => current || kept);
   }, [paneId, serverIdentity]);
 
   // An edit in progress is not a draft.
   useEffect(() => {
-    if (!editing && !leftover.current) writeDraft(server.current, paneId, draft);
+    if (!editing) writeDraft(server.current, paneId, draft);
   }, [draft, editing, paneId, serverIdentity]);
 
-  const setDraft = useCallback((text: SetStateAction<string>) => {
-    leftover.current = false;
-    setDraftState(text);
-  }, []);
-
-  const setEditing = useCallback((item: ChatItem | undefined) => {
-    if (!item && now.current.editing) leftover.current = true;
-    setEditingState(item);
-  }, []);
+  useEffect(() => {
+    if (replacement !== undefined && draft.trim() !== replacement) setReplacement(undefined);
+  }, [draft, replacement]);
 
   const edit = useCallback((item: ChatItem) => {
     // Going from one edit to another keeps the draft from before the first.
     if (!now.current.editing) before.current = now.current.draft;
-    leftover.current = false;
-    setEditingState(item);
-    setDraftState(item.text);
+    setReplacement(undefined);
+    setEditing(item);
+    setDraft(item.text);
   }, []);
 
   const cancelEdit = useCallback(() => {
     if (!now.current.editing) return;
-    leftover.current = false;
-    setEditingState(undefined);
-    setDraftState(before.current);
+    setEditing(undefined);
+    setDraft(before.current);
     before.current = "";
   }, []);
 
-  // The edited message may already have left the timeline, which ended the
-  // edit; the field still holds the sent text either way.
-  const sentEdit = useCallback(() => {
-    leftover.current = false;
-    setEditingState(undefined);
-    setDraftState(before.current);
+  const keepReplacement = useCallback((target: ChatItem, text: string) => {
+    if (now.current.editing !== target) return;
+    setReplacement(text);
+    setEditing(undefined);
+  }, []);
+
+  const sentEdit = useCallback((target: ChatItem) => {
+    if (now.current.editing !== target) return;
+    setEditing(undefined);
+    setDraft(before.current);
     before.current = "";
   }, []);
 
-  return { draft, setDraft, editing, setEditing, edit, cancelEdit, sentEdit };
+  return { draft, setDraft, editing, edit, cancelEdit, keepReplacement, replacement, sentEdit };
 }

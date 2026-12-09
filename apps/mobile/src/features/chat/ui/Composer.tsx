@@ -15,8 +15,10 @@ export interface ComposerProps {
   /** The slash list for the draft; empty hides it. */
   commands: CommandGroup[];
   onPickCommand: (command: ChatCommand) => void;
-  /** The agent is on a turn: Stop shows, and Send only when it takes messages mid-turn. */
+  /** The agent is on a turn: Send shows only when it takes messages mid-turn, or while the agent cannot be told to stop. */
   working: boolean;
+  /** The agent is on a turn and can be told to stop: Stop shows (desktop `stoppable`). */
+  stoppable: boolean;
   canSendMidTurn: boolean;
   /** A request card waits for an answer; the agent takes no message until then unless it takes them mid-turn. */
   waiting: boolean;
@@ -27,11 +29,15 @@ export interface ComposerProps {
   sending: boolean;
   /** Set while an earlier message is being edited. */
   editing: boolean;
+  /** Why the edit cannot be sent now, if it cannot: Send is off, and says so. */
+  editRefusal?: string | undefined;
   onCancelEdit: () => void;
   onSend: () => void;
   onStop: () => void;
   /** Stop was pressed and the turn has not stopped yet: it is off until then. */
   stopping?: boolean;
+  /** A message waits behind the turn: Stop has it answered now, and says Send now. */
+  sendsNow?: boolean;
   /** The field took the focus. */
   onFocus?: (() => void) | undefined;
   /** The field itself, for whoever has to focus it: starting an edit does. */
@@ -63,7 +69,7 @@ export interface ComposerAttach {
 
 /** The reply field: text, the mic, and Send, which is Stop while the agent works. */
 export function Composer(props: ComposerProps) {
-  const { draft, onDraft, commands, onPickCommand, working, canSendMidTurn, waiting, sideQuestion, disabled, sending, editing, onCancelEdit, onSend, onStop, stopping = false, onFocus, mic } = props;
+  const { draft, onDraft, commands, onPickCommand, working, stoppable, canSendMidTurn, waiting, sideQuestion, disabled, sending, editing, onCancelEdit, onSend, onStop, stopping = false, sendsNow = false, onFocus, mic } = props;
   const hasText = draft.trim() !== "";
   const attach = props.attach;
   // A side question goes alone: the files wait for the next message.
@@ -72,16 +78,19 @@ export function Composer(props: ComposerProps) {
   const hasMessage = hasText || files !== "none";
   // One that failed: the message it goes with waits.
   const filesHeld = filesRefusal(files);
-  const showSend = !working || ((canSendMidTurn || sideQuestion) && hasMessage) || editing;
+  const showSend = !stoppable || ((canSendMidTurn || sideQuestion) && hasMessage) || editing;
   const blocked = waiting && !canSendMidTurn;
-  const sendDisabled = disabled || sending || (blocked && !sideQuestion) || !hasMessage || filesHeld !== undefined;
+  // Shown while the agent starts, Send waits for the turn as the Stop it stands in for would.
+  const busyTurn = working && !canSendMidTurn && !sideQuestion && !editing;
+  const editRefusal = editing ? props.editRefusal : undefined;
+  const sendDisabled = disabled || sending || (blocked && !sideQuestion) || busyTurn || editRefusal !== undefined || !hasMessage || filesHeld !== undefined;
   // Nothing to send yet.
   const sendPlain = !hasMessage;
   // Until a first dictation, the empty field says the mic can be held.
   const replyPlaceholder = mic?.dictation && !mic.dictation.taught ? "Reply · hold the mic to dictate" : "Reply";
   const placeholder = props.placeholder ?? (blocked ? "Answer the card above" : working && canSendMidTurn ? "Send a follow-up while it works" : replyPlaceholder);
   // A dictation is sent as Send would send it, so it waits for what Send waits for.
-  const dictationRefusal = blocked && !sideQuestion ? "Answer the card above first" : working && !canSendMidTurn && !sideQuestion && !editing ? "The agent takes a message once it stops" : "";
+  const dictationRefusal = blocked && !sideQuestion ? "Answer the card above first" : busyTurn ? "The agent takes a message once it stops" : editRefusal ?? "";
   const dictation = mic?.dictation;
   return (
     <View style={styles.wrap}>
@@ -119,22 +128,22 @@ export function Composer(props: ComposerProps) {
             value={draft}
           />
           {mic ? <ComposerMic dictation={dictation} disabled={disabled} on={mic.on} onTap={mic.onTap} sendRefusal={dictationRefusal} /> : null}
-          {working && !editing ? (
+          {stoppable && !editing ? (
             <Pressable
-              accessibilityLabel="Stop"
+              accessibilityLabel={sendsNow ? "Send now" : "Stop"}
               accessibilityRole="button"
               accessibilityState={{ disabled: stopping }}
               disabled={stopping}
               hitSlop={6}
               onPress={onStop}
-              style={({ pressed }) => [styles.send, styles.stop, stopping && styles.disabled, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.send, sendsNow ? styles.sendNow : styles.stop, stopping && styles.disabled, pressed && styles.pressed]}
             >
-              <View style={styles.stopGlyph} />
+              {sendsNow ? <Text {...fixedChromeText} numberOfLines={1} style={styles.sendNowLabel}>Send now</Text> : <View style={styles.stopGlyph} />}
             </Pressable>
           ) : null}
           {showSend ? (
             <Pressable
-              accessibilityHint={filesHeld ?? (files === "uploading" ? FILES_WAITING : undefined)}
+              accessibilityHint={editRefusal ?? filesHeld ?? (files === "uploading" ? FILES_WAITING : undefined)}
               accessibilityLabel="Send"
               accessibilityRole="button"
               accessibilityState={{ disabled: sendDisabled }}
@@ -194,6 +203,9 @@ const styles = StyleSheet.create({
   sendEmpty: { backgroundColor: colors.chromeRaised },
   stop: { backgroundColor: colors.danger },
   stopGlyph: { backgroundColor: colors.chromeInkStrong, borderRadius: 2, height: 11, width: 11 },
+  // Send now ends nothing: it is not the danger colour, and says what it does.
+  sendNow: { backgroundColor: colors.chromeBg, borderColor: colors.accent, borderWidth: 1, paddingHorizontal: 10, width: "auto" },
+  sendNowLabel: { color: colors.accent, fontSize: typeScale.meta, fontWeight: "600" },
   disabled: { opacity: 0.4 },
   boxDisabled: { opacity: 0.55 },
   pressed: { opacity: 0.75 },

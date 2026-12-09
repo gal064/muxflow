@@ -465,7 +465,9 @@ The messages above are in the tree; the field numbers and comments are in
   - an item id 128 bytes: an item with a longer or an empty id is dropped;
   - a pending request 8 questions of 16 options; a catalog 64 models of 16
     efforts and 256 commands;
-  - a snapshot or an older page 200 items and 1 MiB;
+  - a snapshot 50 items and 128 KiB, reaching farther only to include the
+    current turn's user message or a still-running subagent, up to an older
+    page's 200 items and 1 MiB;
   - a pane's timeline 2,000 items and 32 MiB of text. Past either the oldest
     items are dropped and `history_complete` turns false;
   - inbound: a message 256 KiB, a `client_message_id` 128 bytes, an answer
@@ -867,10 +869,21 @@ No wire change. What the phone does, and where it departs from the mock:
   another tmux server (a restart, or another host) ends a held chat instead
   of opening the same pane id there; a screen opened later on that id follows
   the new pane. An `OPEN` the host does not answer shows
-  Retry; `chat_server_changed` ends the chat.
-- **Routing.** `Pane.chat_adapter_id` is in the session store. The Terminal
-  route redirects a chat pane to `chat/[paneId]`, so every way into a pane
-  (agents, workspaces, notifications, History) lands on the chat. The Voice
+  Retry; `chat_server_changed` ends the chat. The five chats let go most
+  recently are kept in memory, unsubscribed: opened again on the same pane
+  and tmux server, with the same chat adapter and no other agent session known
+  in it, a chat shows up to its newest 200 items until the fresh snapshot.
+  Long messages and tool output shorten that preview to about 1 MiB of text.
+  A pane seen returning to terminal mode loses its preview. If the previous
+  CLOSE is still in flight, its answer precedes the next OPEN so a snapshot
+  from the earlier visit cannot be mistaken for a fresh one. Older pages can be
+  loaded again once the snapshot arrives. Stop waits for catch-up because
+  the host interrupts the current turn. Edit and resend also waits, so the
+  user can see which later messages it would remove.
+- **Routing.** `Pane.chat_adapter_id` is in the session store. Agents,
+  workspaces and History open a pane known to be a chat on `chat/[paneId]`
+  directly. The Terminal route redirects a chat pane there, so every other
+  way into a pane (notifications, a new pane) lands on the chat too. The Voice
   route redirects a chat pane to its chat with voice mode on.
 - **Sending.** A sent message shows at once, dimmed, until the host's USER
   item with the same `client_message_id` replaces it; a refusal puts the text

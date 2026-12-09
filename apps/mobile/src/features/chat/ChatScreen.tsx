@@ -1,12 +1,12 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { StyleSheet } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 
-import { ChatTurnState, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../protocol/gen/chat_pb";
+import { ChatConnection, ChatTurnState, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../protocol/gen/chat_pb";
 import { toRouteParam } from "../../navigation/routeParams";
 import { toast } from "../../session/connectionManager";
 import { colors } from "../../ui/tokens";
@@ -20,10 +20,11 @@ import { waitForPane } from "../terminal/WorkspaceActionsSheet";
 import { attachDeps, chatImages } from "./attach/attachRuntime";
 import { FILES_WAITING, filesRefusal, filesState, waitingSend, waitingSendNow, type WaitingSend } from "./attach/attachState";
 import { ChatImagesContext } from "./attach/chatImages";
+import { targetParam } from "./chatDiff";
 import { chatFileLinks } from "./chatFileLinks";
 import { ChatFilesContext } from "./markdown/ChatMarkdown";
 import { sendWithFiles, useAttachments } from "./attach/useAttachments";
-import { sideQuestion, slashMatches, turnOf, withDictation, withPickedCommand } from "./chatModel";
+import { EDIT_STARTING, sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
 import { ChatView } from "./ui/ChatView";
@@ -36,6 +37,8 @@ import { useReplyDraft } from "./useReplyDraft";
 const FORK_PANE_WAIT_MS = 3_000;
 /** A Stop the host has not answered, with the turn still working, is Stop again after this long. */
 const STOP_WAIT_MS = 10_000;
+/** After Send now, Stop stays off this long once the message is read: a double tap does not stop the turn. */
+const SEND_NOW_SETTLE_MS = 1_000;
 
 export interface ChatScreenProps {
   paneId: string;
@@ -49,12 +52,12 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardPadding = useKeyboardPadding(paneId);
-  useEffect(() => chatClient.acquire(paneId), [paneId]);
+  useLayoutEffect(() => chatClient.acquire(paneId), [paneId]);
   useEffect(() => {
     if (startInVoice) setVoiceMode(paneId, true);
   }, [paneId, startInVoice]);
 
-  const pane = useStore(chatStore, (s) => s.panes[paneId]);
+  const pane = useStore(chatStore, (s) => s.panes[paneId]) ?? chatClient.preview(paneId);
   const voiceMode = useStore(chatStore, (s) => s.voiceMode[paneId] === true);
   const connected = useSession((s) => s.connection.state === "connected");
   const serverIdentity = useSession((s) => s.serverIdentity);
@@ -63,6 +66,9 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const fileLinks = useMemo(() => chatFileLinks(serverIdentity, paneId, folder, (resolved) => router.push({
     pathname: "/file/[paneId]",
     params: { paneId: toRouteParam(paneId), path: toRouteParam(resolved.path), name: toRouteParam(resolved.name) },
+  }), (place) => router.push({
+    pathname: "/diff/[paneId]",
+    params: { paneId: toRouteParam(paneId), repo: toRouteParam(place.repositoryId), path: toRouteParam(place.path), target: toRouteParam(targetParam(place.target)) },
   })), [folder, paneId, router, serverIdentity]);
   useEffect(() => {
     fileLinks.show();
@@ -78,7 +84,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const title = agent ? agentTitle({ windows, adapters }, agent) : windowName || "Chat";
 
   // The reply field: this chat's draft, kept while the app runs, or the message being edited.
-  const { draft, setDraft, editing, setEditing, edit, cancelEdit, sentEdit } = useReplyDraft(serverIdentity, paneId);
+  const { draft, setDraft, editing, edit, cancelEdit, keepReplacement, replacement, sentEdit } = useReplyDraft(serverIdentity, paneId);
   // The files on the reply field (S7). Leaving the chat stops their uploads.
   const files = useAttachments(paneId, attachDeps);
   const images = useMemo(() => chatImages(paneId), [paneId]);
@@ -104,11 +110,6 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const agentId = agent?.id;
   useFocusEffect(useCallback(() => (agentId ? notificationAttention.focusAgent(agentId) : undefined), [agentId]));
 
-  // An edited message that is no longer in the timeline (rewound elsewhere) cannot be edited.
-  useEffect(() => {
-    if (editing && pane && pane.status === "open" && !pane.items.some((item) => item.id === editing.id)) setEditing(undefined);
-  }, [editing, pane]);
-
   const run = useCallback(async (work: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -123,7 +124,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   /** Sends `text` as the message, with the files on the reply field; the draft is cleared. Settles when it has gone or been refused. */
   const sendText = useCallback((text: string): Promise<void> => {
     const target = editing;
-    const question = target ? undefined : sideQuestion(pane?.catalog, text);
+    const question = target || text === replacement ? undefined : sideQuestion(pane?.catalog, text);
     // A side question goes alone: the files wait for the next message.
     const waiting = question === undefined ? filesState(files.entries) : "none";
     if (!text && waiting === "none") return Promise.resolve();
@@ -139,10 +140,20 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
       toast(held);
       return Promise.resolve();
     }
+    // An edit rewinds first, which waits for the agent to be ready.
+    if (target && pane?.state?.connection === ChatConnection.CONNECTING) {
+      toast(EDIT_STARTING);
+      return Promise.resolve();
+    }
     return run(async () => {
       if (target) {
-        await sendWithFiles(files, (attached) => chatClient.rewindAndSend(paneId, target.id, text, attached));
-        sentEdit();
+        await sendWithFiles(files, (attached) => chatClient.rewindAndSend(paneId, target.id, text, attached, () => keepReplacement(target, text)));
+        sentEdit(target);
+        return;
+      }
+      if (text === replacement) {
+        await sendWithFiles(files, (attached) => chatClient.send(paneId, text, attached));
+        setDraft("");
         return;
       }
       if (question !== undefined) {
@@ -163,7 +174,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         throw error;
       }
     });
-  }, [editing, files, pane?.catalog, paneId, router, run, setDraft, sentEdit]);
+  }, [editing, files, pane?.catalog, pane?.state?.connection, paneId, keepReplacement, replacement, router, run, setDraft, sentEdit]);
   const send = useCallback(() => void sendText(draft.trim()), [draft, sendText]);
   // A Send that waits for the files goes once they are up, and is dropped by any change to the draft or its files.
   useEffect(() => {
@@ -179,7 +190,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const dictate = useCallback(async (spoken: string) => {
     const text = withDictation(draft, spoken);
     // As in sendText: a side question goes alone, so only other messages wait for the files.
-    const question = editing ? undefined : sideQuestion(pane?.catalog, text);
+    const question = editing || text === replacement ? undefined : sideQuestion(pane?.catalog, text);
     const waiting = question === undefined ? filesState(files.entries) : "none";
     const held = filesRefusal(waiting);
     if (held !== undefined) {
@@ -187,9 +198,9 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
       toast(held);
       return;
     }
-    if (waiting === "uploading") setDraft(text);
+    if (editing || waiting === "uploading") setDraft(text);
     await sendText(text);
-  }, [draft, editing, files.entries, pane?.catalog, sendText, setDraft]);
+  }, [draft, editing, files.entries, pane?.catalog, replacement, sendText, setDraft]);
 
   const answer = useCallback((given: PendingAnswer) => {
     const requestId = pane?.state?.pending?.requestId;
@@ -223,9 +234,40 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     const timer = setTimeout(() => setStopping(false), STOP_WAIT_MS);
     return () => clearTimeout(timer);
   }, [stopping]);
+  // With a message queued, Stop has it answered now and the turn goes on:
+  // nothing is stopping. Send now is off until the message is read, the host
+  // refuses, or no answer comes: on Codex a second one would stop the turn
+  // that answers it.
+  const action = stopAction(pane, stopping);
+  const sendsNow = action === "sendNow";
+  const [sendingNow, setSendingNow] = useState(false);
+  useEffect(() => {
+    if (sendsNow || !sendingNow) return undefined;
+    // Read: Stop comes back where Send now was, so it stays off a moment
+    // longer and the second tap of a double tap does not stop the turn.
+    const timer = setTimeout(() => setSendingNow(false), SEND_NOW_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [sendingNow, sendsNow]);
+  useEffect(() => {
+    if (!sendingNow) return undefined;
+    const timer = setTimeout(() => setSendingNow(false), STOP_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [sendingNow]);
   const stop = useCallback(() => {
     // A press the host has not answered yet is not sent twice.
-    if (stopping) return;
+    if (action === "none" || sendingNow) return;
+    if (action === "sendNow") {
+      setSendingNow(true);
+      void run(async () => {
+        try {
+          await chatClient.sendNow(paneId);
+        } catch (error) {
+          setSendingNow(false);
+          throw error;
+        }
+      });
+      return;
+    }
     setStopping(true);
     void run(async () => {
       try {
@@ -235,10 +277,10 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         throw error;
       }
     });
-  }, [paneId, run, stopping]);
+  }, [action, paneId, run, sendingNow]);
 
   const leaveVoiceMode = useCallback(() => setVoiceMode(paneId, false), [paneId]);
-  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, voiceMode, connected, stopping, onStop: stop, onKeyboard: leaveVoiceMode, dictate });
+  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping: stopping || sendingNow, sendsNow, onStop: stop, onKeyboard: leaveVoiceMode, dictate });
 
   // A refusal is said as a toast, and passed on so the task's row can be stopped again.
   const stopTask = useCallback(async (taskId: string) => {
@@ -287,6 +329,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
           detailsOpen={detailsOpen}
           draft={draft}
           editing={editing}
+          retryingReplacement={replacement === draft.trim()}
           folder={folder}
           forking={forking}
           git={git}
@@ -309,6 +352,8 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
           onStopTask={stopTask}
           onVoiceMode={(on) => setVoiceMode(paneId, on)}
           pane={pane}
+          sendsNow={sendsNow}
+          sendingNow={sendingNow}
           stopping={stopping}
           title={title}
           agent={agent ? { adapterId: agent.adapterId, finished: markState(agent) === "done" } : undefined}

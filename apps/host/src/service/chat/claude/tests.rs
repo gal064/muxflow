@@ -497,12 +497,17 @@ async fn the_recorded_session_reads_as_the_conversation_it_was() {
 
     // The agent is reached. Its session has said nothing yet.
     replay.connect(&tag(SESSION, ""));
-    assert!(matches!(replay.jobs.as_slice(), [Job::History { session, .. }] if session == SESSION));
-    replay.done(Done::History(history::load(empty.path(), SESSION, "")));
+    assert!(
+        replay.jobs.is_empty(),
+        "the pipe can listen before Claude starts"
+    );
     assert_eq!(
         replay.client.state.connection,
         i32::from(Connection::Connecting)
     );
+    replay.play(&mut lines, "@initialize");
+    assert!(matches!(replay.jobs.as_slice(), [Job::History { session, .. }] if session == SESSION));
+    replay.done(Done::History(history::load(empty.path(), SESSION, "")));
     replay.play(&mut lines, "@get_settings");
     replay.client.assert_settled();
     assert!(replay.client.state.history_complete);
@@ -779,6 +784,44 @@ async fn a_named_session_gives_its_pane_its_name() {
     });
     replay.send(M1, "What is 2+2?");
     assert_eq!(replay.titles, ["Fix tests (fork)"]);
+}
+
+#[tokio::test]
+async fn messages_sent_before_the_socket_opens_wait_in_order() {
+    let mut replay = Replay::new(Claude::starting(), ClaudeProvider.capabilities());
+    replay.send(M1, "First.");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Connecting)
+    );
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    replay.send(M2, "Second.");
+    assert!(replay.written.is_empty());
+    replay.connect(&tag("", ""));
+    replay.agent(STREAM.lines().next().unwrap());
+    let messages: Vec<_> = replay
+        .written
+        .iter()
+        .filter(|message| message["type"] == "user")
+        .map(|message| message["uuid"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages, [M1, M2]);
+}
+
+#[tokio::test]
+async fn ending_before_initialization_reports_the_messages_that_never_left_the_queue() {
+    let mut replay = Replay::new(Claude::starting(), ClaudeProvider.capabilities());
+    replay.send(M1, "First.");
+    replay.send(M2, "Second.");
+    replay.end("");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert_eq!(
+        replay.client.state.failure,
+        "Your queued messages could not be delivered."
+    );
 }
 
 /// A daemon that starts while the agent waits on its user finds the
@@ -1569,6 +1612,7 @@ fn a_fork_with_nothing_said_in_it_shows_its_source_up_to_the_cut() {
         },
         ..tag(copy, "")
     });
+    replay.agent(STREAM.lines().next().unwrap());
     assert!(matches!(
         replay.jobs.as_slice(),
         [Job::History { session, copied: Some((source, cut)), .. }]
@@ -1577,6 +1621,7 @@ fn a_fork_with_nothing_said_in_it_shows_its_source_up_to_the_cut() {
     // A plain resume copies nothing.
     let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
     replay.connect(&tag(SESSION, ""));
+    replay.agent(STREAM.lines().next().unwrap());
     assert!(matches!(
         replay.jobs.as_slice(),
         [Job::History { copied: None, .. }]

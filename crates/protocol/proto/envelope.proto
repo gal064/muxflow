@@ -45,6 +45,21 @@ message ClientHello {
   // echoes the caller's opaque connection epoch.
   string expected_server_identity = 5;
   uint64 connection_epoch = 6;
+  // The compression this client can read the host's side of the connection
+  // in. A host that does not know the field writes plainly, and says so by
+  // leaving ServerHello.stream_compression unset.
+  StreamCompression accept_stream_compression = 7;
+}
+
+// How the host writes everything after its ServerHello on one connection.
+// Only the host's side is ever compressed: the client's is keystrokes and
+// small requests.
+enum StreamCompression {
+  STREAM_COMPRESSION_NONE = 0;
+  // One raw deflate stream (RFC 1951) of the usual length-prefixed frames,
+  // sync-flushed whenever the host has nothing more queued, so every frame
+  // written is readable without waiting for the next.
+  STREAM_COMPRESSION_DEFLATE = 1;
 }
 
 message ServerHello {
@@ -61,6 +76,9 @@ message ServerHello {
   // this with its own executable so a same-version daemon from an older build
   // is retired instead of silently reused.
   string helper_build_digest = 13;
+  // What the host chose of ClientHello.accept_stream_compression. Everything
+  // after this frame is written that way.
+  StreamCompression stream_compression = 14;
 }
 
 // Reverse-direction, one-way credit release. It is deliberately not a
@@ -533,6 +551,8 @@ enum TmuxActionKind {
   TMUX_ACTION_KIND_JOIN_PANE = 22;
   // Moves pane_id out of its window into a new window in target_session_id.
   TMUX_ACTION_KIND_BREAK_PANE = 23;
+  // A split took keyboard focus. Select its pane without switching windows or clients.
+  TMUX_ACTION_KIND_FOCUS_PANE_IN_PLACE = 24;
 }
 
 message TmuxAction {

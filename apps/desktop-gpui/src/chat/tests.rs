@@ -392,6 +392,9 @@ struct HostState {
     /// The paths asked about, and whether each is there.
     files: Vec<String>,
     existing: Vec<String>,
+    /// Paths are answered only once [`FakeHost::answer_file`] releases them.
+    hold_files: bool,
+    held_files: Vec<(String, futures::channel::oneshot::Sender<()>)>,
     /// Git's answer to a summary, by `summary_base`; one not given is never
     /// answered.
     summaries: std::collections::HashMap<String, Value>,
@@ -500,6 +503,17 @@ impl FakeHost {
     fn release(&self) {
         let held = self.state().held.take().expect("a held request");
         let _ = held.send(());
+    }
+
+    /// Answers the newest held question about `path`.
+    fn answer_file(&self, path: &str) {
+        let mut state = self.state();
+        let at = state
+            .held_files
+            .iter()
+            .rposition(|(held, _)| held == path)
+            .expect("a held file request");
+        let _ = state.held_files.remove(at).1.send(());
     }
 }
 
@@ -681,8 +695,16 @@ impl TerminalBackend for FakeHost {
         let mut state = self.state();
         let path = command["path"].as_str().unwrap_or_default().to_owned();
         let exists = state.existing.contains(&path);
-        state.files.push(path);
+        state.files.push(path.clone());
+        let held = state.hold_files.then(|| {
+            let (release, released) = futures::channel::oneshot::channel();
+            state.held_files.push((path, release));
+            released
+        });
         async move {
+            if let Some(released) = held {
+                let _ = released.await;
+            }
             if exists {
                 Ok(json!({}))
             } else {
@@ -892,6 +914,12 @@ impl Shell {
     fn input(&mut self, text: &str) {
         self.visual.update(|window, cx| window.input(text, cx));
         self.settle();
+    }
+
+    fn composer_text(&mut self) -> String {
+        let pane = self.pane();
+        self.visual
+            .update(|_, cx| pane.read(cx).composer.read(cx).value().to_string())
     }
 
     fn press(&mut self, key: &str) {
@@ -1172,6 +1200,39 @@ fn editing_an_earlier_message_rewinds_to_it_before_sending(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn an_edit_survives_a_snapshot_without_its_target_and_a_refused_rewind(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    shell.hover("chat-item-u1");
+    shell.click("chat-edit-u1");
+    shell.press("secondary-a");
+    shell.input("/btw keep the measurements");
+    shell.chat(snapshot(
+        12,
+        vec![item("later", ChatItemKind::User, "Later")],
+        "later",
+    ));
+    assert!(!shell.shows("chat-item-u1"));
+    shell
+        .host
+        .refuse_next("chat_item_not_rewindable: This message cannot be rewound.");
+    shell.press("enter");
+    assert_eq!(shell.host.last(ChatAction::Rewind).item_id, "u1");
+    assert_eq!(shell.host.count(ChatAction::Send), 0);
+    assert_eq!(
+        shell.label("chat-notice"),
+        "This message cannot be rewound."
+    );
+    assert!(shell.named("Editing an earlier message"));
+    shell.press("enter");
+    assert_eq!(shell.host.count(ChatAction::Rewind), 2);
+    assert_eq!(shell.host.last(ChatAction::Rewind).item_id, "u1");
+    assert_eq!(
+        shell.host.last(ChatAction::Send).text,
+        "/btw keep the measurements"
+    );
+}
+
+#[gpui_kit::test]
 fn stop_takes_sends_place_while_the_agent_works(cx: &mut TestAppContext) {
     let mut shell = open(cx);
     shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));
@@ -1183,6 +1244,161 @@ fn stop_takes_sends_place_while_the_agent_works(cx: &mut TestAppContext) {
     shell.input("Also the fixture.");
     shell.press("enter");
     assert_eq!(shell.host.last(ChatAction::Send).text, "Also the fixture.");
+}
+
+/// The host holds a message sent while the agent starts and sends it once the
+/// agent is ready. Nothing else is asked of an agent that is not.
+#[gpui_kit::test]
+fn a_message_sent_while_the_agent_starts_goes_to_the_host(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let starting = ChatState {
+        connection: ChatConnection::Connecting.into(),
+        ..state(ChatTurnState::Idle)
+    };
+    let asked = item(
+        "u1",
+        ChatItemKind::User,
+        "Find out why wrapped paths are missed.",
+    );
+    shell.chat(snapshot_in(10, starting, vec![asked], ""));
+    shell.input("Hello.");
+    shell.press("enter");
+    assert_eq!(shell.host.last(ChatAction::Send).text, "Hello.");
+    assert!(!shell.shows("chat-notice"));
+    // A side question needs the agent itself.
+    shell.input("/btw why?");
+    shell.press("enter");
+    assert_eq!(shell.label("chat-notice"), "The agent is still starting.");
+    assert_eq!(shell.host.count(ChatAction::Send), 1);
+    // So does an edit, which rewinds first.
+    shell.hover("chat-item-u1");
+    shell.click("chat-edit-u1");
+    shell.input(" Only boxed output.");
+    shell.press("enter");
+    assert_eq!(shell.label("chat-notice"), "The agent is still starting.");
+    assert_eq!(shell.host.count(ChatAction::Rewind), 0);
+    assert_eq!(shell.host.count(ChatAction::Send), 1);
+}
+
+/// The working line shows from the moment a message leaves for an idle
+/// agent, before the host says its turn started. Stop waits for that: the
+/// host drops a stop that comes before the turn.
+#[gpui_kit::test]
+fn the_working_line_shows_while_a_message_is_on_its_way(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    assert!(!shell.shows("chat-working"));
+    shell
+        .host
+        .refuse_next("chat_agent_gone: The agent has exited.");
+    shell.host.hold_next();
+    shell.input("Also the fixture.");
+    shell.press("enter");
+    assert_eq!(shell.label("chat-working"), "Working…");
+    assert!(!shell.shows("chat-working-escape"));
+    assert!(shell.named("Send"));
+    assert!(!shell.named("Stop"));
+    assert!(!ticking(&mut shell));
+    assert!(!shell.shows("chat-working-time"));
+    // A refused message takes the line with it.
+    shell.host.release();
+    shell.settle();
+    assert_eq!(shell.label("chat-notice"), "The agent has exited.");
+    assert!(!shell.shows("chat-working"));
+    assert!(!ticking(&mut shell));
+
+    shell.press("enter");
+    let sent = shell.host.last(ChatAction::Send);
+    assert!(shell.shows("chat-working"));
+    shell.chat(event(
+        11,
+        ChatChange::Item(item(
+            &sent.client_message_id,
+            ChatItemKind::User,
+            "Also the fixture.",
+        )),
+    ));
+    assert!(shell.shows("chat-working"));
+    shell.chat(event(12, ChatChange::State(state(ChatTurnState::Working))));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Stop"));
+}
+
+fn send_during_startup(shell: &mut Shell, adapter: &str) -> (ChatState, ChatItem) {
+    let starting = ChatState {
+        adapter_id: adapter.into(),
+        connection: ChatConnection::Connecting.into(),
+        ..state(ChatTurnState::Idle)
+    };
+    shell.chat(snapshot_in(10, starting.clone(), vec![], ""));
+    shell.input("Hello.");
+    shell.press("enter");
+    let sent = shell.host.last(ChatAction::Send);
+    assert_eq!(shell.label("chat-working"), "Working…");
+    let message = item(&sent.client_message_id, ChatItemKind::User, &sent.text);
+    shell.chat(event(11, ChatChange::Item(message.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.shows(&format!("chat-sending-{}", message.id)));
+    (starting, message)
+}
+
+#[gpui_kit::test]
+fn claude_can_be_stopped_once_its_agent_is_ready(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, _) = send_during_startup(&mut shell, "claude-code");
+    state.turn = ChatTurnState::Working.into();
+    shell.chat(event(12, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Send"));
+    assert!(!shell.shows("chat-working-escape"));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 0);
+    state.connection = ChatConnection::Ready.into();
+    shell.chat(event(13, ChatChange::State(state)));
+    assert!(shell.named("Stop"));
+    assert!(shell.shows("chat-working-escape"));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+}
+
+#[gpui_kit::test]
+fn codex_keeps_working_from_send_through_startup(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, message) = send_during_startup(&mut shell, "codex");
+    shell.chat(snapshot_in(12, state.clone(), vec![message], ""));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.named("Stop"));
+    state.connection = ChatConnection::Ready.into();
+    shell.chat(event(13, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(!shell.named("Stop"));
+    state.turn = ChatTurnState::Working.into();
+    shell.chat(event(14, ChatChange::State(state.clone())));
+    assert!(shell.shows("chat-working"));
+    assert!(shell.named("Stop"));
+    state.turn = ChatTurnState::Idle.into();
+    shell.chat(event(15, ChatChange::State(state)));
+    assert!(!shell.shows("chat-working"));
+}
+
+#[gpui_kit::test]
+fn a_held_message_shows_why_the_agent_could_not_start(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let (mut state, _) = send_during_startup(&mut shell, "codex");
+    state.connection = ChatConnection::Failed.into();
+    let reason = "Your queued message could not be delivered. The agent did not start as a chat.";
+    state.failure = reason.into();
+    shell.chat(event(12, ChatChange::State(state)));
+    assert_eq!(shell.label("chat-notice"), reason);
+    assert!(!shell.shows("chat-working"));
+    assert!(!ticking(&mut shell));
+    let mut terminals = panes();
+    terminals[0].chat_adapter_id.clear();
+    shell.publish(vec![topology(2, terminals)]);
+    assert!(!shell.shows("chat-notice"));
+    assert_eq!(
+        shell.label("problem-notice-error"),
+        "Your queued message could not be delivered."
+    );
 }
 
 #[gpui_kit::test]
@@ -1295,6 +1511,15 @@ fn ctrl_c_stops_the_agent_and_a_second_press_returns_to_the_terminal(cx: &mut Te
     shell.press("ctrl-c");
     assert_eq!(shell.host.count(ChatAction::End), 1);
     assert!(shell.named("Returning to the terminal…"));
+    shell.input("One more change");
+    shell.press("enter");
+    assert_eq!(shell.host.count(ChatAction::Send), 0);
+    assert_eq!(shell.composer_text(), "One more change");
+    shell.press("secondary-a");
+    shell.input("/btw which file?");
+    shell.press("enter");
+    assert_eq!(shell.host.count(ChatAction::SideFork), 0);
+    assert_eq!(shell.composer_text(), "/btw which file?");
     // Once: more presses send nothing more.
     shell.press("ctrl-c");
     assert_eq!(shell.host.count(ChatAction::End), 1);
@@ -1667,10 +1892,128 @@ fn inline_code_is_asked_about_once_the_text_is_whole(cx: &mut TestAppContext) {
     assert!(shell.host.state().files.is_empty(), "still being written");
     reply.streaming = false;
     shell.chat(event(11, ChatChange::Updated(reply)));
-    // Each path once, one at a time; a command is not a path.
+    // Each path once; a command is not a path.
     assert_eq!(shell.host.state().files, ["src/links.rs", "src/gone.rs"]);
     shell.settle();
     assert_eq!(shell.host.state().files.len(), 2);
+}
+
+/// A reply naming six files, the agent's only message.
+fn six_paths() -> ChatEvent {
+    let text = "See `src/a.rs`, `src/b.rs`, `src/c.rs`, `src/d.rs`, `src/e.rs` and `src/f.rs`.";
+    snapshot(10, vec![item("a1", ChatItemKind::Assistant, text)], "")
+}
+
+/// The reply as drawn, with its file links.
+fn linked(shell: &mut Shell) -> String {
+    let pane = shell.pane();
+    shell
+        .visual
+        .update(|_, cx| pane.update(cx, |pane, cx| pane.shown_text(0, cx)))
+        .to_string()
+}
+
+#[gpui_kit::test]
+fn paths_are_asked_about_four_at_a_time_and_linked_as_answers_come(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    shell.host.state().hold_files = true;
+    let existing = ["src/b.rs", "src/d.rs", "src/f.rs"];
+    shell.host.state().existing = existing.map(String::from).to_vec();
+    shell.chat(six_paths());
+    assert_eq!(
+        shell.host.state().files,
+        ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"],
+        "four asked before any answer"
+    );
+
+    // Answers in another order than asked, each making room for the next path.
+    shell.host.answer_file("src/d.rs");
+    shell.settle();
+    assert_eq!(shell.host.state().files.len(), 5);
+    shell.host.answer_file("src/a.rs");
+    shell.settle();
+    assert_eq!(shell.host.state().files.len(), 6);
+    let shown = linked(&mut shell);
+    assert!(shown.contains("muxflow-file:src/d.rs"), "{shown}");
+    assert!(!shown.contains("muxflow-file:src/a.rs"), "{shown}");
+    assert!(
+        !shown.contains("muxflow-file:src/b.rs"),
+        "not answered yet: {shown}"
+    );
+
+    for path in ["src/f.rs", "src/c.rs", "src/e.rs", "src/b.rs"] {
+        shell.host.answer_file(path);
+    }
+    shell.settle();
+    assert_eq!(shell.host.state().files.len(), 6, "each path once");
+    let shown = linked(&mut shell);
+    for path in [
+        "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+    ] {
+        let link = format!("muxflow-file:{path}");
+        assert_eq!(
+            shown.contains(&link),
+            existing.contains(&path),
+            "{path}: {shown}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn paths_forgotten_while_answers_are_on_their_way_are_asked_about_again(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    shell.host.state().hold_files = true;
+    shell.chat(six_paths());
+    assert_eq!(shell.host.state().files.len(), 4);
+    // Another directory: every path names another file now.
+    let mut moved = panes();
+    moved[0].current_path = "/work/other".into();
+    shell.publish(vec![topology(2, moved)]);
+    assert_eq!(shell.host.state().files.len(), 4, "four still on their way");
+
+    // Each old answer makes room for a path asked about again.
+    for path in ["src/c.rs", "src/a.rs", "src/d.rs", "src/b.rs"] {
+        shell.host.answer_file(path);
+    }
+    shell.settle();
+    let asked = shell.host.state().files.clone();
+    assert_eq!(asked[4..], ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]);
+    for path in ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"] {
+        shell.host.answer_file(path);
+    }
+    shell.settle();
+    assert_eq!(shell.host.state().files[8..], ["src/e.rs", "src/f.rs"]);
+}
+
+#[gpui_kit::test]
+fn an_answer_from_before_the_paths_were_forgotten_does_not_undo_a_newer_one(
+    cx: &mut TestAppContext,
+) {
+    let mut shell = shell(cx);
+    shell.host.state().hold_files = true;
+    shell.chat(six_paths());
+    let mut moved = panes();
+    moved[0].current_path = "/work/other".into();
+    shell.publish(vec![topology(2, moved)]);
+    // There only in the new directory: the old questions are answered "missing".
+    let existing = ["src/a.rs", "src/b.rs"];
+    shell.host.state().existing = existing.map(String::from).to_vec();
+
+    // A free slot asks about `src/a.rs` again while the old question is out.
+    shell.host.answer_file("src/c.rs");
+    shell.settle();
+    assert_eq!(shell.host.state().files[4..], ["src/a.rs"]);
+    shell.host.answer_file("src/a.rs");
+    shell.settle();
+    // The old answer comes last, then another link redraws the text.
+    shell.host.answer_file("src/a.rs");
+    shell.settle();
+    shell.host.answer_file("src/b.rs");
+    shell.settle();
+    let shown = linked(&mut shell);
+    for path in existing {
+        assert!(shown.contains(&format!("muxflow-file:{path}")), "{shown}");
+    }
 }
 
 #[gpui_kit::test]
@@ -3997,12 +4340,6 @@ mod attachments {
             self.visual
                 .simulate_event(FileDropEvent::Submit { position: at });
             self.uploads_settle();
-        }
-
-        fn composer_text(&mut self) -> String {
-            let pane = self.pane();
-            self.visual
-                .update(|_, cx| pane.read(cx).composer.read(cx).value().to_string())
         }
 
         /// The uploads started, preflights left out.

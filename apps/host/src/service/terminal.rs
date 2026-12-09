@@ -1218,6 +1218,16 @@ impl TerminalClients {
         self.size_visible_client(session_id)
     }
 
+    /// [`Self::select_session`], unless `session_id` is already the one shown:
+    /// focusing a pane there leaves the sizing as it is, including the window
+    /// a `ResizeTerminalWindow` claimed, which a reselection would give up.
+    pub(super) fn follow_session(&mut self, session_id: &str) -> anyhow::Result<()> {
+        if self.visible_session.as_deref() == Some(session_id) {
+            return Ok(());
+        }
+        self.select_session(session_id)
+    }
+
     /// Stop this connection's selected control client from sizing its session.
     /// Pane output and the notification connection remain attached. The phone
     /// may have attempted a newer selection that failed, so release whichever

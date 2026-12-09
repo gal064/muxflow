@@ -11,8 +11,8 @@ pub(in crate::service) use command::{
     run_for_ids, validate_name,
 };
 use command::{
-    JoinPlacement, configure_break_pane, configure_join_pane, configure_move_window,
-    configure_new_window, configure_split, run_for_id,
+    JoinPlacement, configure_break_pane, configure_focus_pane, configure_join_pane,
+    configure_move_window, configure_new_window, configure_split, run_for_id,
 };
 
 mod command;
@@ -162,9 +162,20 @@ pub(super) fn execute(
             configure_split(&mut command, kind, &action)?;
             result.pane_id = run_for_id(command, '%')?;
         }
-        v1::TmuxActionKind::FocusPane => {
-            command.args(["select-pane", "-t", &action.pane_id]);
+        // The whole move to a pane: its window, and the session the
+        // dispatcher has this connection's control client follow, are named
+        // in the result.
+        v1::TmuxActionKind::FocusPane | v1::TmuxActionKind::FocusPaneInPlace => {
+            let pane = focus_target(&before, &action)
+                .context("pane is no longer at the requested location")?;
+            if kind == v1::TmuxActionKind::FocusPaneInPlace {
+                command.args(["select-pane", "-t", &pane.id]);
+            } else {
+                configure_focus_pane(&mut command, &before, pane);
+            }
             run(command)?;
+            result.session_id = pane.session_id.clone();
+            result.window_id = pane.window_id.clone();
             result.pane_id = action.pane_id;
         }
         v1::TmuxActionKind::ResizePaneLeft
@@ -313,6 +324,7 @@ pub(super) fn selection_only(kind: v1::TmuxActionKind) -> bool {
         v1::TmuxActionKind::SelectSession
             | v1::TmuxActionKind::SelectWindow
             | v1::TmuxActionKind::FocusPane
+            | v1::TmuxActionKind::FocusPaneInPlace
     )
 }
 
@@ -341,6 +353,19 @@ fn staleness_refusal(
         return Some("stale topology: generation changed");
     }
     None
+}
+
+/// Where a focus goes. A window linked into several sessions lists its panes
+/// once per session. A caller that names none can use the first listing.
+fn focus_target<'a>(
+    snapshot: &'a tmux_control::TmuxSnapshot,
+    action: &v1::TmuxAction,
+) -> Option<&'a tmux_control::Pane> {
+    snapshot.panes.iter().find(|pane| {
+        pane.id == action.pane_id
+            && (action.session_id.is_empty() || pane.session_id == action.session_id)
+            && (action.window_id.is_empty() || pane.window_id == action.window_id)
+    })
 }
 
 fn interaction_pane_id(
@@ -508,7 +533,19 @@ fn action_postcondition(
                     created.top > source_after.top
                 }
         }
-        v1::TmuxActionKind::FocusPane => pane(&action.pane_id).is_some_and(|item| item.active),
+        v1::TmuxActionKind::FocusPane | v1::TmuxActionKind::FocusPaneInPlace => {
+            after.panes.iter().any(|item| {
+                item.id == action.pane_id
+                    && item.session_id == result.session_id
+                    && item.window_id == result.window_id
+                    && item.active
+            }) && (kind == v1::TmuxActionKind::FocusPaneInPlace
+                || after.windows.iter().any(|item| {
+                    item.id == result.window_id
+                        && item.session_id == result.session_id
+                        && item.active
+                }))
+        }
         v1::TmuxActionKind::ResizePaneLeft
         | v1::TmuxActionKind::ResizePaneRight
         | v1::TmuxActionKind::ResizePaneUp
@@ -737,6 +774,7 @@ fn validate_targets(
         v1::TmuxActionKind::SplitPaneRight
             | v1::TmuxActionKind::SplitPaneDown
             | v1::TmuxActionKind::FocusPane
+            | v1::TmuxActionKind::FocusPaneInPlace
             | v1::TmuxActionKind::ResizePaneLeft
             | v1::TmuxActionKind::ResizePaneRight
             | v1::TmuxActionKind::ResizePaneUp

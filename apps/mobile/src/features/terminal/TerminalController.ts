@@ -598,19 +598,21 @@ export class TerminalController {
         this.attachOnForeground = !this.stopped;
         return;
       }
-      await connection.request(attachTerminal(this.sessionId, this.paneId));
-      this.attached = true;
-      this.attachFailures = 0;
+      const attachRequest = connection.request(attachTerminal(this.sessionId, this.paneId));
       // The attach mounts the pane; it does not photograph it. A session whose
       // control client already exists (selected earlier, or the window was
       // just created) commits the pane without a capture, and since the host's
       // hide/reveal rework flipping it visible captures nothing either — the
       // desktop always follows with an explicit reveal. This is the phone's:
       // idempotent, because a capture already in flight for a fresh
-      // attachment coalesces it (`capture_in_flight`).
-      if (!this.stopped) {
-        connection.request(requestTerminalSeed(this.paneId)).catch((error: unknown) => this.log(`seed.request.failed ${describe(error)}`));
-      }
+      // attachment coalesces it (`capture_in_flight`). Sent with the attach,
+      // not after its answer: both run in order on the host's ordered lane,
+      // and a seed request that finds the pane unattached (the attach failed)
+      // is only owed until a later attach, which the retry sends anyway.
+      connection.request(requestTerminalSeed(this.paneId)).catch((error: unknown) => this.log(`seed.request.failed ${describe(error)}`));
+      await attachRequest;
+      this.attached = true;
+      this.attachFailures = 0;
       if (this.stopped) {
         // Backed out mid-attach: the attach still revealed the pane, so hide it
         // (§7.6 step 4) — unless a successor controller already owns the pane,

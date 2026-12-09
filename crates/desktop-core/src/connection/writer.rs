@@ -1,7 +1,6 @@
 use std::{
     io::Write,
     os::fd::{AsRawFd, RawFd},
-    process::ChildStdin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -131,7 +130,10 @@ pub(super) struct ControlWriterHandle {
 }
 
 impl ControlWriterHandle {
-    pub(super) fn start(stdin: ChildStdin, name: &str, input_epoch: u64) -> Result<Self, String> {
+    pub(super) fn start<W>(stdin: W, name: &str, input_epoch: u64) -> Result<Self, String>
+    where
+        W: Write + AsRawFd + Send + 'static,
+    {
         Self::start_with_epoch(stdin, name, input_epoch)
     }
 

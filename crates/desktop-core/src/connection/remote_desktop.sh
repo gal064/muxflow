@@ -9,12 +9,18 @@ export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
 if [[ -n ${MUXFLOW_NOVNC_DIR:-} ]]; then
     viewer=$MUXFLOW_NOVNC_DIR
 else
-    for viewer in /usr/share/novnc /opt/homebrew/share/novnc /usr/local/share/novnc; do
+    # The user-owned folder is where Muxflow's install command puts noVNC;
+    # distribution packages use /usr/share/novnc.
+    for viewer in "$HOME/.local/share/novnc" /usr/share/novnc; do
         [[ -r "$viewer/vnc.html" && -r "$viewer/core/rfb.js" ]] && break
     done
 fi
-[[ -r "$viewer/vnc.html" && -r "$viewer/core/rfb.js" ]] || exit 10
-command -v websockify >/dev/null || exit 11
+# Report every missing dependency at once so one install command covers them.
+[[ -r "$viewer/vnc.html" && -r "$viewer/core/rfb.js" ]] && novnc=1 || novnc=
+command -v websockify >/dev/null && websockify=1 || websockify=
+[[ -n $novnc || -n $websockify ]] || exit 18
+[[ -n $novnc ]] || exit 10
+[[ -n $websockify ]] || exit 11
 websockify --help 2>&1 | grep -q -- --file-only || exit 17
 
 runtime=$(mktemp -d /tmp/muxflow-view.XXXXXXXX) || exit 16
@@ -40,7 +46,9 @@ exec 5<&-
 mkfifo "$runtime/lease" || exit 16
 exec 4<>"$runtime/lease"
 remote_dir=/tmp/muxflow-view-$session
-remote_script=$(cat <<'REMOTE'
+# Not $(cat <<'REMOTE' ...): macOS's bash 3.2 cannot parse a case statement in
+# a here-document inside command substitution.
+IFS= read -r -d '' remote_script <<'REMOTE'
 umask 077
 command -v wayvnc >/dev/null || exit 12
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -93,15 +101,17 @@ done
 printf "%s\n" READY
 wait "$vnc_pid"
 REMOTE
-)
 
 # Quote the fixed script for the remote login shell. The directory suffix is
 # a UUID generated locally, and the target is a separate SSH argument.
 # Verify our unique socket below. A LocalForward from the user's SSH config
 # can already belong to Muxflow's existing connection to this host.
+# Escape outside double quotes: bash 3.2 keeps the backslashes there.
+quote="'\\''"
+quoted_script=${remote_script//\'/$quote}
 "$@" -T -S none -o ControlMaster=no -o ExitOnForwardFailure=no \
     -L "$runtime/vnc:$remote_dir/vnc" -- "$target" \
-    "exec sh -c '${remote_script//\'/\'\\\'\'}' muxflow-remote-desktop '$remote_dir'" \
+    "exec sh -c '$quoted_script' muxflow-remote-desktop '$remote_dir'" \
     <"$runtime/lease" >"$runtime/remote" 3<&- 4<&- &
 ssh_pid=$!
 
