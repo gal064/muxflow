@@ -111,7 +111,8 @@ capture, ~16 ms):
 3. Idle, 1 workspace x 1 terminal: 60 s after a 15 s settle.
 4. Idle, 8 tabs x 2 panes: 60 s.
 5. Heavy output: `seq 1 3000000`, then `cat` of 200k colored lines (~25 MB),
-   each followed by the sentinel. Wall time from send to sentinel on screen,
+   then 24 MB of random base64 (what no compression can shrink much), each
+   followed by the sentinel. Wall time from send to sentinel on screen,
    CPU-seconds per category, peak PSS (0.5 s samples). Captures run every
    ~70 ms during this scenario and cost some compositor CPU, equally for both.
 6. Agent-like stream: `workloads/stream.pl`, 60 colored, often wrapping lines/s
@@ -188,15 +189,36 @@ the same state that click a3, then b1, once each without mapping (the rows are
 sorted by workspace, so the mapped ones hold; a launch whose row lines differ
 is skipped). These are `cold-other-tab` and `cold-other-workspace`: the first
 switch to a pane in a launch, which must fetch its screen from the host.
+Each cold launch is also timed from launch to the first marker on screen
+(`cold-launch`).
+
+The marker panes are nearly empty, so a switch moves few bytes. `--content
+FILE` makes every pane print FILE before it draws its marker (in a blank
+margin of its own): a screen of real output, and scrollback if the file is
+longer than a screen. Colored `git log -p` of this repository is a public
+stand-in for an agent's output; avoid cyan and yellow, the markers' colours:
+
+```sh
+git -c color.diff.frag=magenta -c color.diff.commit=blue log -p --stat --color=always -n 300 | head -2400 > content.txt
+```
 
 The SSH host is this machine: `loopback-ssh.sh <dir> start` runs a private
 sshd on 127.0.0.1 whose sessions get their own HOME, `TMUX_TMPDIR`,
 `ADE_TMUX_SOCKET_NAME` and `ADE_HOST_RUNTIME_DIR` under `<dir>` (never the
 user's tmux, helper or dotfiles). The app's alias `muxflow-bench` goes through
 `workloads/delay-proxy.pl` as a `ProxyCommand`, which holds every chunk
-`<dir>/delay_ms` in each direction (no bandwidth cap, no loss); the harness's
-own commands use `muxflow-bench-direct`. `--link-delay 500` is a ~1000 ms RTT
-(the app's status bar shows it).
+`<dir>/delay_ms` in each direction and sends at most `<dir>/rate_kbps` each way
+(a queue of a quarter second, no loss); the harness's own commands use
+`muxflow-bench-direct`. `--link-delay 500` is a ~1000 ms RTT (the app's status
+bar shows it), `--link-rate 1000` a 1 Mbit/s link. The proxy counts the bytes
+each connection passes in `<dir>/wire/`, and every switch sample keeps the
+bytes down and up the link from its click until the pause after it
+(`wire_down`, `wire_up`).
+
+The desktop asks the host to deflate its side of the connection and does not
+ask SSH for compression; the phone still asks SSH for it, and this sshd grants
+it, as OpenSSH does by default. Start it with `SSHD_COMPRESSION=no` to model an
+SSH server that only offers `none`, such as Tailscale SSH.
 
 ```sh
 unset TMUX TMUX_PANE        # from inside tmux, always
@@ -207,7 +229,9 @@ uv run --script $bench --root /dev/shm/mxb --bin-dir <dir with muxflow-gpui + mu
 uv run --script $bench ... --host ssh --loopback /dev/shm/mxl --link-delay 0     # -> ssh/
 uv run --script $bench ... --host ssh --loopback /dev/shm/mxl --link-delay 500   # -> ssh-rtt1000/
 uv run --script $bench ... --link-delay 500 --runs 1 --switches 2 --cold 8         # + cold cases
+uv run --script $bench ... --link-delay 150 --link-rate 1000 --content content.txt --cold 8  # -> ssh-rtt300-1000k/
 tests/performance/app-bench/loopback-ssh.sh /dev/shm/mxl stop
+SSHD_COMPRESSION=no tests/performance/app-bench/loopback-ssh.sh /dev/shm/mxl start  # no SSH compression
 ```
 
 `bench_linux.py` takes the same loopback host (`--ssh-config <dir>/ssh_config

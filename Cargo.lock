@@ -8956,6 +8956,7 @@ name = "tmux-agent-protocol"
 version = "0.2.0"
 dependencies = [
  "bytes",
+ "flate2",
  "prost",
  "prost-build",
  "protoc-bin-vendored",
