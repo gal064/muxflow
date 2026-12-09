@@ -156,6 +156,6 @@ fn svg_text_with_no_font_draws_in_sans_serif() {
     };
     let images = HashMap::new();
     let draw = |html: String| render(&input(&html, &images)).unwrap().rgba;
+    // Only that: which faces differ depends on the fonts the machine has.
     assert_eq!(draw(svg("")), draw(svg(r#" font-family="sans-serif""#)));
-    assert_ne!(draw(svg("")), draw(svg(r#" font-family="monospace""#)));
 }
