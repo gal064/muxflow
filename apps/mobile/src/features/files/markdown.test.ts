@@ -43,6 +43,8 @@ describe("what the sanitiser strips (§10.3, D4)", () => {
   it("keeps an embedded image and marks a file image for the app to read", () => {
     const embedded = renderSafeMarkdown("![x](data:image/png;base64,iVBORw0KGgo=)");
     expect(embedded).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+    const forged = renderSafeMarkdown('<img src="data:image/png;base64,iVBORw0KGgo=" data-muxflow-src="../.env">');
+    expect(forged).not.toContain("data-muxflow-src");
     const file = renderSafeMarkdown('![shot](img/a.png)\n\n<img src="../b.svg" width="20">');
     expect(file).not.toContain(" src=");
     expect(file).toContain('data-muxflow-src="img/a.png"');

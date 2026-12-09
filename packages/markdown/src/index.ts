@@ -51,6 +51,7 @@ export function renderSafeMarkdown(source: string): string {
   for (const image of document.querySelectorAll("img")) {
     const src = image.getAttribute("src")?.trim() ?? "";
     const alt = image.getAttribute("alt")?.trim() ?? "";
+    image.removeAttribute(FILE_IMAGE_ATTRIBUTE);
     if (isEmbeddedMarkdownImage(src)) continue;
     if (isMarkdownFileImage(src)) {
       image.setAttribute(FILE_IMAGE_ATTRIBUTE, src);
