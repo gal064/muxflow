@@ -404,8 +404,9 @@ idle ──connect()──▶ sshConnecting ──(ssh connected)──▶ hands
 
 Reconnect policy: on `closed` with reason `networkLost`, `exited`, or
 `connectFailed` (the host unreachable on a retry, §12) while the user has
-not tapped Disconnect, wait `min(2^n, 30)` seconds (n = 0,1,2,…) and
-reconnect. Reset n to 0 after a connection has been `connected` for 60 s.
+not tapped Disconnect, reconnect at once the first time (n = 0), then wait
+`min(2^n, 30)` seconds (n = 1,2,…) before each next try. Reset n to 0 after
+a connection has been `connected` for 60 s.
 A handshake that gets no ServerHello or Subscribe response within 20 s is
 treated like `exited`. After any `closed` with reason `authFailed`,
 `hostKeyMismatch`, `hostKeyNotTrusted`, or exit code 127, go to `failed`
@@ -567,7 +568,11 @@ For one pane displayed on the Terminal screen (§9.5):
    helper update instead of retrying an incompatible sizing path. The
    attach mounts the pane and makes it visible; it is followed at once by
    `requestTerminalSeed(paneId)`, which is what produces the `TERMINAL_SEED`
-   event. A session whose control client already exists (selected earlier,
+   event. The seed request goes out right behind the attach, without waiting
+   for its answer: both run in order on the host's ordered lane, and a seed
+   request ahead of a failed attach is only owed until the next attach.
+   The attach itself still waits for the sizing answer, because a refused or
+   superseded sizing must not be followed by an attach. A session whose control client already exists (selected earlier,
    or the window was just created) commits the pane without a capture, and
    flipping it visible captures nothing either — the desktop always follows
    its mount with an explicit reveal, and this is the phone's. The request is
@@ -1345,7 +1350,7 @@ Layout:
    `unknown` → `Checking voice on the host…`; `uvMissing` → `uv not found on
    this host` with the host's `detail` in mono and `Check again`;
    `modelMissing` → `Voice isn't set up on this host`, body `Downloads the
-   English speech model (697 MB) to the host, once.` (size from `modelDownloadBytes`),
+   speech models (564 MB) to the host, once.` (size from `modelDownloadBytes`),
    button `Set up voice` → consent dialog → VOICE_PROVISION; `provisioning`
    → phase label, a 4 dp progress bar (indeterminate while `totalBytes` is
    0) and `x MB of y MB · n%`; `ready` → no card.
@@ -1661,7 +1666,9 @@ simplified to the fields the phone has):
    Remember `(agentId, attentionGeneration)`.
 
 Tap on a notification: open the app to `/terminal/{paneId}` and call
-`agentMarkSeen(agentId, attentionGeneration)`. Dismissing does nothing.
+`agentMarkSeen(agentId, attentionGeneration)`. A tap that launches the app
+opens the pane once the launch connection is up, and only if that host is
+the one that posted the notification. Dismissing does nothing.
 When an agent's `needsAttention` becomes false for any reason (seen on
 desktop, retired), cancel its notification by tag.
 

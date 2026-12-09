@@ -138,17 +138,6 @@ impl TerminalLink {
         self.connection_epoch
     }
 
-    /// Whether mounting `pane_id` would show its screen at once: it is on
-    /// screen now, or hidden with its last screen kept. Otherwise a mount
-    /// starts from an empty grid and waits a round trip for the host's.
-    pub fn shows_at_once(&self, pane_id: &str) -> bool {
-        self.held.contains(pane_id)
-            || self
-                .panes
-                .get(pane_id)
-                .is_some_and(|pane| pane.upgrade().is_some())
-    }
-
     /// Whether the engine keeps `pane_id`'s last screen while it is hidden.
     pub fn holds(&self, pane_id: &str) -> bool {
         self.held.contains(pane_id)

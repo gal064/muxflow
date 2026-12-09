@@ -1,6 +1,6 @@
 # License gate (docs/history/gpui-migration/gpui-migration.md, "License rules"): permissive licenses
 # only. GPL, AGPL and unlicensed crates fail `cargo deny check licenses`.
-# Only the license check is enabled in CI; advisories, bans and sources are not.
+# CI runs the license and advisory checks; bans and sources are not enabled.
 # CI covers the root Cargo workspace. The GPUI spike workspace (spikes/gpui) is
 # checked by .github/workflows/gpui-spike.yml with --manifest-path spikes/gpui/Cargo.toml.
 # Neither covers the separate test-driver workspaces under tests/.
@@ -56,4 +56,16 @@ exceptions = [
   { crate = "windows-win", allow = ["BSL-1.0"] },
   # CDLA-Permissive-2.0: permissive license for the bundled root CA data.
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
+
+# Advisory gate: known vulnerabilities and yanked crates fail CI. Unmaintained
+# notices fail only for crates this workspace depends on directly; the rest
+# arrive through GPUI and other dependencies we cannot replace ourselves.
+[advisories]
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+  # chrono: unmaintained, no vulnerability. The desktop app's switch to jiff
+  # is its own change; remove this entry with it.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked separately" },
 ]

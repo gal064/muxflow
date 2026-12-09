@@ -226,8 +226,8 @@ async fn a_new_chat_opens_on_the_newest_page_of_a_finished_transcript() {
         assert!(kinds.contains(&i32::from(kind)));
     }
 
-    // The transcript is longer than a page, and its tail shows every kind.
-    assert_eq!(snapshot.items.len(), MAX_PAGE_ITEMS);
+    // The transcript is longer than a snapshot, and its tail shows every kind.
+    assert_eq!(snapshot.items.len(), MAX_SNAPSHOT_ITEMS);
     assert_eq!(snapshot.older_cursor, snapshot.items[0].id);
     let tools: Vec<&v1::ChatTool> = snapshot
         .items
@@ -1841,7 +1841,7 @@ async fn what_a_provider_publishes_is_bounded_and_numbered() {
 
     let snapshot = connection.open(&runtime, "%1");
     assert_eq!(snapshot.revision, 5);
-    let streamed = snapshot.items[1].text.len();
+    let streamed = snapshot.items.last().unwrap().text.len();
     assert!(streamed <= MAX_ITEM_TEXT_BYTES && streamed > MAX_ITEM_TEXT_BYTES - 2);
     let appended: usize = events
         .iter()
@@ -1851,6 +1851,25 @@ async fn what_a_provider_publishes_is_bounded_and_numbered() {
         })
         .sum();
     assert_eq!(appended, streamed);
+}
+
+/// A history's items are kept as they were cut, so what was cut off must not
+/// stay allocated behind them.
+#[test]
+fn a_cut_item_holds_only_what_it_keeps() {
+    let mut item = item("t1", v1::ChatItemKind::Tool, "");
+    item.text = "x".repeat(4 * MAX_ITEM_TEXT_BYTES);
+    item.tool = Some(v1::ChatTool {
+        detail: "é".repeat(MAX_DETAIL_BYTES),
+        output_preview: "y".repeat(64 * MAX_OUTPUT_PREVIEW_BYTES),
+        ..Default::default()
+    });
+    assert!(bound_item(&mut item));
+    let tool = item.tool.as_ref().unwrap();
+    for text in [&item.text, &tool.detail, &tool.output_preview] {
+        assert!(text.len() <= MAX_ITEM_TEXT_BYTES);
+        assert!(text.capacity() < text.len() + 1024, "{}", text.capacity());
+    }
 }
 
 /// What a publish answers is the title its pane is to be given: nothing
@@ -2127,10 +2146,11 @@ async fn every_string_and_list_a_provider_publishes_is_cut_to_its_bound() {
 }
 
 #[tokio::test]
-async fn older_pages_walk_back_to_the_start_within_the_item_and_byte_bounds() {
+async fn a_snapshot_is_smaller_than_a_page_and_older_pages_walk_back_to_the_start() {
     let directory = tempfile::tempdir().unwrap();
     let (runtime, mut connection, sink) = quiet_runtime(&directory);
-    // 450 small items, then four so heavy that a page cannot hold them all.
+    // 450 small items, then four so heavy that a page cannot hold them all,
+    // and a snapshot not even two.
     let mut published = Vec::new();
     for index in 0..450 {
         published.push(item(
@@ -2156,8 +2176,9 @@ async fn older_pages_walk_back_to_the_start_within_the_item_and_byte_bounds() {
         |items: &[v1::ChatItem]| -> usize { items.iter().map(prost::Message::encoded_len).sum() };
     let snapshot = connection.open(&runtime, "%1");
     assert!(weight(&published[450..]) > MAX_PAGE_BYTES);
-    assert!(weight(&snapshot.items) <= MAX_PAGE_BYTES);
-    assert_eq!(snapshot.items, published[451..]);
+    // One item always fits, however heavy.
+    assert!(weight(&published[453..]) > MAX_SNAPSHOT_BYTES);
+    assert_eq!(snapshot.items, published[453..]);
 
     let mut pages = vec![snapshot.items];
     let mut cursor = snapshot.older_cursor;
@@ -2170,14 +2191,142 @@ async fn older_pages_walk_back_to_the_start_within_the_item_and_byte_bounds() {
         pages.insert(0, page.older);
         cursor = page.older_cursor;
     }
+    // The pages before the snapshot are whole ones: its bounds are its own.
     let sizes: Vec<usize> = pages.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [51, 200, 200, 3]);
+    assert_eq!(sizes, [53, 200, 200, 1]);
     assert_eq!(pages.concat(), published);
 
     for stale in ["", "gone"] {
         let refused = runtime.load_older(&pane("%1"), "quiet", stale);
         assert_eq!(refused.unwrap_err().code, "chat_cursor_invalid");
     }
+
+    // A timeline of small items: the snapshot is held to its count, and the
+    // page before it to a page's.
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    for item in &published[..450] {
+        sink.publish(Change::Item(item.clone()));
+    }
+    let snapshot = connection.open(&runtime, "%1");
+    assert_eq!(snapshot.items, published[450 - MAX_SNAPSHOT_ITEMS..450]);
+    let page = runtime
+        .load_older(&pane("%1"), "quiet", &snapshot.older_cursor)
+        .unwrap();
+    assert_eq!(page.older.len(), MAX_PAGE_ITEMS);
+}
+
+#[tokio::test]
+async fn a_snapshot_reaches_back_to_the_users_newest_message_as_far_as_a_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    let mut published = vec![item("q1", v1::ChatItemKind::User, "Fix it")];
+    for index in 0..120 {
+        published.push(item(&format!("t{index}"), v1::ChatItemKind::Tool, "ran"));
+    }
+    for item in &published {
+        sink.publish(Change::Item(item.clone()));
+    }
+    // The clients time the running turn from the message.
+    let snapshot = connection.open(&runtime, "%1");
+    assert_eq!(snapshot.items, published);
+
+    // Not past a page's count.
+    for index in 120..300 {
+        sink.publish(Change::Item(item(
+            &format!("t{index}"),
+            v1::ChatItemKind::Tool,
+            "ran",
+        )));
+    }
+    let snapshot = connection.open(&runtime, "%1");
+    assert_eq!(snapshot.items.len(), MAX_PAGE_ITEMS);
+    assert_eq!(snapshot.items.last().unwrap().id, "t299");
+}
+
+#[tokio::test]
+async fn a_snapshot_keeps_a_subagent_that_is_still_running_from_an_older_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    let mut agent = items::tool("agent", v1::ChatToolKind::Subagent, "Review", "");
+    sink.publish(Change::Item(agent.clone()));
+    for index in 0..60 {
+        sink.publish(Change::Item(item(
+            &format!("a{index}"),
+            v1::ChatItemKind::Assistant,
+            "reply",
+        )));
+    }
+    sink.publish(Change::Item(item("q2", v1::ChatItemKind::User, "Continue")));
+    assert_eq!(connection.open(&runtime, "%1").items.first(), Some(&agent));
+    items::stop(&mut agent);
+    sink.publish(Change::Item(agent.clone()));
+    assert_eq!(
+        connection.open(&runtime, "%1").items.len(),
+        MAX_SNAPSHOT_ITEMS
+    );
+
+    // A subagent outside the byte budget cannot make its row visible.
+    agent.tool.as_mut().unwrap().status = v1::ChatToolStatus::Running.into();
+    sink.publish(Change::Item(agent));
+    for index in 0..100 {
+        let mut result = items::tool(
+            format!("large{index}"),
+            v1::ChatToolKind::Command,
+            "run",
+            "",
+        );
+        result.tool.as_mut().unwrap().output_preview = "x".repeat(12 * 1024);
+        sink.publish(Change::Item(result));
+    }
+    sink.publish(Change::Item(item("q3", v1::ChatItemKind::User, "Again")));
+    let snapshot = connection.open(&runtime, "%1");
+    let bytes = snapshot
+        .items
+        .iter()
+        .map(prost::Message::encoded_len)
+        .sum::<usize>();
+    assert!(bytes <= MAX_SNAPSHOT_BYTES);
+}
+
+#[tokio::test]
+async fn large_tool_results_can_use_a_full_pages_bytes_to_reach_the_user() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    sink.publish(Change::Item(item(
+        "before",
+        v1::ChatItemKind::Assistant,
+        "Earlier reply",
+    )));
+    let user = item("q1", v1::ChatItemKind::User, "Run the checks");
+    sink.publish(Change::Item(user.clone()));
+    for index in 1..=100 {
+        let mut result = item(&format!("t{index}"), v1::ChatItemKind::Tool, "ran");
+        result.tool = Some(v1::ChatTool {
+            output_preview: "x".repeat(12 * 1024),
+            ..Default::default()
+        });
+        sink.publish(Change::Item(result));
+        if matches!(index, 24 | 60) {
+            let snapshot = connection.open(&runtime, "%1");
+            assert_eq!(snapshot.items.first(), Some(&user));
+            assert_eq!(snapshot.items.len(), index + 1);
+            assert_eq!(snapshot.older_cursor, user.id);
+            if index == 60 {
+                let mut queued = item("q2", v1::ChatItemKind::User, "Then run the lints");
+                queued.queued = true;
+                sink.publish(Change::Item(queued.clone()));
+                let reopened = connection.open(&runtime, "%1");
+                assert_eq!(reopened.items.first(), Some(&user));
+                assert_eq!(reopened.items.last(), Some(&queued));
+            }
+        }
+    }
+    // Once the turn exceeds 1 MiB, the snapshot stops at the old page bound.
+    let snapshot = connection.open(&runtime, "%1");
+    let bytes: usize = snapshot.items.iter().map(prost::Message::encoded_len).sum();
+    assert!(bytes <= MAX_PAGE_BYTES && bytes > MAX_PAGE_BYTES - 16 * 1024);
+    assert_eq!(snapshot.items.last().unwrap().id, "t100");
 }
 
 #[tokio::test]
@@ -2490,7 +2639,7 @@ async fn open_send_answer_rewind_and_load_older_over_the_wire() {
     let mut bystander = Client::connect().await;
 
     let snapshot = client.open(PANE).await;
-    assert_eq!(snapshot.items.len(), 200);
+    assert_eq!(snapshot.items.len(), MAX_SNAPSHOT_ITEMS);
     assert_eq!(snapshot.state.as_ref().unwrap().adapter_id, "scripted");
     let last_before = snapshot.items.last().unwrap().id.clone();
 
@@ -2586,11 +2735,11 @@ async fn open_send_answer_rewind_and_load_older_over_the_wire() {
     let response = client.answer(request).await;
     assert!(response.ok, "{}", response.display_message);
     let page = response.chat.unwrap();
-    assert_eq!(page.older.len(), 33);
+    assert_eq!(page.older.len(), 183);
     assert_eq!(page.revision, events[0].revision);
     assert_eq!(page.older[0].id, "history-q001");
-    assert_eq!(page.older.last().unwrap().id, "history-q017");
-    assert_eq!(snapshot.items[0].id, "history-a017");
+    assert_eq!(page.older.last().unwrap().id, "history-q092");
+    assert_eq!(snapshot.items[0].id, "history-a092");
     assert_eq!(page.older_cursor, "");
 
     // The bystander's own request is answered, and no chat event was queued

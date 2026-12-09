@@ -9,6 +9,7 @@ import { OutputCreditLedger } from "./credit";
 import { PROTOCOL_MAJOR, validateHostContract } from "./contract";
 import { FrameAccumulator, encodeFrame } from "./framing";
 import {
+  CancelSchema,
   ClientHelloSchema,
   EnvelopeSchema,
   EventKind,
@@ -101,6 +102,8 @@ export interface TerminalSink {
 }
 
 export interface RequestOptions {
+  /** Discard this request locally and ask the host to skip its remaining work. */
+  signal?: AbortSignal;
   timeoutMs?: number;
   /** Receives every `fileStream` frame carried on this request's id (§11.1). */
   onFileStream?: (frame: FileStreamFrame) => void;
@@ -289,9 +292,24 @@ export class HostConnection {
     if (!attempt || attempt.phase !== "live") {
       return Promise.reject(new ConnectionClosedError("not connected"));
     }
+    const { signal } = options;
+    if (signal?.aborted) return Promise.reject(new Error("Request cancelled."));
     const requestId = attempt.nextRequestId++;
     const timeoutMs = options.timeoutMs ?? (options.onFileStream ? this.fileStreamTimeoutMs : this.requestTimeoutMs);
-    return new Promise<Response>((resolve, reject) => {
+    // The same connection owns both frames. A late abort must never cancel a request on its replacement.
+    const cancel = () => {
+      const pending = attempt.pending.get(requestId);
+      if (!pending) return;
+      attempt.pending.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.reject(new Error("Request cancelled."));
+      try {
+        this.send(attempt, envelope(attempt.nextRequestId++, { case: "cancel", value: create(CancelSchema, { targetRequestId: requestId }) }));
+      } catch {
+        // Local cancellation already settled it. Connection teardown handles a failed transport.
+      }
+    };
+    const result = new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => {
         attempt.pending.delete(requestId);
         reject(new RequestTimeoutError(requestId));
@@ -316,6 +334,7 @@ export class HostConnection {
         onFileStream: options.onFileStream,
         operationId: request.file?.operationId || undefined,
       });
+      signal?.addEventListener("abort", cancel);
       try {
         this.send(attempt, envelope(requestId, { case: "request", value: request }));
       } catch (error) {
@@ -324,6 +343,7 @@ export class HostConnection {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+    return signal ? result.finally(() => signal.removeEventListener("abort", cancel)) : result;
   }
 
   // ---- connection lifecycle -------------------------------------------------
@@ -816,7 +836,10 @@ export class HostConnection {
     if (!this.wantConnected) return;
     this.clearReconnectTimer();
     const n = this.reconnectAttempt;
-    const delayMs = Math.min(2 ** n, this.maxBackoffMs / 1000) * 1000;
+    // The first try goes at once: most drops are a blip, a sequence gap or a
+    // RESYNC_REQUIRED. A host that keeps failing still backs off, since `n`
+    // resets only after 60 s connected.
+    const delayMs = n === 0 ? 0 : Math.min(2 ** n, this.maxBackoffMs / 1000) * 1000;
     this.reconnectAttempt = n + 1;
     this.options.store.getState().setConnection({ state: "reconnecting", attempt: n + 1, message, retryAtMs: Date.now() + delayMs });
     // `message` can contain remote SSH stderr for the user-facing strip. It is

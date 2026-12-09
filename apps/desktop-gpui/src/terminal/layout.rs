@@ -1,7 +1,9 @@
 //! Where panes sit inside the surface. Port of `features/terminal/layout.ts`
 //! and the mount rule from `features/shell/model.ts`.
 
-use tmux_control::Pane;
+use tmux_control::{Pane, Window};
+
+use crate::connection_ui::host_links::show_focus;
 
 use super::cell_metrics::PixelBox;
 
@@ -26,19 +28,22 @@ pub fn window_grid(panes: &[&Pane]) -> WindowGrid {
 }
 
 /// The panes a surface mounts: a zoomed window shows its active pane only.
-pub fn mounted_panes<'a>(panes: &'a [Pane], window_id: &str, zoomed: bool) -> Vec<&'a Pane> {
-    let in_window: Vec<&Pane> = panes
+pub fn mounted_panes(panes: &[Pane], window: &Window, focused: Option<&str>) -> Vec<Pane> {
+    // A linked window has a copy of each pane in every session. Split clicks
+    // and hovers must send the session the surface actually shows.
+    let mut shown: Vec<Pane> = panes
         .iter()
-        .filter(|pane| pane.window_id == window_id)
+        .filter(|pane| pane.window_id == window.id && pane.session_id == window.session_id)
+        .cloned()
         .collect();
-    if !zoomed {
-        return in_window;
+    if let Some(focused) = focused {
+        show_focus(&mut shown, focused);
     }
-    let active = in_window
-        .iter()
-        .find(|pane| pane.active)
-        .or(in_window.first());
-    active.into_iter().copied().collect()
+    if window.zoomed && shown.len() > 1 {
+        let active = shown.iter().position(|pane| pane.active).unwrap_or(0);
+        return vec![shown.swap_remove(active)];
+    }
+    shown
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,11 +138,34 @@ mod tests {
             pane("%1", 0, 0, 50, 24, false),
             pane("%2", 51, 0, 49, 24, true),
         ];
-        let shown = mounted_panes(&panes, "@1", true);
+        let mut window = Window {
+            id: "@1".into(),
+            session_id: "$1".into(),
+            index: 0,
+            name: "split".into(),
+            active: true,
+            layout: String::new(),
+            zoomed: true,
+            pinned: false,
+        };
+        let shown = mounted_panes(&panes, &window, None);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].id, "%2");
-        assert_eq!(mounted_panes(&panes, "@1", false).len(), 2);
-        assert!(mounted_panes(&panes, "@9", false).is_empty());
+        window.zoomed = false;
+        let mut linked = panes.to_vec();
+        linked.extend(panes.iter().cloned().map(|mut pane| {
+            pane.session_id = "$2".into();
+            pane
+        }));
+        for session in ["$1", "$2"] {
+            window.session_id = session.into();
+            let split = mounted_panes(&linked, &window, Some("%1"));
+            assert_eq!(split.len(), 2);
+            assert!(split.iter().all(|pane| pane.session_id == session));
+            assert!(split[0].active);
+        }
+        window.id = "@9".into();
+        assert!(mounted_panes(&panes, &window, None).is_empty());
         let surface = PixelBox {
             width: 800.,
             height: 600.,
@@ -146,7 +174,7 @@ mod tests {
             width: 100,
             height: 24,
         };
-        let rect = pane_rect(shown[0], grid, surface, true);
+        let rect = pane_rect(&shown[0], grid, surface, true);
         assert_eq!(
             rect,
             PaneRect {

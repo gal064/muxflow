@@ -343,6 +343,7 @@ pub(in crate::service::chat) struct Replay<D: Dialect> {
     answered: Vec<bool>,
     /// The jobs it asked for, which nobody runs here.
     pub(in crate::service::chat) jobs: Vec<D::Job>,
+    first_message_job: Option<D::Job>,
     /// The jobs it asked to run beside the chat, which nobody runs here
     /// either.
     pub(in crate::service::chat) background: Vec<D::Job>,
@@ -387,6 +388,7 @@ impl<D: Dialect + Wire> Replay<D> {
             written: Vec::new(),
             answered: Vec::new(),
             jobs: Vec::new(),
+            first_message_job: None,
             background: Vec::new(),
             reports: Vec::new(),
             reconnects: 0,
@@ -431,7 +433,7 @@ impl<D: Dialect + Wire> Replay<D> {
     }
 
     pub(in crate::service::chat) fn connect(&mut self, tag: &Tag) {
-        self.step(|dialect, out| dialect.connected(tag, out));
+        self.first_message_job = self.step(|dialect, out| dialect.connected(tag, out));
     }
 
     pub(in crate::service::chat) fn disconnect(&mut self) {
@@ -448,6 +450,9 @@ impl<D: Dialect + Wire> Replay<D> {
 
     /// One message from the agent.
     pub(in crate::service::chat) fn agent(&mut self, line: &str) {
+        if let Some(job) = self.first_message_job.take() {
+            self.jobs.push(job);
+        }
         let mut message: Value = serde_json::from_str(line).unwrap();
         if let Some(id) = D::answers(&mut message)
             && let Some(asked) = id.as_str().and_then(|id| id.strip_prefix('@'))

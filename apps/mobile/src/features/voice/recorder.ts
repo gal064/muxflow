@@ -14,7 +14,7 @@ import type { VoiceRecorder } from "./audioPorts";
 export type { VoiceRecorder } from "./audioPorts";
 export { RECORDING_MIME } from "./audioPorts";
 
-/** Mono 16 kHz AAC at 48 kbps in an `.m4a` container: ~6 KB/s, what parakeet wants (§2b). */
+/** Mono 16 kHz AAC at 48 kbps in an `.m4a` container: ~6 KB/s, what the recognizer wants (§2b). */
 export const RECORDING_PRESET: RecordingOptions = {
   extension: ".m4a",
   sampleRate: 16_000,

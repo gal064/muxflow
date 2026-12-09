@@ -66,6 +66,10 @@ const OPEN_RETRIES: u32 = 20;
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(5);
 /// Inline code paths asked about for one chat before the answers are dropped.
 const MAX_PROBES: usize = 512;
+/// Paths asked about at once. Each one waits a round trip to the host, so a
+/// reply naming several files is not linked one round trip per file; a few
+/// keep the connection free for everything else.
+const PROBES_AT_ONCE: usize = 4;
 /// How long a choice the host took is shown when its state says otherwise:
 /// the agent settled on something else, as fast mode does on an account
 /// without it. Then the pill shows what the host says.
@@ -376,6 +380,8 @@ pub struct ChatPane {
     pub(super) slash_dismissed: Option<String>,
     pub(super) slash_scroll: ScrollHandle,
     pub(super) sending: Vec<Sending>,
+    /// The host echoed a local user message before publishing its turn.
+    awaiting_turn: bool,
     pub(super) answer: Option<AnswerDraft>,
     /// The request an answer is on its way for.
     pub(super) answering: Option<String>,
@@ -383,7 +389,12 @@ pub struct ChatPane {
     pub(super) expanded: HashSet<String>,
     probes: HashMap<String, Probe>,
     probe_queue: VecDeque<String>,
-    probing: bool,
+    /// Probes sent and not yet answered, including ones sent before the
+    /// probes were last forgotten.
+    probing: usize,
+    /// Counts the times the probes were dropped. An answer to a question asked
+    /// before then is stale, even when the path has been asked about again.
+    probe_epoch: u64,
     /// Each agent message as shown, by item id, with the length it was made from.
     shown: HashMap<String, (usize, SharedString)>,
     /// Kept separately from link rewrites, which may clear `shown`.
@@ -572,12 +583,14 @@ impl ChatPane {
             slash_dismissed: None,
             slash_scroll: ScrollHandle::new(),
             sending: Vec::new(),
+            awaiting_turn: false,
             answer: None,
             answering: None,
             expanded: HashSet::new(),
             probes: HashMap::new(),
             probe_queue: VecDeque::new(),
-            probing: false,
+            probing: 0,
+            probe_epoch: 0,
             shown: HashMap::new(),
             texts: HashMap::new(),
             loading_older: false,
@@ -906,10 +919,23 @@ impl ChatPane {
     }
 
     /// The working line is shown: the turn works, or the agent compacts,
-    /// whatever the turn says. Not while it waits on the user, whose card is
-    /// the status then.
+    /// whatever the turn says, or a message is on its way to an idle agent,
+    /// whose turn the host reports a round trip later. Not while it waits on
+    /// the user, whose card is the status then.
     pub(super) fn working(&self) -> bool {
-        self.chat.is_held() && (self.turn() == ChatTurnState::Working || self.compacting())
+        self.chat.is_held()
+            && (self.agent_working()
+                || (self.turn() == ChatTurnState::Idle
+                    && matches!(
+                        self.connection(),
+                        ChatConnection::Connecting | ChatConnection::Ready
+                    )
+                    && (self.awaiting_turn || !self.sending.is_empty())))
+    }
+
+    /// The host reports work whose elapsed time the pane can show.
+    pub(super) fn agent_working(&self) -> bool {
+        self.turn() == ChatTurnState::Working || self.compacting()
     }
 
     /// The agent is compacting the conversation's context.
@@ -1071,7 +1097,7 @@ impl ChatPane {
             .background
             .iter()
             .any(|task| task.kind == i32::from(ChatTaskKind::Subagent));
-        if !(self.on_screen && (self.working() || self.tasks_open || agent)) {
+        if !(self.on_screen && (self.agent_working() || self.tasks_open || agent)) {
             self.ticker = None;
             return;
         }
@@ -1112,9 +1138,27 @@ impl ChatPane {
     /// Tells the list what an event did to the items, and what that did to
     /// the rows after them.
     fn changed(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        // During startup Codex republishes the held message in a snapshot,
+        // then reports Ready before starting its turn. A ready snapshot on
+        // reopen, on the other hand, already describes the current turn.
+        let before_turn = self.turn() == ChatTurnState::Idle
+            && self.turns_ended == self.chat.state.turns_ended
+            && !matches!(outcome, Outcome::Truncated(_))
+            && match self.connection() {
+                ChatConnection::Connecting => true,
+                ChatConnection::Ready => outcome != Outcome::Reset,
+                _ => false,
+            };
+        self.awaiting_turn &= before_turn;
         let chat = &self.chat;
-        self.sending
-            .retain(|sending| chat.item(&sending.id).is_none());
+        self.sending.retain(|sending| {
+            let Some(item) = chat.item(&sending.id) else {
+                return true;
+            };
+            // A host command such as /rename echoes a notice and has no turn.
+            self.awaiting_turn |= before_turn && item.kind == i32::from(ChatItemKind::User);
+            false
+        });
         if let Some(resend) = self
             .resend
             .take_if(|resend| chat.item(&resend.id).is_some())
@@ -1125,13 +1169,6 @@ impl ChatPane {
             self.withdraw = Some(resend.text);
             self.attachments
                 .retain(|attachment| !resend.chips.contains(&attachment.id));
-        }
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|id| self.chat.item(id).is_none())
-        {
-            self.editing = None;
         }
         let pending = self.pending().map(|request| request.request_id.as_str());
         let drafted = self.answer.as_ref().map(|draft| draft.request_id.as_str()) == pending;
@@ -1418,20 +1455,30 @@ impl ChatPane {
 
     /// Why a message cannot be sent now, if it cannot.
     pub(super) fn send_refusal(&self) -> Option<&'static str> {
-        self.agent_refusal().or_else(|| {
-            if self.capabilities().send_mid_turn {
-                return None;
-            }
-            match self.turn() {
-                ChatTurnState::Idle => None,
-                ChatTurnState::Waiting => Some("The agent is waiting for your answer."),
-                _ => Some("The agent is working. Stop it, or wait for it to finish."),
-            }
-        })
+        // The host holds a message sent while the agent starts, and sends it
+        // once the agent is ready. An edit rewinds first, which waits.
+        let held = self.is_live()
+            && self.chat.is_held()
+            && self.connection() == ChatConnection::Connecting
+            && self.editing.is_none();
+        if !held && let Some(reason) = self.agent_refusal() {
+            return Some(reason);
+        }
+        if self.capabilities().send_mid_turn {
+            return None;
+        }
+        match self.turn() {
+            ChatTurnState::Idle => None,
+            ChatTurnState::Waiting => Some("The agent is waiting for your answer."),
+            _ => Some("The agent is working. Stop it, or wait for it to finish."),
+        }
     }
 
     /// Why nothing at all can be asked of the agent now.
     pub(super) fn agent_refusal(&self) -> Option<&'static str> {
+        if self.ending {
+            return Some("Returning to the terminal…");
+        }
         if !self.is_live() {
             return Some("The host is not connected.");
         }
@@ -1589,7 +1636,15 @@ impl ChatPane {
         self.notice = None;
         // A side question goes to a fork, so the turn here need not be idle.
         // It takes the text alone: the files wait for the next message.
-        let side = slash::side_question(&self.chat.catalog, &text).map(str::to_owned);
+        let retry = self
+            .resend
+            .as_ref()
+            .is_some_and(|resend| resend.text == text);
+        let side = if self.editing.is_none() && !retry {
+            slash::side_question(&self.chat.catalog, &text).map(str::to_owned)
+        } else {
+            None
+        };
         // Sent while a file uploads, it goes once the last is up; whatever
         // stops it then is said then.
         if side.is_none() && self.send_refusal().is_none() && self.waits_for_uploads() {
@@ -1708,7 +1763,7 @@ impl ChatPane {
         // Before any added since, as the text goes before what was typed.
         let added = std::mem::replace(&mut self.attachments, attachments);
         self.attachments.extend(added);
-        if let Some(item_id) = editing.filter(|id| self.chat.item(id).is_some()) {
+        if let Some(item_id) = editing {
             self.editing = Some(item_id);
         }
         self.refused(error, cx);
@@ -2108,6 +2163,7 @@ impl ChatPane {
     /// Drops what the host said about paths: every one is asked about again
     /// when its text is next drawn.
     fn forget_probes(&mut self, cx: &mut Context<Self>) {
+        self.probe_epoch += 1;
         self.probes.clear();
         self.probe_queue.clear();
         if self.shown.is_empty() {
@@ -2201,7 +2257,7 @@ impl ChatPane {
         })
         .into();
         shown.insert(item.id.clone(), (item.text.len(), text.clone()));
-        if !self.probe_queue.is_empty() && !self.probing {
+        if !self.probe_queue.is_empty() && self.probing < PROBES_AT_ONCE {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
                 this.update(cx, |this, cx| this.pump_probes(cx)).ok();
@@ -2210,14 +2266,18 @@ impl ChatPane {
         text
     }
 
-    /// Asks the host about the next path, one at a time.
+    /// Asks the host about the next paths, [`PROBES_AT_ONCE`] at a time.
     fn pump_probes(&mut self, cx: &mut Context<Self>) {
-        if self.probing {
-            return;
+        while self.probing < PROBES_AT_ONCE {
+            let Some(path) = self.probe_queue.pop_front() else {
+                return;
+            };
+            self.send_probe(path, cx);
         }
-        let Some(path) = self.probe_queue.pop_front() else {
-            return;
-        };
+    }
+
+    /// Asks the host whether `path` is there, if the link is up.
+    fn send_probe(&mut self, path: String, cx: &mut Context<Self>) {
         let answer = self.live.as_ref().and_then(|live| {
             let controller = self.controller.read(cx);
             let generation = controller.link(&self.profile_id)?.host_state.generation;
@@ -2240,17 +2300,22 @@ impl ChatPane {
         });
         let Some(answer) = answer else {
             // Asked again when the link is back.
+            self.probe_epoch += 1;
             self.probes.clear();
             self.probe_queue.clear();
             return;
         };
-        self.probing = true;
+        self.probing += 1;
+        let epoch = self.probe_epoch;
         cx.spawn(async move |this, cx| {
             let exists = answer.await.is_ok();
             this.update(cx, |this, cx| {
-                this.probing = false;
-                // Dropped meanwhile: the answer is about another directory.
-                if let Some(probe) = this.probes.get_mut(&path) {
+                this.probing -= 1;
+                // Dropped meanwhile: the answer may be about another directory
+                // or connection, and can arrive after the one asked since.
+                if this.probe_epoch == epoch
+                    && let Some(probe) = this.probes.get_mut(&path)
+                {
                     *probe = if exists {
                         Probe::Exists
                     } else {

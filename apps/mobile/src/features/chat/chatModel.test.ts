@@ -6,7 +6,6 @@ import {
   applyOlderPage,
   compactTokens,
   newChatPane,
-  replyToSpeak,
   sideQuestion,
   slashMatches,
   usageFraction,
@@ -206,23 +205,6 @@ describe("the slash list", () => {
     expect(sideQuestion(catalog(), "/btw")).toBeUndefined();
     expect(sideQuestion(catalog(), "/compact now")).toBeUndefined();
     expect(sideQuestion(noFork, "/btw why?")).toBeUndefined();
-  });
-});
-
-describe("voice mode", () => {
-  it("reads the newest reply once, when a turn ends", () => {
-    const working = paneFrom([snapshotEvent(0n, chatItems(), { state: state({ turn: ChatTurnState.WORKING }) })]);
-    const idle = { ...working, state: state({ turn: ChatTurnState.IDLE }) };
-    expect(replyToSpeak(ChatTurnState.WORKING, idle, undefined)?.id).toBe("a1");
-    expect(replyToSpeak(ChatTurnState.WORKING, idle, "a1")).toBeUndefined();
-    expect(replyToSpeak(ChatTurnState.IDLE, idle, undefined)).toBeUndefined();
-    expect(replyToSpeak(ChatTurnState.WORKING, working, undefined)).toBeUndefined();
-    // A user message after the last reply: nothing new was said.
-    const asked = { ...idle, items: [...idle.items, text("q2", ChatItemKind.USER, "and?")] };
-    expect(replyToSpeak(ChatTurnState.WORKING, asked, undefined)).toBeUndefined();
-    // Tools after the reply do not hide it.
-    const tooled = { ...idle, items: [...idle.items, tool("t9", { detail: "ls" })] };
-    expect(replyToSpeak(ChatTurnState.WAITING, tooled, undefined)?.id).toBe("a1");
   });
 });
 

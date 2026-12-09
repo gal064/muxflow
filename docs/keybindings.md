@@ -153,5 +153,6 @@ selecting it.
 | Escape | Dialog | Cancel |
 | Enter | Find bar | Next match |
 | ⌘Enter / Ctrl+Enter | Commit message | Commit |
+| ⇧Enter / Shift+Enter | Live Markdown | New line in the same paragraph |
 | ← / → | Focused sidebar edge | Resize the sidebar |
 | ↑ / ↓ | Focused divider above the agent list | Resize the agent list |

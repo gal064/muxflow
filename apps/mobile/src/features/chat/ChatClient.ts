@@ -2,11 +2,13 @@
 // A screen `acquire`s a pane; the first holder sends OPEN and the last one to
 // let go sends CLOSE. OPEN is sent again on a lost change, after every
 // reconnect (a RESYNC_REQUIRED reconnects the phone too), and when the host
-// could not queue the snapshot. The store holds what the screens draw.
+// could not queue the snapshot. The store holds what the screens draw. A
+// chat let go is kept for a while, unsubscribed, so opening it again shows
+// what the phone had until the fresh snapshot replaces it.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MessageInitShape } from "@bufbuild/protobuf";
-import type { ChatAnswerSchema, ChatEvent, ChatOptionsSchema } from "../../protocol/gen/chat_pb";
+import type { ChatAnswerSchema, ChatEvent, ChatItem, ChatOptionsSchema } from "../../protocol/gen/chat_pb";
 import type { Request, Response } from "../../protocol/gen/envelope_pb";
 import { HostError } from "../../protocol/HostConnection";
 import {
@@ -23,7 +25,7 @@ import {
   chatStopTask,
   type ChatTarget,
 } from "../../protocol/requests";
-import { applyChatEvent, applyOlderPage, newChatPane, newClientMessageId, type ChatPane, type OlderPage, type OutgoingAttachment, type OutgoingMessage } from "./chatModel";
+import { applyChatEvent, applyOlderPage, hasCurrentSnapshot, newChatPane, newClientMessageId, type ChatPane, type OlderPage, type OutgoingAttachment, type OutgoingMessage } from "./chatModel";
 
 export interface ChatStoreState {
   panes: Record<string, ChatPane>;
@@ -48,6 +50,10 @@ export interface ChatClientOptions {
   getConnection: () => ChatConnection | null;
   /** The tmux server the phone is following now. */
   serverIdentity: () => string;
+  /** The pane's chat adapter in the latest topology, or "" for a terminal. */
+  chatAdapterId?: (paneId: string) => string;
+  /** The agent session the phone knows in `paneId` now, or "" when it knows none. */
+  nativeSessionId?: (paneId: string) => string;
   log?: (line: string) => void;
   /**
    * A message whose SEND answer was lost left the screen unconfirmed: refused
@@ -62,6 +68,25 @@ export interface ChatClientOptions {
 /** An OPEN the host could not queue is tried this many times before the screen says so. */
 export const OPEN_ATTEMPTS = 5;
 
+/** How many chats let go are kept to show at once when opened again. */
+export const KEPT_CHATS = 5;
+/** One snapshot's maximum item count, even if the screen loaded older pages. */
+const KEPT_ITEMS = 200;
+/** At most 1 MiB of UTF-16 in the message and tool payloads the host's timeline limit counts. */
+const KEPT_TEXT_UNITS = 512 * 1024;
+
+function keptItems(items: ChatItem[]): ChatItem[] {
+  let start = items.length;
+  let units = 0;
+  while (start > 0 && items.length - start < KEPT_ITEMS) {
+    const item = items[start - 1]!;
+    units += item.text.length + (item.tool?.detail.length ?? 0) + (item.tool?.outputPreview.length ?? 0);
+    if (units > KEPT_TEXT_UNITS && start < items.length) break;
+    start--;
+  }
+  return items.slice(start);
+}
+
 export class ChatClient {
   private readonly holders = new Map<string, number>();
   /** The OPEN on its way per pane; a newer one replaces it, so an older answer does not clear it. */
@@ -70,7 +95,15 @@ export class ChatClient {
   private readonly reopenWanted = new Set<string>();
   /** One token per hold of a pane, from its first holder to its last. */
   private readonly holds = new Map<string, symbol>();
+  /** A previous visit's CLOSE must be answered before another OPEN. A lost answer can be retried. */
+  private readonly closing = new Map<string, Promise<Response> | undefined>();
   private readonly retries = new Map<string, number>();
+  /**
+   * Chats no screen holds, least recently let go first, shaped as after a
+   * reconnect. They are not in the store and not subscribed: the host was
+   * sent CLOSE, and their events are ignored.
+   */
+  private readonly kept = new Map<string, ChatPane>();
 
   constructor(private readonly options: ChatClientOptions) {}
 
@@ -93,7 +126,9 @@ export class ChatClient {
     const stale = count > 0 && held?.status === "gone" && server !== "" && held.serverIdentity !== server;
     if (count === 0 || stale) {
       this.holds.set(paneId, Symbol(paneId));
-      this.put(newChatPane(paneId, this.options.serverIdentity()));
+      const pane = this.preview(paneId) ?? newChatPane(paneId, server);
+      this.kept.delete(paneId);
+      this.put(pane);
       this.open(paneId);
     }
     let released = false;
@@ -119,7 +154,79 @@ export class ChatClient {
     this.opening.delete(paneId);
     const pane = this.pane(paneId);
     this.remove(paneId);
-    if (pane && pane.status !== "gone") this.fireAndForget(chatClose(this.target(pane)), "close", paneId);
+    if (!pane || pane.status === "gone") return;
+    this.close(pane);
+    if (pane.status === "open" && this.sameConversation(pane)) this.keep(pane);
+  }
+
+  /**
+   * Keeps what a chat let go showed, as a reconnect leaves a held one: on
+   * screen until the fresh snapshot, with no message of its own on its way.
+   * Unconfirmed messages were already told about by `dropUnsure`.
+   */
+  private keep(pane: ChatPane): void {
+    this.kept.delete(pane.paneId);
+    this.kept.set(pane.paneId, {
+      ...pane,
+      items: keptItems(pane.items),
+      olderCursor: "", // The fresh snapshot supplies the cursor for paging.
+      resyncing: true,
+      loadingOlder: false,
+      pendingPage: undefined,
+      outgoing: [],
+    });
+    for (const paneId of this.kept.keys()) {
+      if (this.kept.size <= KEPT_CHATS) break;
+      this.kept.delete(paneId);
+    }
+  }
+
+  /**
+   * The kept chat for `paneId`, when it is certainly the same conversation:
+   * the same pane on the same tmux server (a server never reuses a pane id),
+   * and no other agent session known in it now.
+   */
+  preview(paneId: string): ChatPane | undefined {
+    const pane = this.kept.get(paneId);
+    const server = this.options.serverIdentity();
+    if (!pane || server === "" || pane.serverIdentity !== server) return undefined;
+    return this.sameConversation(pane) ? pane : undefined;
+  }
+
+  private sameConversation(pane: ChatPane): boolean {
+    if (this.options.chatAdapterId && this.options.chatAdapterId(pane.paneId) !== pane.state?.adapterId) return false;
+    const known = this.options.nativeSessionId?.(pane.paneId) ?? "";
+    const held = pane.state?.nativeSessionId ?? "";
+    return known === "" || held === "" || known === held;
+  }
+
+  /** Forgets kept chats on another tmux server than `serverIdentity`, or whose pane is not in `livePaneIds`. */
+  private dropKept(serverIdentity: string, livePaneIds?: ReadonlySet<string>): void {
+    for (const [paneId, pane] of this.kept) {
+      if (pane.serverIdentity !== serverIdentity || (livePaneIds && !livePaneIds.has(paneId)) || !this.sameConversation(pane)) this.kept.delete(paneId);
+    }
+  }
+
+  private close(pane: ChatPane): void {
+    const id = pane.paneId;
+    const connection = this.live();
+    if (!connection || this.closing.get(id)) return;
+    const closing = connection.request(chatClose(this.target(pane)));
+    this.closing.set(id, closing);
+    closing.then(
+      () => {
+        if (this.closing.get(id) !== closing) return;
+        this.closing.delete(id);
+        this.open(id);
+      },
+      (error: unknown) => {
+        if (this.closing.get(id) !== closing) return;
+        this.log(`chat.close.failed pane=${id}`);
+        // Without an answer we cannot tell which visit a delayed snapshot belongs to.
+        this.closing.set(id, undefined);
+        this.onOpenRefused(id, error);
+      },
+    );
   }
 
   /** Sends OPEN unless one is already on its way; the snapshot arrives as an event. */
@@ -132,6 +239,10 @@ export class ChatClient {
     }
     const pane = this.pane(paneId);
     if (!pane || pane.status === "gone") return;
+    if (this.closing.has(paneId)) {
+      this.close(pane);
+      return;
+    }
     const connection = this.live();
     // Not connected: `onConnected` opens every held pane.
     if (!connection) return;
@@ -190,6 +301,8 @@ export class ChatClient {
   }
 
   onEvent(event: ChatEvent): void {
+    // This includes full history replacements the host sent before it processed CLOSE.
+    if (this.closing.has(event.paneId)) return;
     const pane = this.pane(event.paneId);
     if (!pane || !this.holders.has(event.paneId) || pane.status === "gone") return;
     const outcome = applyChatEvent(pane, event);
@@ -205,8 +318,10 @@ export class ChatClient {
   /** Every reconnect is a new connection: subscriptions are per connection. */
   onConnected(): void {
     this.opening.clear();
+    this.closing.clear();
     this.reopenWanted.clear();
     const current = this.options.serverIdentity();
+    if (current) this.dropKept(current);
     for (const paneId of this.holders.keys()) {
       const pane = this.pane(paneId);
       if (!pane || pane.status === "gone") continue;
@@ -223,11 +338,12 @@ export class ChatClient {
 
   /**
    * A topology snapshot: a held chat whose pane is gone has ended. CLOSE lets
-   * the host forget it. An empty set is a transient snapshot, not every pane
-   * closing.
+   * the host forget it. A kept chat whose pane is gone is forgotten. An empty
+   * set is a transient snapshot, not every pane closing.
    */
   reconcilePanes(serverIdentity: string, livePaneIds: ReadonlySet<string>): void {
     if (livePaneIds.size === 0) return;
+    this.dropKept(serverIdentity, livePaneIds);
     for (const paneId of this.holders.keys()) {
       const pane = this.pane(paneId);
       if (!pane || pane.status === "gone" || pane.serverIdentity !== serverIdentity || livePaneIds.has(paneId)) continue;
@@ -238,6 +354,7 @@ export class ChatClient {
 
   /** The tmux server behind the connection was replaced: pane ids now name other panes. */
   onServerChanged(serverIdentity: string): void {
+    this.dropKept(serverIdentity);
     for (const paneId of this.holders.keys()) {
       this.update(paneId, (pane) => (pane.serverIdentity === serverIdentity ? pane : { ...pane, status: "gone" }));
     }
@@ -250,7 +367,9 @@ export class ChatClient {
    */
   reset(): void {
     this.opening.clear();
+    this.closing.clear();
     this.reopenWanted.clear();
+    this.kept.clear();
     for (const paneId of Object.keys(this.options.store.getState().panes)) this.dropUnsure(paneId);
     this.retries.clear();
     this.options.store.setState((state) => ({
@@ -332,13 +451,23 @@ export class ChatClient {
   }
 
   /** Edit-and-resend: drop the user message `itemId` and what follows, then send `text` in its place, with `attachments`. */
-  async rewindAndSend(paneId: string, itemId: string, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<void> {
-    await this.request(chatRewind(this.target(this.requirePane(paneId)), itemId));
-    await this.send(paneId, text, attachments);
+  async rewindAndSend(paneId: string, itemId: string, text: string, attachments: readonly OutgoingAttachment[], onReplacementRefused: () => void): Promise<void> {
+    const pane = this.requirePane(paneId);
+    if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before editing a message.");
+    await this.request(chatRewind(this.target(pane), itemId));
+    try {
+      await this.send(paneId, text, attachments);
+    } catch (error) {
+      // A retry needs only SEND: the host has already removed the target.
+      onReplacementRefused();
+      throw error;
+    }
   }
 
   async interrupt(paneId: string): Promise<void> {
-    await this.request(chatInterrupt(this.target(this.requirePane(paneId))));
+    const pane = this.requirePane(paneId);
+    if (!hasCurrentSnapshot(pane)) throw new Error("Wait for the chat to catch up before stopping the agent.");
+    await this.request(chatInterrupt(this.target(pane)));
   }
 
   async answer(paneId: string, requestId: string, answer: MessageInitShape<typeof ChatAnswerSchema>): Promise<void> {

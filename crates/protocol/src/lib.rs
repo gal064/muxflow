@@ -48,10 +48,8 @@ pub mod v1 {
     }
 }
 
-// Mobile updates independently; admission requires exact major equality. Bump only
-// when the last released mobile app misbehaves with the new host, or the new app
-// misbehaves with the last released host. Harmless additive fields do not bump.
-// No compatibility arms or version-dependent paths; desktop matches helper digests.
+// Admission requires matching majors. Bump only when a phone that has not
+// updated cannot work with the new host. Ship phone-affecting changes together.
 pub const PROTOCOL_MAJOR: u32 = 6;
 pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;

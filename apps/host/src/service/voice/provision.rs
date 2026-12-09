@@ -39,14 +39,14 @@ pub(crate) struct Model {
 }
 
 pub(crate) const RECOGNIZER: Model = Model {
-    name: "parakeet-unified-en-0.6b-q8_0",
+    name: "cohere-transcribe-2.0-nano-q8_0",
     engine: "recognizer",
-    revision: "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
+    revision: "e964315c3683c5c767418452ccce0819f455ac11",
     files: &[PinnedFile {
-        url: "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf",
-        filename: "parakeet-unified-en-0.6b-Q8_0.gguf",
-        size: 731_357_568,
-        sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
+        filename: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        size: 527_797_280,
+        sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
     }],
 };
 
@@ -75,7 +75,11 @@ pub(crate) const VOICE: Model = Model {
 pub(crate) const MODELS: [&Model; 2] = [&RECOGNIZER, &VOICE];
 
 const COMPLETE_MARKER: &str = ".complete";
-const OBSOLETE_MODEL_NAME: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+/// Recognizers retired by earlier model switches.
+const OBSOLETE_MODEL_NAMES: [&str; 2] = [
+    "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+    "parakeet-unified-en-0.6b-q8_0",
+];
 #[cfg(test)]
 const FAKE_INTEGRITY_MARKER: &str = ".fake-integrity";
 
@@ -230,10 +234,12 @@ impl Models {
         Ok(())
     }
 
-    /// Removes the one cache layout made unreachable by an earlier model
-    /// switch. This is cleanup only; no code can load or provision it.
+    /// Removes the cache layouts made unreachable by earlier model switches.
+    /// This is cleanup only; no code can load or provision them.
     pub(crate) fn remove_obsolete_model(&self) {
-        let _ = fs::remove_dir_all(self.root.join(OBSOLETE_MODEL_NAME));
+        for name in OBSOLETE_MODEL_NAMES {
+            let _ = fs::remove_dir_all(self.root.join(name));
+        }
     }
 
     fn try_lock(&self) -> io::Result<ProvisionLock> {
@@ -363,13 +369,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_recognizer_marker_is_unchanged_so_set_up_hosts_keep_their_download() {
-        // Written by every host provisioned before the voice was added.
+    fn the_recognizer_marker_names_the_pinned_cohere_nano_download() {
+        // A changed marker sends every set-up host back through consent and a
+        // fresh download, so a pin bump must be deliberate.
         assert_eq!(
             RECOGNIZER.marker(),
-            "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf\n\
-             7e948f21b7bdbac698d3318db9d350f1096f3b6c\n731357568\n\
-             4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795\n"
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf\n\
+             e964315c3683c5c767418452ccce0819f455ac11\n527797280\n\
+             2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89\n"
         );
     }
 
@@ -454,10 +461,17 @@ mod tests {
         ));
 
         let models = Models::in_cache(dir.path());
-        fs::create_dir_all(models.root().join(OBSOLETE_MODEL_NAME)).unwrap();
+        for name in OBSOLETE_MODEL_NAMES {
+            fs::create_dir_all(models.root().join(name)).unwrap();
+            fs::write(models.root().join(name).join("model.gguf"), b"old").unwrap();
+        }
+        models.write_fake_complete();
         fs::create_dir_all(models.root().join("keep-model")).unwrap();
         models.remove_obsolete_model();
-        assert!(!models.root().join(OBSOLETE_MODEL_NAME).exists());
+        for name in OBSOLETE_MODEL_NAMES {
+            assert!(!models.root().join(name).exists());
+        }
+        assert!(models.complete());
         assert!(models.root().join("keep-model").exists());
     }
 

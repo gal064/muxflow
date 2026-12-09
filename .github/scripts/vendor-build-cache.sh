@@ -19,7 +19,9 @@ set -euo pipefail
 mode=${1:?usage: vendor-build-cache.sh save|restore}
 repo=$(git rev-parse --show-toplevel)
 store=${VENDOR_BUILD_STORE:?VENDOR_BUILD_STORE must name the cached directory}
-profile_dir=${CARGO_TARGET_DIR:-$repo/target}/debug
+# VENDOR_BUILD_PROFILE names the profile directory: debug, or release for the
+# macOS package build (release.yml, ci-full.yml).
+profile_dir=${CARGO_TARGET_DIR:-$repo/target}/${VENDOR_BUILD_PROFILE:-debug}
 # A checkout dates every file to now. Any fixed time before the archived output
 # was built will do.
 pinned_mtime=946684800 # 2000-01-01

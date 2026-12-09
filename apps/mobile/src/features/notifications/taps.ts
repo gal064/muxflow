@@ -2,8 +2,9 @@
 // `agentMarkSeen(agentId, attentionGeneration)`."
 //
 // Both halves have to survive a cold start, where the tap is what launched the
-// process: the route is pushed once the navigator exists (`index.ts`), and the
-// mark-seen waits for a connection rather than being dropped on the floor.
+// process: the route is pushed once the navigator exists and the host is
+// known (`createTapNavigator`), and the mark-seen waits for a connection
+// rather than being dropped on the floor.
 
 import type { TapTarget } from "./payload";
 import { toRouteParam } from "../../navigation/routeParams";
@@ -21,6 +22,56 @@ export interface TerminalRoute {
 
 export function terminalRoute(target: TapTarget): TerminalRoute {
   return { pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(target.paneId), sessionId: toRouteParam(target.sessionId) } };
+}
+
+export interface TapNavigator {
+  open(target: TapTarget): void;
+  /** Called once the root layout has mounted and `router` can navigate. */
+  ready(): void;
+  /** Called when a connection reaches `connected`. */
+  connected(): void;
+}
+
+export interface TapNavigatorOptions {
+  navigate: (route: TerminalRoute) => void;
+  /** The tmux server this app last connected to; empty before the first connection. */
+  serverIdentity: () => string;
+  log: (line: string) => void;
+}
+
+/**
+ * A tap that cold-started the app is read while `app/_layout.tsx` is still
+ * loading: expo-router's `router` throws until the root layout's first commit
+ * binds it, and no host has said which tmux server it is. `%12` exists on every
+ * server, and the launch connect dials the last host, which need not be the
+ * one that posted the notification. So the newest such tap waits for both,
+ * then opens only if its host is the one connected. A warm tap on a known host
+ * opens at once; its terminal attaches when the connection is up.
+ */
+export function createTapNavigator(options: TapNavigatorOptions): TapNavigator {
+  let routerReady = false;
+  let held: TapTarget | undefined;
+  const tryOpen = (): void => {
+    const target = held;
+    const identity = options.serverIdentity();
+    if (!target || !routerReady || !identity) return;
+    held = undefined;
+    const sameHost = !target.serverIdentity || target.serverIdentity === identity;
+    options.log(`notifications tap agent=${target.agentId} pane=${target.paneId} outcome=${sameHost ? "navigate" : "ignored-other-host"}`);
+    if (sameHost) options.navigate(terminalRoute(target));
+  };
+  return {
+    open(target) {
+      held = target;
+      tryOpen();
+      if (held === target) options.log(`notifications tap agent=${target.agentId} pane=${target.paneId} outcome=held`);
+    },
+    ready() {
+      routerReady = true;
+      tryOpen();
+    },
+    connected: tryOpen,
+  };
 }
 
 /** Sends one mark-seen. `false` means "no connection to send it on, hold it". */

@@ -2,22 +2,30 @@
 
 `.github/workflows/ci.yml` is the merge gate, and its `ci-ok` job is the one
 required check. It runs on every pull request and every push to `main`, on
-Linux only, in about ten minutes. It uses no secrets and holds only checks that
+Linux only, in about three minutes. It uses no secrets and holds only checks that
 are deterministic on a hosted runner: the privacy scan, version agreement,
-formatting, warning-free Clippy, the Rust workspace tests, the test-only crates
-outside the workspace, a bounded parser fuzz smoke, the TypeScript checks and
-tests, committed generated code, and the voice sidecar contracts.
+formatting, warning-free Clippy, the Rust workspace tests (a host leg, a
+desktop leg and the desktop app's offscreen frame test side by side, our
+crates built unoptimized), the test-only crates outside the workspace, a
+bounded parser fuzz smoke, the TypeScript checks and tests, committed
+generated code, and the voice sidecar contracts.
 
 `.github/workflows/ci-full.yml` holds the Rust tests on macOS, too slow and too
 exposed to hosted macOS capacity for the gate. A release runs it after the
-macOS package and the draft waits for it; run it by hand from the Actions tab
-before tagging if a change touches macOS-only code.
+macOS package and the draft waits for it. It also runs nightly on main, which
+keeps the macOS Rust cache a release restores (a tag can read only main's
+caches) and reports a macOS-only break the day it lands. Its nightly run also
+builds the macOS package unsigned, which keeps the cache of the release's
+package build warm and catches a packaging break before a release. Run it by
+hand from the Actions tab before tagging if a change touches macOS-only code.
 The release builds every package beside the CI gate, opens the installed Linux
 x86-64 package in an X window and launches the signed Mac app from its bundle,
-and drafts the release once the gate, the macOS tests, the iOS simulator UI
-flows (`ios.yml`) and the packages pass. Every check a release runs holds it
-back; a check that cannot pass reliably is fixed or deleted, not reported and
-ignored. When GitHub cancels a release job because no macOS runner was free,
+and drafts the release once the gate, the macOS tests and the packages pass.
+Every check a release runs holds back what it tests; a check that cannot pass
+reliably is fixed or deleted, not reported and ignored. The gate retries a
+failed Rust test once, and a test that passes only on the retry gets a "Flaky
+test" warning on the run and the pull request: fix it, do not raise the retry
+count. When GitHub cancels a release job because no macOS runner was free,
 `rerun-on-capacity.yml` reruns the failed jobs, at most twice.
 
 The Docker SSH suites, the transfer and scale matrices, performance, and
@@ -37,20 +45,19 @@ tag ending in `-ios` or `-ios-internal` uploads iOS, so it requires a fresh buil
 Ordinary tags skip iOS and can leave its build number unchanged. Reuse the exact existing artifact when retrying an upload. iOS
 marketing versions follow the shared version, but installed phones update
 independently through TestFlight. The unsigned simulator workflow proves
-neither signing nor availability to testers. It runs inside `release.yml` (or
-by hand), and both the desktop draft and the TestFlight upload wait for it.
+neither signing nor availability to testers. It runs inside `release.yml` only for a
+tag that ships iOS (or by hand), and the TestFlight upload waits for it; the
+desktop draft does not.
 
-Before publishing a release that bumps the protocol major, verify that its
-matching iOS build is actually available in the selected Apple distribution
-channel and include the refusal/update consequence in the release notes.
-Releases without a bump do not wait for iOS tester availability or beta review.
-The iOS job runs alongside desktop packaging; an Apple failure does not prevent
-the desktop draft from appearing. Check its separate status before promising
-an iOS release. Recover accepted uploads using the retained IPA or distribution
-action rather than rebuilding under the same number. Bump only when either the last
-released mobile app against the new host, or the new app against the last
-released host, breaks or misbehaves; harmless unknown protobuf fields do not
-require a bump. See [the iOS plan](mobile/ios-plan.md) for readiness gates.
+When a host or wire change affects the phone, ship the matching Android and
+iOS apps with the host. Choose a tag that ships iOS and verify its build is
+available in the selected Apple distribution channel before publishing the
+GitHub release. The desktop draft can appear while the iOS job is still running.
+Recover accepted uploads using the retained IPA or distribution action.
+
+Bump the protocol major only when a phone that is not updated yet cannot work
+with the new host. Include the refusal and update instructions in the release
+notes when the major changes. See [the iOS plan](mobile/ios-plan.md) for readiness gates.
 
 # Publishing a release
 
@@ -94,7 +101,8 @@ uploaded internally, use the distribution action instead of another release tag.
    (ad-hoc signed while the Apple secrets are absent) and exports the app's
    signed helper. Each package carries only its own helper; publishing
    attaches all three to the release (see Remote helpers below). The
-   Android job builds the APK with the release key and
+   Android job builds the APK for the ARM ABIs only (armeabi-v7a and
+   arm64-v8a; no phone needs x86) with the release key and
    checks its certificate against `apps/mobile/release-cert.sha256`.
    For either iOS suffix, the iOS job signs and uploads an IPA using the `ios-testflight` environment,
    waits for valid Apple processing and assigns it to the internal TestFlight

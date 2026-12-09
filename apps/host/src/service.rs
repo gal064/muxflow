@@ -584,6 +584,7 @@ async fn serve_connection(
     let overflowed = Arc::new(AtomicBool::new(false));
     let subscribed = Arc::new(AtomicBool::new(false));
     let pending = Arc::new(Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new()));
+    let chat_tasks = Arc::new(requests::ChatTasks::default());
     // tmux says nothing when a window retitles itself or a pane's cwd moves, so
     // the reader threads turn the pane output that always accompanies those
     // changes into a debounced dirty mark for the actor below.
@@ -810,6 +811,7 @@ async fn serve_connection(
                     overflowed: Arc::clone(&overflowed),
                     subscribed: Arc::clone(&subscribed),
                     pending: Arc::clone(&pending),
+                    chat_tasks: Arc::clone(&chat_tasks),
                     terminal: Arc::clone(&terminal),
                     topology_lock: Arc::clone(&topology_lock),
                     topology_baseline: Arc::clone(&topology_baseline),

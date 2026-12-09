@@ -6,7 +6,7 @@ import { ChatConnection, ChatTurnState, type ChatBackgroundTask, type ChatComman
 import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
 import { filesState } from "../attach/attachState";
 import type { ChatAttachments } from "../attach/useAttachments";
-import { sideQuestion, type ChatPane, type CommandGroup } from "../chatModel";
+import { hasCurrentSnapshot, sideQuestion, type ChatPane, type CommandGroup } from "../chatModel";
 import { chatStatus, followTurn, newTurnClock } from "../chatStatus";
 import type { GitDetails } from "../gitDetails";
 import { olderState, timelineRows, type TimelineRow } from "../timelineRows";
@@ -58,6 +58,7 @@ export interface ChatViewProps {
   attach?: Pick<ChatAttachments, "entries" | "choose" | "remove"> | undefined;
   /** A send, answer or option change is on its way. */
   busy: boolean;
+  retryingReplacement?: boolean;
   onSend: () => void;
   onStop: () => void;
   /** Stop was pressed and the turn has not stopped yet. */
@@ -85,7 +86,7 @@ export interface ChatViewProps {
    * card, the newest reply's player, and the talk pane that replaces the
    * reply field once voice is `ready` on the host.
    */
-  voice?: { status: ReactNode; reply: ReactNode; pane: ReactNode; ready: boolean; dictation: ComposerDictation } | undefined;
+  voice?: { status: ReactNode; reply: ReactNode; replyItemId?: string | undefined; pane: ReactNode; ready: boolean; dictation: ComposerDictation } | undefined;
 }
 
 const NO_ROWS: TimelineRow[] = [];
@@ -173,7 +174,7 @@ export function ChatView(props: ChatViewProps) {
       ) : null}
 
       <ChatTimeline
-        canEdit={capabilities?.rewind === true && usable && !(voiceMode && voice?.ready === true)}
+        canEdit={messages.canEdit}
         // Another chat is another conversation: what was open in this one is not open in that.
         key={pane?.paneId ?? ""}
         messages={messages.timeline}
@@ -182,7 +183,7 @@ export function ChatView(props: ChatViewProps) {
         onLoadOlder={props.onLoadOlder}
         onRetryOlder={props.onRetryOlder}
         rows={rows}
-        tail={voiceMode ? voice?.reply : undefined}
+        replyAudio={voiceMode && voice?.replyItemId === messages.timeline.replyEndId ? voice?.reply : undefined}
       />
 
       {pending ? (
@@ -239,8 +240,8 @@ export function ChatView(props: ChatViewProps) {
           onSend={props.onSend}
           onStop={props.onStop}
           sending={props.busy}
-          sideQuestion={props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
-          stopping={props.stopping}
+          sideQuestion={!props.retryingReplacement && props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
+          stopping={props.stopping || !usable || !hasCurrentSnapshot(pane)}
           waiting={pending !== undefined}
           working={working}
         />

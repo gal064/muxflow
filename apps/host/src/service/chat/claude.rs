@@ -209,7 +209,7 @@ impl ChatProvider for ClaudeProvider {
     }
 
     fn connect(&self, _pane_id: &str, sink: ChatSink) -> Box<dyn ChatSession> {
-        Box::new(Session::start(ADAPTER_ID, Claude::default(), sink))
+        Box::new(Session::start(ADAPTER_ID, Claude::starting(), sink))
     }
 
     fn launch(&self, arguments: &[String], resumed: Option<&str>) -> Option<Launch> {
@@ -1279,6 +1279,17 @@ struct Task {
 type Output = Out<Job>;
 
 impl Claude {
+    fn starting() -> Self {
+        // A send can publish state before the pane's socket opens.
+        Self {
+            state: v1::ChatState {
+                connection: Connection::Connecting.into(),
+                ..Default::default()
+            },
+            ..Self::default()
+        }
+    }
+
     fn request(&mut self, body: Value, asked: Asked, out: &mut Output) {
         self.next_request += 1;
         let id = format!("muxflow-{}", self.next_request);
@@ -2693,7 +2704,7 @@ impl Dialect for Claude {
         }
     }
 
-    fn connected(&mut self, tag: &Tag, out: &mut Output) {
+    fn connected(&mut self, tag: &Tag, out: &mut Output) -> Option<Job> {
         self.launch = tag.launch.clone();
         self.session.clone_from(&tag.session);
         self.rewound_to.clone_from(&tag.rewound_to);
@@ -2741,16 +2752,17 @@ impl Dialect for Claude {
         self.state.history_complete = true;
         self.publish_state(out);
         self.history_read = !self.session.is_empty();
-        if self.history_read {
-            out.job(Job::History {
-                pane_id: out.pane_id().to_owned(),
-                session: self.session.clone(),
-                rewound_to: self.rewound_to.clone(),
-                resumed_at: self.launch.resume_at.clone(),
-                copied: self.copied(),
-            });
-        }
         self.request(json!({"subtype": "initialize"}), Asked::Initialize, out);
+        // chat-pipe can listen before the launcher has started Claude. Its
+        // environment locates the transcript. Load it once Claude is there,
+        // before replaying any buffered output.
+        self.history_read.then(|| Job::History {
+            pane_id: out.pane_id().to_owned(),
+            session: self.session.clone(),
+            rewound_to: self.rewound_to.clone(),
+            resumed_at: self.launch.resume_at.clone(),
+            copied: self.copied(),
+        })
     }
 
     fn message(&mut self, message: &str, out: &mut Output) {
@@ -3037,7 +3049,6 @@ impl Dialect for Claude {
         self.busy = false;
         self.outstanding.clear();
         self.pending.clear();
-        self.held.clear();
         self.rewind = None;
         // Nothing waits on an agent that has ended.
         for item in self.unconfirmed.iter_mut().filter(|item| item.queued) {
@@ -3050,13 +3061,8 @@ impl Dialect for Claude {
         self.withdraw_silent(out);
         // Its tasks went with it.
         self.forget_tasks(out);
-        self.state.connection = if failure.is_empty() {
-            Connection::Ended
-        } else {
-            Connection::Failed
-        }
-        .into();
-        self.state.failure = failure.to_owned();
+        super::session::end_state(&mut self.state, failure, self.held.len());
+        self.held.clear();
         self.publish_state(out);
     }
 }

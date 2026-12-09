@@ -5,7 +5,7 @@ import { ChatAction, ChatItemKind, type ChatRequest } from "../../protocol/gen/c
 import { Operation, ResponseSchema, type Request } from "../../protocol/gen/envelope_pb";
 import { HostError } from "../../protocol/HostConnection";
 import { FakeConnection } from "../voice/testing";
-import { ChatClient, createChatStore, OPEN_ATTEMPTS } from "./ChatClient";
+import { ChatClient, createChatStore, KEPT_CHATS, OPEN_ATTEMPTS } from "./ChatClient";
 import { chatItems, itemEvent, PANE, SERVER, snapshotEvent, text, truncateEvent } from "./testing";
 
 function setup() {
@@ -14,11 +14,16 @@ function setup() {
   const timers: (() => void)[] = [];
   let revision = 10n;
   let server = SERVER;
+  let session = "";
+  let adapter = "scripted";
+  let snapshotOnOpen = true;
   const resendRefused: string[] = [];
   const client = new ChatClient({
     store,
     getConnection: () => connection,
     serverIdentity: () => server,
+    nativeSessionId: () => session,
+    chatAdapterId: () => adapter,
     onUnconfirmed: (_paneId, body, error) => resendRefused.push(error === undefined ? `unconfirmed: ${body}` : body),
     retryDelayMs: 1,
     setTimer: (_ms, run) => timers.push(run),
@@ -30,7 +35,7 @@ function setup() {
     const chat = request.chat!;
     if (chat.action === ChatAction.OPEN) {
       if (refuseOpen) throw refuseOpen;
-      client.onEvent(snapshotEvent(revision, chatItems(), { olderCursor: "c1" }));
+      if (snapshotOnOpen) client.onEvent({ ...snapshotEvent(revision, chatItems(), { olderCursor: "c1" }), paneId: chat.paneId });
     }
     const custom = answers[chat.action];
     return custom ? custom(chat) : create(ResponseSchema, { ok: true });
@@ -41,6 +46,10 @@ function setup() {
     resendRefused,
     setRevision: (next: bigint) => { revision = next; },
     setServer: (next: string) => { server = next; },
+    setSession: (next: string) => { session = next; },
+    setAdapter: (next: string) => { adapter = next; },
+    /** OPEN is answered without its snapshot, as if the snapshot were still on its way. */
+    holdSnapshots: () => { snapshotOnOpen = false; },
     refuse: (error: HostError | undefined) => { refuseOpen = error; },
   };
 }
@@ -137,12 +146,32 @@ describe("ChatClient", () => {
     const release = client.acquire(PANE);
     release();
     client.acquire(PANE);
-    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
-    // The first OPEN's late answer does not clear the second's.
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE]);
+    client.onEvent(snapshotEvent(9n, chatItems()));
+    expect(store.getState().panes[PANE]?.status).toBe("opening");
     answers[0]!(create(ResponseSchema, { ok: true }));
     await flush();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
     client.onEvent(snapshotEvent(10n, chatItems()));
     expect(store.getState().panes[PANE]?.status).toBe("open");
+  });
+
+  it("retries an unanswered CLOSE before accepting another visit's snapshot", async () => {
+    const { client, answers, actions } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    answers[ChatAction.CLOSE] = () => { throw new Error("Request timed out."); };
+    release();
+    client.acquire(PANE);
+    await flush();
+    expect(client.pane(PANE)?.status).toBe("error");
+    client.onEvent(snapshotEvent(17n, chatItems()));
+    expect(client.pane(PANE)?.revision).toBe(10n);
+    delete answers[ChatAction.CLOSE];
+    client.retry(PANE);
+    await flush();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.CLOSE, ChatAction.OPEN]);
+    expect(client.pane(PANE)?.resyncing).toBe(false);
   });
 
   it("asks again for a snapshot wanted while an OPEN was still unanswered", async () => {
@@ -314,9 +343,52 @@ describe("ChatClient", () => {
     const { client, actions, connection } = setup();
     client.acquire(PANE);
     await flush();
-    await client.rewindAndSend(PANE, "q1", "Only boxed output.");
+    await client.rewindAndSend(PANE, "q1", "Only boxed output.", [], () => {});
     expect(actions().slice(-2)).toEqual([ChatAction.REWIND, ChatAction.SEND]);
     expect(connection.of(Operation.CHAT).at(-2)!.chat!.itemId).toBe("q1");
+  });
+
+  it("keeps a refused rewind as an edit and a refused replacement as a regular draft", async () => {
+    const { client, actions, answers } = setup();
+    client.acquire(PANE);
+    await flush();
+    let editing: string | undefined = "older";
+    const submit = () => editing
+      ? client.rewindAndSend(PANE, editing, "replacement", [], () => { editing = undefined; })
+      : client.send(PANE, "replacement");
+
+    answers[ChatAction.REWIND] = () => { throw new HostError("chat_item_not_rewindable", "That message cannot be edited."); };
+    await expect(submit()).rejects.toThrow("That message cannot be edited.");
+    expect(editing).toBe("older");
+    expect(actions()).not.toContain(ChatAction.SEND);
+
+    delete answers[ChatAction.REWIND];
+    answers[ChatAction.SEND] = () => { throw new HostError("chat_message_too_large", "That message is too long."); };
+    await expect(submit()).rejects.toThrow("That message is too long.");
+    expect(editing).toBeUndefined();
+    delete answers[ChatAction.SEND];
+    await submit();
+    expect(actions().slice(-3)).toEqual([ChatAction.REWIND, ChatAction.SEND, ChatAction.SEND]);
+  });
+
+  it("refuses Stop and rewind until a reopened chat has a current snapshot, even after a failed OPEN", async () => {
+    const { client, actions, refuse, holdSnapshots } = setup();
+    client.acquire(PANE)();
+    refuse(new HostError("chat_not_ready", "Try again."));
+    client.acquire(PANE);
+    await flush();
+    expect(client.pane(PANE)?.status).toBe("error");
+    const check = async () => {
+      await expect(client.interrupt(PANE)).rejects.toThrow("catch up");
+      await expect(client.rewindAndSend(PANE, "q1", "edit", [], () => {})).rejects.toThrow("catch up");
+    };
+    await check();
+    holdSnapshots();
+    refuse(undefined);
+    client.retry(PANE);
+    await check();
+    expect(actions()).not.toContain(ChatAction.INTERRUPT);
+    expect(actions()).not.toContain(ChatAction.REWIND);
   });
 
   it("answers, interrupts, sets options and forks with the pane named", async () => {
@@ -415,5 +487,129 @@ describe("ChatClient", () => {
     client.onConnected();
     await flush();
     expect(actions()).toEqual([ChatAction.OPEN]);
+  });
+
+  it("shows a chat opened again at once, as after a reconnect, until its fresh snapshot", async () => {
+    const { client, store, actions, holdSnapshots } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    release();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE]);
+    expect(store.getState().panes[PANE]).toBeUndefined();
+    // Let go, it follows nothing.
+    client.onEvent(snapshotEvent(15n, [text("unheld", ChatItemKind.NOTICE, "x")]));
+    expect(store.getState().panes[PANE]).toBeUndefined();
+
+    // The screen can draw its first frame before the mount effect subscribes.
+    const preview = client.preview(PANE);
+    expect(preview?.resyncing).toBe(true);
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE]);
+    holdSnapshots();
+    client.acquire(PANE);
+    const kept = store.getState().panes[PANE]!;
+    expect(kept).toBe(preview);
+    expect(kept).toMatchObject({ status: "open", resyncing: true, revision: 10n, outgoing: [] });
+    expect(kept.items.map((item) => item.id)).toEqual(chatItems().map((item) => item.id));
+    // Even an unsolicited snapshot from the old subscription can be in transit.
+    client.onEvent(snapshotEvent(12n, [text("old", ChatItemKind.NOTICE, "Earlier visit")]));
+    expect(client.pane(PANE)).toBe(kept);
+    await flush();
+    expect(actions()).toEqual([ChatAction.OPEN, ChatAction.CLOSE, ChatAction.OPEN]);
+    // Changes before the snapshot are ignored; the snapshot replaces everything.
+    client.onEvent(itemEvent(11n, text("late", ChatItemKind.NOTICE, "late")));
+    expect(store.getState().panes[PANE]?.items).toBe(kept.items);
+    client.onEvent(snapshotEvent(20n, [text("fresh", ChatItemKind.NOTICE, "fresh")]));
+    expect(store.getState().panes[PANE]).toMatchObject({ status: "open", resyncing: false, revision: 20n });
+    expect(store.getState().panes[PANE]?.items.map((item) => item.id)).toEqual(["fresh"]);
+  });
+
+  it("keeps only the newest 200 items and resumes paging from the fresh snapshot", async () => {
+    const { client, answers, holdSnapshots } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    const older = Array.from({ length: 200 }, (_, i) => text(`old-${i}`, ChatItemKind.USER, "Earlier"));
+    answers[ChatAction.LOAD_OLDER] = () => create(ResponseSchema, { ok: true, chat: { older, olderCursor: "earlier", revision: 10n } });
+    await client.loadOlder(PANE);
+    const items = client.pane(PANE)!.items;
+    expect(items.length).toBeGreaterThan(200);
+    release();
+    holdSnapshots();
+    client.acquire(PANE);
+    expect(client.pane(PANE)!.items).toEqual(items.slice(-200));
+    expect(client.pane(PANE)!.olderCursor).toBe("");
+    await flush();
+    client.onEvent(snapshotEvent(11n, chatItems(), { olderCursor: "fresh" }));
+    expect(client.pane(PANE)!.olderCursor).toBe("fresh");
+  });
+
+  it("keeps a shorter preview for large replies", async () => {
+    const { client, holdSnapshots } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    const body = "x".repeat(256 * 1024);
+    const items = ["a", "b", "c"].map((id) => text(id, ChatItemKind.ASSISTANT, body));
+    client.onEvent(snapshotEvent(11n, items));
+    release();
+    holdSnapshots();
+    client.acquire(PANE);
+    expect(client.pane(PANE)!.items.map((item) => item.id)).toEqual(["b", "c"]);
+  });
+
+  it("starts a chat afresh when the kept one may be another conversation", async () => {
+    const opened = async (prepare: (env: ReturnType<typeof setup>) => void) => {
+      const env = setup();
+      env.client.acquire(PANE)();
+      await flush();
+      prepare(env);
+      env.holdSnapshots();
+      env.client.acquire(PANE);
+      return env.store.getState().panes[PANE]!;
+    };
+    const fresh = { status: "opening", items: [], revision: undefined };
+    expect(await opened(() => undefined)).toMatchObject({ resyncing: true, revision: 10n });
+    expect(await opened(({ setServer }) => setServer("server-b"))).toMatchObject({ ...fresh, serverIdentity: "server-b" });
+    expect(await opened(({ client }) => client.onServerChanged("server-b"))).toMatchObject(fresh);
+    expect(await opened(({ client }) => client.reconcilePanes(SERVER, new Set(["%1"])))).toMatchObject(fresh);
+    expect(await opened(({ client }) => client.reset())).toMatchObject(fresh);
+    // Another agent session known in the pane now; the same one, or none known, keeps it.
+    expect(await opened(({ setSession }) => setSession("other-session"))).toMatchObject(fresh);
+    expect(await opened(({ setAdapter }) => setAdapter("codex"))).toMatchObject(fresh);
+    expect(await opened(({ setAdapter, client }) => {
+      setAdapter("");
+      client.reconcilePanes(SERVER, new Set([PANE]));
+      setAdapter("scripted");
+    })).toMatchObject(fresh);
+    expect(await opened(({ setSession }) => setSession(`scripted-${PANE}`))).toMatchObject({ resyncing: true, revision: 10n });
+  });
+
+  it("keeps the chats let go most recently", async () => {
+    const { client, store, holdSnapshots } = setup();
+    const ids = Array.from({ length: KEPT_CHATS + 1 }, (_, index) => `%${index + 1}`);
+    for (const id of ids) client.acquire(id)();
+    await flush();
+    holdSnapshots();
+    client.acquire(ids[0]!);
+    client.acquire(ids[1]!);
+    expect(store.getState().panes[ids[0]!]?.status).toBe("opening");
+    expect(store.getState().panes[ids[1]!]).toMatchObject({ status: "open", resyncing: true });
+  });
+
+  it("tells about an unconfirmed message once when let go, and does not send it again when opened again", async () => {
+    const { client, store, answers, actions, resendRefused } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    answers[ChatAction.SEND] = () => { throw new Error("connection closed"); };
+    await client.send(PANE, "unconfirmed");
+    await flush();
+    const sends = () => actions().filter((action) => action === ChatAction.SEND).length;
+    const sent = sends();
+    release();
+    expect(resendRefused).toEqual(["unconfirmed: unconfirmed"]);
+    delete answers[ChatAction.SEND];
+    client.acquire(PANE);
+    await flush();
+    expect(store.getState().panes[PANE]?.outgoing).toEqual([]);
+    expect(sends()).toBe(sent);
+    expect(resendRefused).toHaveLength(1);
   });
 });

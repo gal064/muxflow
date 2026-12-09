@@ -7,6 +7,7 @@ import { stripAgentStatusGlyphs } from "../../src/features/agents/agentLabels";
 import { createTerminalWindow } from "../../src/features/terminal/createWindow";
 import { activePaneForWindow } from "../../src/features/terminal/panes";
 import { WorkspaceActionsSheet } from "../../src/features/terminal/WorkspaceActionsSheet";
+import { paneRoute } from "../../src/navigation/paneRoute";
 import { fromRouteParam, toRouteParam } from "../../src/navigation/routeParams";
 import { getConnection, toast } from "../../src/session/connectionManager";
 import { sessionStore, type Window } from "../../src/store/sessionStore";
@@ -46,7 +47,7 @@ export default function WorkspaceScreen() {
   }, [connected, focused, router, session]);
 
   const openPane = useCallback((paneId: string) => {
-    router.push({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId ?? "") } });
+    router.push(paneRoute(sessionStore.getState(), paneId, sessionId ?? ""));
   }, [router, sessionId]);
 
   const browseFiles = useCallback(() => {
