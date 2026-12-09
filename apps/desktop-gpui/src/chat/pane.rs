@@ -1885,6 +1885,26 @@ impl ChatPane {
         cx.notify();
     }
 
+    /// Asks the host to swap the pane to its terminal: the chat ends and the
+    /// agent's own interactive CLI takes the pane, with the conversation
+    /// kept. The pane remounts as a terminal once the topology says so; this
+    /// chat goes with it. Shared with the command palette's swap command.
+    pub fn to_terminal(&mut self, cx: &mut Context<Self>) {
+        let to_terminal = ChatRequest {
+            action: ChatAction::ToTerminal.into(),
+            ..Default::default()
+        };
+        self.notice = None;
+        self.ending = true;
+        self.send(to_terminal, cx, |this, result, cx| {
+            if let Err(error) = result {
+                this.ending = false;
+                this.refused(&error, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// Stop is Stop again: the turn ended, the host refused, or no answer came.
     fn stopped(&mut self, cx: &mut Context<Self>) {
         self.stop_wait = None;

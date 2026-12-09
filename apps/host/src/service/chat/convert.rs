@@ -20,7 +20,7 @@ use std::{
 use tmux_agent_protocol::v1;
 
 use super::{
-    ChatRuntime, PaneKey, SessionCommand, pane,
+    ChatError, ChatRuntime, PaneKey, SessionCommand, pane,
     processes::{self, MAX_ENVIRONMENT_BYTES, Processes},
     provider::{ChatProvider, Launch, Resume},
 };
@@ -176,10 +176,28 @@ pub(crate) fn agents_detected<'a>(
 
 /// One hook event, as the agent runtime takes it in.
 pub(crate) fn agent_hooked(event: &v1::AgentHookEvent, active_server_identity: &str) {
+    if event.origin_server_identity != active_server_identity {
+        return;
+    }
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&event.payload_json) else {
+        return;
+    };
+    // A pane the swap left as a terminal keeps its note of the session its
+    // agent is on whatever agent mode says, so that a later swap to chat
+    // starts there even after the agent cleared or resumed into another.
+    if payload.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("SessionStart") {
+        let session = if event.native_session_id.is_empty() {
+            payload
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+        } else {
+            &event.native_session_id
+        };
+        note_terminal_session(&event.pane_id, session);
+    }
     let runtime = ChatRuntime::global();
-    if runtime.agent_mode() != v1::ChatAgentMode::Chat
-        || event.origin_server_identity != active_server_identity
-    {
+    if runtime.agent_mode() != v1::ChatAgentMode::Chat {
         return;
     }
     let adapter = if event.adapter_id.is_empty() {
@@ -196,9 +214,6 @@ pub(crate) fn agent_hooked(event: &v1::AgentHookEvent, active_server_identity: &
     {
         return;
     }
-    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&event.payload_json) else {
-        return;
-    };
     let text = |name: &str| payload.get(name).and_then(serde_json::Value::as_str);
     let key = PaneKey {
         server_identity: active_server_identity.to_owned(),
@@ -401,6 +416,11 @@ fn convert(candidate: &Candidate) {
     // A pane that is a chat already is never made one again: its headless
     // agent starts a session too, and says so.
     if !tag.adapter.is_empty() {
+        return;
+    }
+    // A pane the swap gave back as a terminal stays one until the user
+    // toggles it or the pane closes, however young its agent is.
+    if !tag.terminal.is_empty() {
         return;
     }
     let Some(agent) = find_agent(&processes, tag.pid, adapter_id) else {
@@ -705,19 +725,21 @@ impl Start {
         })
     }
 
-    /// The options that make the pane this chat's.
+    /// The options that make the pane this chat's. The swap's hold on a
+    /// terminal ends with the conversion: the pane is a chat from here.
     fn tags(
         &self,
         provider: &dyn ChatProvider,
         launch: &Launch,
         rewound_to: &str,
-    ) -> [(&'static str, String); 5] {
+    ) -> [(&'static str, String); 6] {
         [
             (pane::ADAPTER, provider.adapter_id().to_owned()),
             (pane::SOCKET, self.socket.to_string_lossy().into_owned()),
             (pane::SESSION, self.session.clone()),
             (pane::REWOUND_TO, rewound_to.to_owned()),
             (pane::START, pane::encode_launch(launch)),
+            (pane::TERMINAL, String::new()),
         ]
     }
 
@@ -760,6 +782,196 @@ pub(super) fn agent_environment(
         .and_then(|agent| processes.environment(agent.pid).ok())
         .filter(|bytes| bytes.len() <= MAX_ENVIRONMENT_BYTES)
         .map(|bytes| crate::chat_pipe::parse_environment(&bytes))
+}
+
+/// Notes a new session on the pane a swap left as a terminal, so that a
+/// later swap to chat starts on the conversation its agent has come to.
+/// Says nothing to a pane that is not held.
+fn note_terminal_session(pane_id: &str, session: &str) {
+    if session.is_empty() {
+        return;
+    }
+    let held = pane::read(pane_id).is_some_and(|tag| tag.adapter.is_empty() && !tag.terminal.is_empty());
+    if held {
+        let _ = pane::set(pane_id, &[(pane::TERMINAL, session)]);
+    }
+}
+
+/// Ends the pane's chat and starts the agent's own interactive program in
+/// its place, resumed on the conversation, then notes the pane as held so
+/// that Chat mode does not convert it again (`CHAT_ACTION_TO_TERMINAL`).
+/// Blocks while the chat's agent is stopped.
+pub(crate) fn to_terminal(key: &PaneKey, runtime: &ChatRuntime) -> Result<(), ChatError> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let unavailable = || ChatError::new("chat_unavailable", "This pane is not running a chat.");
+    let tag = pane::read(&key.pane_id)
+        .filter(|tag| !tag.adapter.is_empty())
+        .ok_or_else(unavailable)?;
+    let provider = runtime.provider(&tag.adapter).ok_or_else(unavailable)?;
+    // The conversation as the live session knows it, and failing that as
+    // the pane recorded it. The options to start the terminal with are the
+    // chat's own; a session that cannot be reached says nothing, and does
+    // not stop a swap.
+    let (options, mut session) = match runtime.with_pane(key, &tag.adapter, |pane| {
+        Ok((
+            pane.state.options.clone().unwrap_or_default(),
+            pane.state.native_session_id.clone(),
+        ))
+    }) {
+        Ok((options, native)) => (options, native),
+        Err(_) => (v1::ChatOptions::default(), String::new()),
+    };
+    if session.is_empty() {
+        session = tag.session;
+    }
+    // The agent's environment and folder, read before the chat is ended:
+    // the interactive program is to run in them, as the agent ran when it
+    // was started into the chat.
+    let processes = processes::system();
+    let (environment_path, cwd) = match find_agent(&processes, tag.pid, &tag.adapter) {
+        Some(agent) => {
+            let started_in = processes
+                .folder(agent.pid)
+                .unwrap_or_else(|_| std::path::PathBuf::from(&tag.cwd));
+            let cwd = if tag.launch.cwd.is_empty() {
+                started_in
+            } else {
+                started_in.join(&tag.launch.cwd)
+            };
+            let environment = processes.environment(agent.pid).ok();
+            let path = environment.and_then(|environment| {
+                if environment.len() > MAX_ENVIRONMENT_BYTES {
+                    return None;
+                }
+                let (_, path) = pane::new_paths().ok()?;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .and_then(|mut file| file.write_all(&environment))
+                    .ok()?;
+                Some(path)
+            });
+            (path, cwd.to_string_lossy().into_owned())
+        }
+        None => (None, tag.cwd.clone()),
+    };
+    if let Err(error) = runtime.end(key) {
+        if let Some(path) = &environment_path {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(error);
+    }
+    let arguments = provider.terminal_options(&options);
+    let argv = provider.interactive_command(&tag.launch, &arguments, &session);
+    let helper = std::env::current_exe().ok().filter(|helper| helper.is_file());
+    let line = match (&helper, &environment_path) {
+        (Some(helper), Some(environment)) => {
+            pane::interactive_line(Some(helper), Some(environment.as_path()), &argv)
+        }
+        _ => pane::interactive_line(None, None, &argv),
+    };
+    let held = if session.is_empty() {
+        pane::TERMINAL_NO_SESSION
+    } else {
+        &session
+    };
+    let respawned = pane::respawn(&key.pane_id, &cwd, &line, &[(pane::TERMINAL, held)]);
+    if respawned.is_err() {
+        if let Some(path) = &environment_path {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(ChatError::new(
+            "chat_swap_failed",
+            "The terminal could not be started. The chat has ended.",
+        ));
+    }
+    super::topology_changed();
+    Ok(())
+}
+
+/// Starts the agent running in the pane as a chat, resumed on the
+/// conversation its interactive session is on (`CHAT_ACTION_TO_CHAT`).
+/// What it was started with is read from its process, as when Chat mode
+/// converts one; the age gates do not apply, since the user asked for
+/// this pane at this moment.
+pub(crate) fn to_chat(key: &PaneKey, runtime: &ChatRuntime) -> Result<(), ChatError> {
+    let processes = processes::system();
+    let tag = pane::read(&key.pane_id)
+        .ok_or_else(|| ChatError::new("chat_unavailable", "The pane is gone."))?;
+    // A chat already: whoever got here first, the swap is done.
+    if !tag.adapter.is_empty() {
+        return Ok(());
+    }
+    let Some((adapter_id, agent)) = find_any_agent(&processes, tag.pid) else {
+        return Err(ChatError::new(
+            "chat_agent_not_found",
+            "This pane is not running an agent a chat knows.",
+        ));
+    };
+    let provider = runtime.provider(adapter_id).ok_or_else(|| {
+        ChatError::new(
+            "chat_agent_not_found",
+            "This pane's agent has no chat of its own.",
+        )
+    })?;
+    let Some((program, arguments)) = split_program(&agent.argv) else {
+        return Err(ChatError::new(
+            "chat_agent_unreadable",
+            "This agent's command line cannot be read.",
+        ));
+    };
+    // The conversation the swap left the pane on, when it noted one.
+    let held = match tag.terminal.as_str() {
+        "" | pane::TERMINAL_NO_SESSION => None,
+        session => Some(session),
+    };
+    let Some(mut launch) = provider.launch(arguments, held) else {
+        return Err(ChatError::new(
+            "chat_agent_unreadable",
+            "This agent's command line cannot be started as a chat.",
+        ));
+    };
+    launch.program = program.to_vec();
+    // The conversation carries over: the one its hooks named while the pane
+    // was held, and otherwise the newest of the folder, which is a running
+    // agent's own. The message it was started with was answered
+    // interactively and must not be sent again.
+    launch.prompt.clear();
+    if let Some(session) = held {
+        launch.resume = Resume::Session {
+            id: session.to_owned(),
+            fork: false,
+        };
+    } else if launch.resume == Resume::Fresh {
+        launch.resume = Resume::Latest;
+    }
+    if let Err(error) = replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", || Ok(())) {
+        return Err(ChatError::new(
+            "chat_start_failed",
+            match error.downcast_ref::<&'static str>().copied() {
+                Some("the agent's environment is too large") => {
+                    "The agent's environment is too large for a chat."
+                }
+                _ => "The chat could not be started. The pane is still a terminal.",
+            },
+        ));
+    }
+    note_replaced(
+        &key.pane_id,
+        adapter_id,
+        &launch,
+        held.unwrap_or_default(),
+        tag.side,
+    );
+    // The pane goes by the agent's name until its conversation names it.
+    if let Some(adapter) = adapters::by_id(adapter_id) {
+        pane::set_title(&key.pane_id, adapter.display_name());
+    }
+    runtime.restart(key, adapter_id);
+    super::topology_changed();
+    Ok(())
 }
 
 fn hook_installed(adapter_id: &str) -> bool {
