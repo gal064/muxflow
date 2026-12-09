@@ -21,6 +21,12 @@ Keep the UI and features the same on desktop and mobile.
   desktop-only. If it is relevant to the phone, build it on both in the same PR.
 - When the two must differ, confirm the difference with the user.
 
+## Agent parity
+
+When you fix one agent's integration (hooks, notifications, chat, status),
+check every other supported agent (Claude Code, Codex, pi, OpenCode) for the
+same problem and fix them in the same PR.
+
 ## Development cycle
 
 After a successful `gdev_cycle`, default to opening a PR and merging it into
