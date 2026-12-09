@@ -770,10 +770,17 @@ fn decode(bytes: Arc<[u8]>, svg: bool) -> Option<Decoded> {
     .flatten()
 }
 
-/// The system's fonts, read once, for SVG text: usvg cannot draw the app's.
+/// The fonts SVG text draws with, read once: the system's, and the app's own
+/// faces for `sans-serif` and `monospace`, so text draws even where the
+/// system has no fonts.
 static SVG_FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut fonts = resvg::usvg::fontdb::Database::new();
     fonts.load_system_fonts();
+    for file in crate::fonts::FILES {
+        fonts.load_font_data(file.to_vec());
+    }
+    fonts.set_sans_serif_family(crate::fonts::SANS);
+    fonts.set_monospace_family(crate::fonts::MONO);
     Arc::new(fonts)
 });
 
@@ -783,11 +790,9 @@ fn rasterize_svg(bytes: &[u8]) -> Option<(image::RgbaImage, u32, u32)> {
     use resvg::{tiny_skia, usvg};
     let options = usvg::Options {
         fontdb: Arc::clone(&SVG_FONTS),
-        // What SVG text that names no font draws in, as inline SVG does;
-        // usvg's default, Times New Roman, a Linux desktop often lacks.
-        font_family: SVG_FONTS
-            .family_name(&usvg::fontdb::Family::SansSerif)
-            .to_owned(),
+        // What SVG text that names no font draws in; usvg's default, Times
+        // New Roman, a Linux desktop often lacks.
+        font_family: crate::fonts::SANS.to_owned(),
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(|_, _| None),

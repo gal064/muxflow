@@ -139,6 +139,15 @@ fn only_files_the_host_serves_as_images_are_read() {
 
 #[test]
 fn an_svg_file_draws_its_text() {
+    // The app's own faces, so text draws even on a machine with no fonts.
+    for family in [crate::fonts::SANS, crate::fonts::MONO] {
+        assert!(
+            SVG_FONTS
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == family)),
+            "{family}"
+        );
+    }
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 30"><text x="2" y="22" font-size="20">Layer 1</text></svg>"#;
     let (image, width, height) = rasterize_svg(svg).unwrap();
     assert_eq!((width, height), (120, 30));
