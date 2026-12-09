@@ -237,6 +237,7 @@ fn draw(input: &Input) -> Result<Picture, Error> {
         return Err(Error::TooDeep);
     }
     let missing = replace_what_is_not_drawn(&mut document, input.images);
+    default_svg_font(&mut document);
     // The first pass applies the bytes delivered while parsing; the second
     // lays out with them.
     document.resolve(0.0);
@@ -414,6 +415,38 @@ fn replace_what_is_not_drawn(
         mutator.replace_node_with(id, &[new]);
     }
     missing
+}
+
+/// Gives each outermost `<svg>` that names no font `sans-serif`, as its text
+/// takes the page's sans face on the phone. Blitz draws SVG text with usvg's
+/// defaults: the system's fonts only, never the app's, and Times New Roman,
+/// which a Linux desktop often lacks and then draws as a symbol font's Greek.
+/// An attribute, so a font the SVG names in its own CSS still wins.
+fn default_svg_font(document: &mut HtmlDocument) {
+    let is_svg = |id: Option<NodeId>| {
+        id.and_then(|id| document.get_node(id))
+            .and_then(|node| node.element_data())
+            .is_some_and(|element| element.name.ns == ns!(svg))
+    };
+    let outermost: Vec<_> = elements(document)
+        .into_iter()
+        .filter(|&id| {
+            let node = document.get_node(id).expect("listed nodes exist");
+            node.element_data().is_some_and(|element| {
+                element.name.ns == ns!(svg)
+                    && element.name.local == local_name!("svg")
+                    && element.attr(local_name!("font-family")).is_none()
+            }) && !is_svg(node.parent)
+        })
+        .collect();
+    let mut mutator = document.mutate();
+    for id in outermost {
+        mutator.set_attribute(
+            id,
+            QualName::new(None, ns!(), local_name!("font-family")),
+            "sans-serif",
+        );
+    }
 }
 
 /// The `src` of a `<video>` or `<audio>`'s first `<source>`.

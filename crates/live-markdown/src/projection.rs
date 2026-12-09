@@ -17,18 +17,25 @@ use markdown::{Constructs, ParseOptions};
 
 use crate::table::{TableLayout, table_layout};
 
-/// The tree as Tauri's parser has it; see [`crate::lists`]. The panics
-/// known in markdown-rs are fixed in `vendor/markdown`; should another one
-/// turn up, the source is drawn as its plain lines rather than taking the app
-/// down, and the next edit that parses goes back to normal.
+/// The tree as Tauri's parser has it, with inline SVG whole; see
+/// [`crate::lists`] and [`crate::svg`]. The panics known in markdown-rs are
+/// fixed in `vendor/markdown`; should another one turn up, the source is
+/// drawn as its plain lines rather than taking the app down, and the next
+/// edit that parses goes back to normal.
 pub fn parse(src: &str) -> Node {
-    parse_with(src, crate::lists::parse)
+    parse_with(src, read)
 }
 
 /// As [`parse`], but `None` where markdown-rs panics: a piece of a text can
 /// panic where the whole parses.
 pub(crate) fn try_parse(src: &str) -> Option<Node> {
-    try_parse_with(src, crate::lists::parse)
+    try_parse_with(src, read)
+}
+
+fn read(src: &str) -> Node {
+    let mut ast = crate::lists::parse(src);
+    crate::svg::join(&mut ast, src);
+    ast
 }
 
 fn parse_with(src: &str, parser: impl FnOnce(&str) -> Node + std::panic::UnwindSafe) -> Node {

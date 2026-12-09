@@ -117,3 +117,45 @@ fn sources_that_differ_stay_apart_and_an_iframe_srcdoc_draws_nothing() {
     );
     assert!(render(&input(&nested, &HashMap::new())).is_ok());
 }
+
+#[test]
+fn inline_svg_draws_at_the_width_of_its_box_with_its_markers() {
+    // As agents write diagrams: a styled box, an SVG at 100% of it with blank
+    // lines inside, and an arrowhead drawn by a marker.
+    let html = r##"<div style="background:#f4f6fa;padding:16px">
+<svg viewBox="0 0 200 100" width="100%">
+  <defs>
+    <marker id="head" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#ff0000"/>
+    </marker>
+  </defs>
+
+  <rect x="100" y="0" width="100" height="100" fill="#0000ff"/>
+
+  <line x1="10" y1="50" x2="60" y2="50" stroke="#00ff00" stroke-width="2" marker-end="url(#head)"/>
+</svg>
+</div>"##;
+    let picture = render(&input(html, &HashMap::new())).unwrap();
+    // 368 CSS pixels wide inside the padding, so 184 tall and 216 with the
+    // padding, at scale 2.
+    assert!((420..=460).contains(&picture.height), "{}", picture.height);
+    let count = |rgb: [u8; 3]| picture.rgba.chunks(4).filter(|p| p[..3] == rgb).count();
+    let blue = count([0, 0, 255]);
+    // The rect is half the SVG: about 368 by 368 device pixels.
+    assert!(blue > 100_000, "{blue}");
+    assert!(count([0, 255, 0]) > 0);
+    assert!(count([255, 0, 0]) > 0, "the marker draws");
+}
+
+#[test]
+fn svg_text_with_no_font_draws_in_sans_serif() {
+    let svg = |font: &str| {
+        format!(
+            r#"<div><svg viewBox="0 0 200 40" width="100%"{font}><text x="4" y="30" font-size="24">Layer 1</text></svg></div>"#
+        )
+    };
+    let images = HashMap::new();
+    let draw = |html: String| render(&input(&html, &images)).unwrap().rgba;
+    assert_eq!(draw(svg("")), draw(svg(r#" font-family="sans-serif""#)));
+    assert_ne!(draw(svg("")), draw(svg(r#" font-family="monospace""#)));
+}
