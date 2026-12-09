@@ -101,6 +101,8 @@ export interface StepsLine {
   /** Lines added and removed by the edits that did not fail. */
   added: number;
   removed: number;
+  /** The files the edits named, each once, in the order they were first edited. */
+  files: string[];
   /** The whole line for a screen reader. */
   label: string;
 }
@@ -109,7 +111,7 @@ export interface StepsLine {
  * The counts by kind, in the desktop's words. The phone does not time
  * thoughts, so thinking is "thought" or "thought N times".
  */
-export function stepsCounts(steps: readonly ChatItem[]): { counts: string; failed: number; added: number; removed: number } {
+export function stepsCounts(steps: readonly ChatItem[]): { counts: string; failed: number; added: number; removed: number; files: string[] } {
   let thoughts = 0;
   let failed = 0;
   let added = 0;
@@ -150,7 +152,7 @@ export function stepsCounts(steps: readonly ChatItem[]): { counts: string; faile
   else if (files.size > 1) parts.push(`edited ${files.size} files`);
   else if (pathlessEdits > 0) parts.push(`edited ${pathlessEdits}`);
   if (byKind[6]! > 0) parts.push(`${byKind[6]} other`);
-  return { counts: parts.join(" · "), failed, added, removed };
+  return { counts: parts.join(" · "), failed, added, removed, files: [...files] };
 }
 
 function kindSlot(kind: ChatToolKind): number {
@@ -178,7 +180,17 @@ export function stepsLine(steps: readonly ChatItem[], live: boolean): StepsLine 
   const title = stepsLabel(steps.length, live);
   const failed = said.failed > 0 ? `${said.failed} failed` : "";
   const counts = live ? "" : said.counts;
-  return { title, counts, failed, added: said.added, removed: said.removed, label: [title, failed, counts].filter(Boolean).join(", ") };
+  return { title, counts, failed, added: said.added, removed: said.removed, files: said.files, label: [title, failed, counts].filter(Boolean).join(", ") };
+}
+
+/**
+ * The names a closed group's chips show for its edited `files`, as the
+ * desktop's do: up to three, and past three the first two and a count of
+ * the rest.
+ */
+export function stepsChips(files: readonly string[]): { names: string[]; rest: number | undefined } {
+  const name = (path: string) => path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1) || path;
+  return files.length <= 3 ? { names: files.map(name), rest: undefined } : { names: files.slice(0, 2).map(name), rest: files.length - 2 };
 }
 
 /**

@@ -11,6 +11,8 @@ import { textOf, writeRender } from "../../../testing/renderTree";
 import { allByLabel, byLabel, isHost, press, render, rerender } from "../../../testing/render";
 import type { ChatPane } from "../chatModel";
 import { backgroundTask, FILE, paneFrom, snapshotEvent, state, stepItems, subagent, text, tool } from "../testing";
+import { ChatFileLinks } from "../chatFileLinks";
+import { ChatFilesContext } from "../markdown/ChatMarkdown";
 import { ChatView } from "./ChatView";
 
 // The replies' Copy buttons reach the clipboard, which is native.
@@ -141,9 +143,10 @@ describe("steps as one line (mobile-chat-mock.html, S2)", () => {
       ["4 steps", 0],
       ["· read 1 · ran 2 · edited 1 file", 1],
       ["· 1 failed", 0],
-      ["+3 −1", 0],
     ]);
     expect(parts.every((part) => part.props.numberOfLines === 1)).toBe(true);
+    const lines = view.root.find((node) => isHost(node, "Text") && !insideText(node) && said(node) === "+3 −1");
+    expect(styleOf(lines).flexShrink).toBe(0);
     writeRender("steps-folded", view.toJSON());
 
     press(line);
@@ -214,6 +217,70 @@ describe("steps as one line (mobile-chat-mock.html, S2)", () => {
     expect(textOf(view.toJSON())).toContain("Thinking… 0s 2 steps so far");
     rerender(view, chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped by the agent.")])));
     expect(textOf(view.toJSON())).toContain("3 steps so far Boxed output is hard-wrapped by the agent.");
+  });
+});
+
+// As on the desktop (apps/desktop-gpui/src/chat/view.rs, `tool_row` and the
+// group's chips): an edit opens its file's diff, and a closed line keeps the
+// files it edited in sight.
+describe("edits open their diff", () => {
+  function withFiles(pane: ChatPane) {
+    const edits: string[] = [];
+    const files = new ChatFileLinks(async () => "missing", vi.fn(), (path) => edits.push(path));
+    return { edits, element: <ChatFilesContext.Provider value={files}>{chat(pane)}</ChatFilesContext.Provider> };
+  }
+  const edit = (id: string, path: string) => tool(id, { kind: ChatToolKind.EDIT, title: "edit", detail: path, path, added: 2, removed: 1 });
+
+  it("An edit row is a button that opens its file's diff, not its full path", () => {
+    const { edits, element } = withFiles(idle([user("q"), edit("e", FILE), says("a")]));
+    const view = render(element);
+    const row = byLabel(view, `edit ${FILE}, +2 −1`);
+    expect(row.props.accessibilityRole).toBe("button");
+    expect(row.props.accessibilityState).toBeUndefined();
+    press(row);
+    expect(edits).toEqual([FILE]);
+    // It did not open under itself.
+    expect(textOf(view.toJSON()).split(FILE)).toHaveLength(1);
+  });
+
+  it("A closed line shows each edited file as a chip that opens its diff; open, it shows none", () => {
+    const { edits, element } = withFiles(idle([user("q"), ...stepItems(), edit("e2", "src/pane.rs"), says("a")]));
+    const view = render(element);
+    const chips = allByLabel(view, /^(links|pane)\.rs$/);
+    expect(chips.map((chip) => chip.props.accessibilityLabel)).toEqual(["links.rs", "pane.rs"]);
+    // Beside the line's button, not in it, so a screen reader reaches each chip.
+    expect(byLabel(view, /^5 steps/).findAll((node) => node.props.accessibilityLabel === "links.rs")).toHaveLength(0);
+    expect(textOf(view.toJSON())).toContain("· 1 failed links.rs pane.rs +5 −2");
+    press(chips[1]!);
+    expect(edits).toEqual(["src/pane.rs"]);
+    // The chip opened the diff, not the line.
+    expect(allByLabel(view, /^(run|read) /)).toHaveLength(0);
+
+    press(byLabel(view, /^5 steps/));
+    expect(allByLabel(view, /^(links|pane)\.rs$/)).toHaveLength(0);
+  });
+
+  it("Past three files the line shows two and how many more, which opens the line", () => {
+    const { element } = withFiles(idle([user("q"), edit("e1", "a/one.rs"), edit("e2", "a/two.rs"), edit("e3", "a/three.rs"), edit("e4", "a/four.rs"), says("a")]));
+    const view = render(element);
+    expect(allByLabel(view, /\.rs$/).map((chip) => chip.props.accessibilityLabel)).toEqual(["one.rs", "two.rs"]);
+    press(byLabel(view, "+2"));
+    expect(byLabel(view, /^4 steps/).props.accessibilityState).toEqual({ expanded: true });
+    expect(allByLabel(view, /^edit /)).toHaveLength(4);
+  });
+});
+
+describe("notices", () => {
+  it("A compaction's notice has its mark; any other notice is its text alone", () => {
+    const view = render(chat(idle([user("q"), text("c", ChatItemKind.NOTICE, "Context compacted (148k → 12k tokens)"), says("a"), text("n", ChatItemKind.NOTICE, "Interrupted")])));
+    // The marks drawn beside a notice's text, in the box that holds it.
+    const marks = (said: string) => {
+      let box = view.root.find((node) => isHost(node, "Text") && node.children.join("") === said).parent;
+      while (box && typeof box.type !== "string") box = box.parent;
+      return box?.findAll((node) => isHost(node, "Svg")).length;
+    };
+    expect(marks("Context compacted (148k → 12k tokens)")).toBe(1);
+    expect(marks("Interrupted")).toBe(0);
   });
 });
 

@@ -197,7 +197,7 @@ describe("ChatMarkdown", () => {
   it("opens a link to a path, and a path in code once the host has the file, by its name", async () => {
     const answers = new Map<string, ProbeAnswer>([["/home/me/tmp/pr-review.md", "exists"], ["src/none.rs", "missing"]]);
     const open = vi.fn();
-    const files = new ChatFileLinks(async (path) => answers.get(path) ?? "missing", open);
+    const files = new ChatFileLinks(async (path) => answers.get(path) ?? "missing", open, vi.fn());
     const source = "Doc: `/home/me/tmp/pr-review.md:3`, not `src/none.rs`; see [the join](src/links.rs:171) and `cargo test`.";
     const view = render(<ChatFilesContext.Provider value={files}><ChatMarkdown source={source} /></ChatFilesContext.Provider>);
     const links = () => view.root.findAll((node) => isHost(node, "Text") && typeof node.props.onPress === "function");
@@ -212,7 +212,7 @@ describe("ChatMarkdown", () => {
 
   it("does not ask about a path in a reply still being written", () => {
     const probe = vi.fn(async () => "exists" as ProbeAnswer);
-    const files = new ChatFileLinks(probe, vi.fn());
+    const files = new ChatFileLinks(probe, vi.fn(), vi.fn());
     render(<ChatFilesContext.Provider value={files}><ChatMarkdown source={"See `src/a.rs`"} streaming /></ChatFilesContext.Provider>);
     expect(probe).not.toHaveBeenCalled();
   });

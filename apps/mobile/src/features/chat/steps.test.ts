@@ -8,6 +8,7 @@ import {
   isDrawn,
   liveSteps,
   startedAt,
+  stepsChips,
   stepsCounts,
   stepsLabel,
   stepsLine,
@@ -87,7 +88,7 @@ describe("elapsed time", () => {
 describe("a group's line", () => {
   it("counts by kind in the desktop's words", () => {
     const steps = [read("r1"), read("r2"), run("c1"), of(ChatToolKind.SEARCH, "fn render_row"), edit("e1", "src/chat/view.rs", 84, 9), edit("e2", "src/chat/pane.rs", 36, 5), edit("e3", "src/chat/view.rs", 0, 0)];
-    expect(stepsCounts(steps)).toEqual({ counts: "read 2 · ran 1 · searched 1 · edited 2 files", failed: 0, added: 120, removed: 14 });
+    expect(stepsCounts(steps)).toEqual({ counts: "read 2 · ran 1 · searched 1 · edited 2 files", failed: 0, added: 120, removed: 14, files: ["src/chat/view.rs", "src/chat/pane.rs"] });
     // One of each: the singular.
     expect(stepsCounts([read("r1"), edit("e1", "a.rs", 1, 0)]).counts).toBe("read 1 · edited 1 file");
     // Edits that name no file are counted as edits.
@@ -98,6 +99,12 @@ describe("a group's line", () => {
     expect(stepsCounts([subagent("g1"), subagent("g2")]).counts).toBe("2 subagents");
   });
 
+  it("names up to three edited files as chips, and past three two and how many more", () => {
+    expect(stepsChips([])).toEqual({ names: [], rest: undefined });
+    expect(stepsChips(["src/view.rs", "src/pane.rs", "a/b.rs"])).toEqual({ names: ["view.rs", "pane.rs", "b.rs"], rest: undefined });
+    expect(stepsChips(["src/view.rs", "src/pane.rs", "a/b.rs", "c.rs"])).toEqual({ names: ["view.rs", "pane.rs"], rest: 2 });
+  });
+
   it("says thinking first and does not time it", () => {
     expect(stepsCounts([thought("t1"), read("r")]).counts).toBe("thought · read 1");
     expect(stepsCounts([thought("t1"), read("r"), thought("t2")]).counts).toBe("thought 2 times · read 1");
@@ -105,13 +112,13 @@ describe("a group's line", () => {
 
   it("counts a failed step, and not the lines of a failed edit", () => {
     const steps = [read("r"), run("c", ChatToolStatus.FAILED), edit("e", "src/view.rs", 10, 2, ChatToolStatus.FAILED), edit("f", "src/pane.rs", 3, 1)];
-    expect(stepsCounts(steps)).toEqual({ counts: "read 1 · ran 1 · edited 2 files", failed: 2, added: 3, removed: 1 });
+    expect(stepsCounts(steps)).toEqual({ counts: "read 1 · ran 1 · edited 2 files", failed: 2, added: 3, removed: 1, files: ["src/view.rs", "src/pane.rs"] });
   });
 
   it("reads as title, counts, failures and lines; while live, the count so far and no kinds", () => {
     const steps = [read("r"), run("c1"), edit("e", FILE, 3, 1), run("c2", ChatToolStatus.FAILED)];
-    expect(stepsLine(steps, false)).toEqual({ title: "4 steps", counts: "read 1 · ran 2 · edited 1 file", failed: "1 failed", added: 3, removed: 1, label: "4 steps, 1 failed, read 1 · ran 2 · edited 1 file" });
-    expect(stepsLine(steps, true)).toEqual({ title: "4 steps so far", counts: "", failed: "1 failed", added: 3, removed: 1, label: "4 steps so far, 1 failed" });
+    expect(stepsLine(steps, false)).toEqual({ title: "4 steps", counts: "read 1 · ran 2 · edited 1 file", failed: "1 failed", added: 3, removed: 1, files: [FILE], label: "4 steps, 1 failed, read 1 · ran 2 · edited 1 file" });
+    expect(stepsLine(steps, true)).toEqual({ title: "4 steps so far", counts: "", failed: "1 failed", added: 3, removed: 1, files: [FILE], label: "4 steps so far, 1 failed" });
     expect(stepsLine([read("a"), read("b"), read("c")], false)).toMatchObject({ title: "3 steps", counts: "read 3", failed: "", label: "3 steps, read 3" });
   });
 
