@@ -58,6 +58,14 @@ describe("the steps so far", () => {
     expect(stepsSoFar([user("u"), run("a"), subagent("g", { status: ChatToolStatus.RUNNING })], WORKING)).toBe(2);
   });
 
+  it("goes on past a message queued while a step runs, and does not count it", () => {
+    const queued = text("q", ChatItemKind.USER, "Also check the docs.", { queued: true });
+    expect(stepsSoFar([user("u"), run("a"), run("b", ChatToolStatus.RUNNING), queued], WORKING)).toBe(2);
+    expect(stepsSoFar([user("u"), run("a"), queued, run("b")], WORKING)).toBe(2);
+    // Once read, it is a message like any other.
+    expect(stepsSoFar([user("u"), run("a"), { ...queued, queued: false }, run("b")], WORKING)).toBe(1);
+  });
+
   it("is worded as the desktop words it", () => {
     expect(stepsLabel(1, true)).toBe("1 step so far");
     expect(stepsLabel(7, true)).toBe("7 steps so far");

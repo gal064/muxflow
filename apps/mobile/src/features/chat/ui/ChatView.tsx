@@ -63,6 +63,10 @@ export interface ChatViewProps {
   onStop: () => void;
   /** Stop was pressed and the turn has not stopped yet. */
   stopping: boolean;
+  /** A message waits behind the turn: Stop has it answered now, and says Send now. */
+  sendsNow?: boolean;
+  /** Send now was pressed and the message is not read yet: it is off until then. */
+  sendingNow?: boolean;
   /** Stop was pressed for a background task. A promise that rejects says the host refused. */
   onStopTask: (taskId: string) => Promise<void> | void;
   onAnswer: (answer: PendingAnswer) => void;
@@ -241,7 +245,8 @@ export function ChatView(props: ChatViewProps) {
           onStop={props.onStop}
           sending={props.busy}
           sideQuestion={!props.retryingReplacement && props.editing === undefined && sideQuestion(pane?.catalog, props.draft) !== undefined}
-          stopping={props.stopping || !usable || !hasCurrentSnapshot(pane)}
+          sendsNow={props.sendsNow}
+          stopping={props.stopping || props.sendingNow === true || !usable || !hasCurrentSnapshot(pane)}
           waiting={pending !== undefined}
           working={working}
         />

@@ -8,6 +8,7 @@ import {
   newChatPane,
   sideQuestion,
   slashMatches,
+  stopAction,
   usageFraction,
   usageLabel,
   withDictation,
@@ -226,5 +227,25 @@ describe("context usage", () => {
     const unknownWindow = { ...pane, state: state({ usage: { usedTokens: 12_000n, windowTokens: 0n } }) };
     expect(usageLabel(unknownWindow)).toBe("12k");
     expect(usageFraction(unknownWindow)).toBeUndefined();
+  });
+});
+
+describe("what Stop does (the desktop's Escape)", () => {
+  const working = (items = chatItems()) => paneFrom([snapshotEvent(5n, items, { state: state({ turn: ChatTurnState.WORKING }) })]);
+  const queued = text("q", ChatItemKind.USER, "Also check the docs.", { queued: true });
+
+  it("stops the agent when no message waits", () => {
+    expect(stopAction(working(), false)).toBe("interrupt");
+    expect(stopAction(undefined, false)).toBe("interrupt");
+  });
+
+  it("has a queued message answered now instead", () => {
+    expect(stopAction(working([...chatItems(), queued]), false)).toBe("sendNow");
+    expect(stopAction(working([...chatItems(), { ...queued, queued: false }]), false)).toBe("interrupt");
+  });
+
+  it("does nothing more once Stop was pressed", () => {
+    expect(stopAction(working(), true)).toBe("none");
+    expect(stopAction(working([...chatItems(), queued]), true)).toBe("none");
   });
 });

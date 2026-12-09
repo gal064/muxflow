@@ -387,14 +387,22 @@ const TimelineItem = memo(function TimelineItem({ item, canEdit, onEdit, onHold,
   // The same hold for what scrolls sideways inside the reply, which answers its own touches.
   const hold = useMemo(() => ({ onLongPress: () => onHold(item), delayMs: HOLD_MS }), [item, onHold]);
   switch (item.kind) {
-    case ChatItemKind.USER:
-      return (
+    case ChatItemKind.USER: {
+      const bubble = (
         <UserBubble marked={marked} onEdit={canEdit ? () => onEdit(item) : undefined} onHold={() => onHold(item)}>
           <AttachmentChips attachments={item.attachments} onLongPress={() => onHold(item)} withText={item.text !== ""} />
           {/* Not selectable in place: a hold opens the message's sheet, where Select text is. */}
           {item.text === "" && item.attachments.length > 0 ? null : <Text style={styles.userText}>{item.text}</Text>}
         </UserBubble>
       );
+      // Sent while a step runs: the agent reads it when the step ends, and until then the message says so.
+      return item.queued ? (
+        <>
+          {bubble}
+          <Text accessibilityLabel="Queued until the current step ends" style={styles.queued}>Queued · read after the current step</Text>
+        </>
+      ) : bubble;
+    }
     case ChatItemKind.ASSISTANT:
       // A hold anywhere on the reply opens its sheet. It is not one element to
       // a screen reader, which still reads the reply piece by piece and
@@ -503,6 +511,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   userPending: { opacity: 0.6 },
+  queued: { alignSelf: "flex-end", color: colors.chromeFaint, fontSize: chatText.meta, marginTop: 3 },
   // The message being edited, or the one whose sheet is open.
   userMarked: { backgroundColor: colors.accentWash, borderColor: colors.accent },
   userText: { color: colors.chromeInkStrong, fontSize: chatText.body, lineHeight: chatText.bodyLine },
