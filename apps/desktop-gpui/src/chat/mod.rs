@@ -32,12 +32,18 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use desktop_core::connection::chat::{
     ChatAction, ChatAgentMode, ChatRequest, ChatResponse, ChatUsage,
 };
-use gpui_kit::{AnyElement, App, Entity, Global, KeyBinding, Pixels, Window, actions};
+use gpui_kit::{
+    AnyElement, App, BorrowAppContext, Entity, Global, KeyBinding, Pixels, Window, actions,
+};
 use tmux_control::Pane;
 
 use crate::{
@@ -61,6 +67,56 @@ pub const CONTEXT: &str = "Chat";
 /// Whether `pane` is drawn as a chat.
 pub fn is_chat(pane: &Pane) -> bool {
     !pane.chat_adapter_id.is_empty()
+}
+
+/// The chat panes a person is watching as their terminal instead. Switching
+/// a pane's view is not switching the pane: the host still says it runs an
+/// agent, and the window still keeps its chat open at the host, so the
+/// toggle goes both ways at once. In memory only: a restart shows every
+/// chat as its chat.
+#[derive(Default)]
+pub struct TerminalPins(HashSet<(String, String)>);
+
+impl Global for TerminalPins {}
+
+impl TerminalPins {
+    fn key(server_identity: &str, pane_id: &str) -> (String, String) {
+        (server_identity.to_owned(), pane_id.to_owned())
+    }
+
+    /// Whether `pane` stays in the terminal view while its chat lives.
+    pub fn pinned(&self, server_identity: &str, pane_id: &str) -> bool {
+        self.0.contains(&Self::key(server_identity, pane_id))
+    }
+
+    /// The terminal view takes the pane from its chat, or the chat takes it
+    /// back. True afterwards means the pane stays a terminal.
+    pub fn toggle(&mut self, server_identity: &str, pane_id: &str) -> bool {
+        let key = Self::key(server_identity, pane_id);
+        if self.0.remove(&key) {
+            false
+        } else {
+            self.0.insert(key);
+            true
+        }
+    }
+}
+
+/// Whether `pane` is mounted as a chat now: the wire's truth, minus a view
+/// pin. Without a known tmux server nothing is pinned: a chat is of one, and
+/// a mount has no reason to ask about another's pane ids.
+pub fn shows_as_chat(pane: &Pane, server_identity: Option<&str>, cx: &App) -> bool {
+    is_chat(pane)
+        && server_identity.is_none_or(|server| {
+            !cx.try_global::<TerminalPins>()
+                .is_some_and(|pins| pins.pinned(server, &pane.id))
+        })
+}
+
+/// Swaps one pane's chat and terminal view, whoever asks: a pill over the
+/// pane, or the command palette. The surface watching the pane redraws it.
+pub fn toggle_view(server_identity: &str, pane_id: &str, cx: &mut App) -> bool {
+    cx.update_global(|pins: &mut TerminalPins, _| pins.toggle(server_identity, pane_id))
 }
 
 /// Which chat a pane holds: its host's profile, its tmux server, its pane.
@@ -458,6 +514,7 @@ fn publish(controller: &Entity<ConnectionController>, cx: &mut App) {
 /// Called once from [`crate::features::init`].
 pub fn init(cx: &mut App) {
     cx.set_global(AgentModes::default());
+    cx.set_global(TerminalPins::default());
     // Below whatever is open inside the chat: a field, a menu or a popover
     // takes Escape first, and the chat has it only when they leave it.
     cx.bind_keys([KeyBinding::new("escape", Escape, Some(CONTEXT))]);

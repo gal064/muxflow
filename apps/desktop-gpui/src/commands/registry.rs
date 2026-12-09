@@ -127,7 +127,7 @@ const SOURCE_CONTROL: &str = "Source control";
 /// take Ctrl+D (EOF) or Ctrl+E (end-of-line), or collide with another binding,
 /// the Linux default is Ghostty's instead.
 #[rustfmt::skip]
-pub static COMMANDS: [CommandDefinition; 89] = [
+pub static COMMANDS: [CommandDefinition; 90] = [
     command("commands.show", "Show command palette", APPLICATION).keys("Meta+Shift+P", "Ctrl+Shift+P"),
     command("workspaces.switch", "Quick Open…", APPLICATION).keys("Meta+P", "Ctrl+P"),
     command("shortcuts.configure", "Configure keyboard shortcuts", APPLICATION),
@@ -181,6 +181,9 @@ pub static COMMANDS: [CommandDefinition; 89] = [
     command("pane.resizeDown", "Resize pane down", PANE).linux_keys("Ctrl+Shift+ArrowDown").mutates().requires(Requires::Pane),
     // Ctrl+E is readline's end-of-line; Ghostty's Ctrl+Shift+Enter instead.
     command("pane.zoom", "Toggle pane zoom", PANE).keys("Meta+E", "Ctrl+Shift+Enter").mutates().requires(Requires::Pane),
+    // One face of the pane that runs an agent or the other: its conversation
+    // or the CLI drawing it. View state only, so it is never frozen.
+    command("pane.toggleChatView", "Toggle chat and terminal view", PANE).requires(Requires::Pane),
     command("pane.close", "Close pane…", PANE).mutates().requires(Requires::Pane).destructive(),
     // On Linux Ctrl+C is also the interrupt: see `keymap::shortcut_disposition`.
     command("terminal.copy", "Copy terminal selection", TERMINAL).keys("Meta+C", "Ctrl+C").requires(Requires::Pane).native_fallback(),
@@ -261,6 +264,9 @@ pub struct CommandContext {
     pub pinned_only: bool,
     /// Whether there is a document to dock beside the terminal, or one to return.
     pub can_toggle_dock: bool,
+    /// Whether the active pane runs an agent whose chat and terminal views
+    /// the pane can be switched between.
+    pub pane_runs_agent: bool,
     /// Whether the active pane holds a selection Linux Ctrl+C should copy.
     pub has_terminal_selection: bool,
     /// Row commands the row surfaces publish for their current rows.
@@ -308,6 +314,9 @@ pub fn command_available(command: &CommandDefinition, context: &CommandContext) 
         "window.moveRight" => !window_frozen && context.can_move_tab_right,
         "session.moveLeft" => context.can_move_session_up,
         "session.moveRight" => context.can_move_session_down,
+        // A pane shows one face of its agent at a time; the command is the
+        // thing to run exactly while a running agent is on screen to switch.
+        "pane.toggleChatView" => context.pane_runs_agent,
         _ => true,
     }
 }
@@ -333,9 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_lists_71_and_hides_only_the_positional_selectors() {
-        assert_eq!(COMMANDS.len(), 89);
-        assert_eq!(palette_commands().count(), 71);
+    fn the_palette_lists_72_and_hides_only_the_positional_selectors() {
+        assert_eq!(COMMANDS.len(), 90);
+        assert_eq!(palette_commands().count(), 72);
         for command in COMMANDS.iter().filter(|command| command.palette_hidden) {
             assert!(
                 command.id.starts_with("workspace.select") || command.id.starts_with("tab.select"),
@@ -391,6 +400,31 @@ mod tests {
         assert!(!command_available(by_id("session.moveLeft"), &context));
         context.can_move_session_up = true;
         assert!(command_available(by_id("session.moveLeft"), &context));
+    }
+
+    #[test]
+    fn offers_the_view_toggle_only_while_the_pane_runs_an_agent() {
+        assert!(!command_available(
+            by_id("pane.toggleChatView"),
+            &connected()
+        ));
+        let agent = CommandContext {
+            pane_runs_agent: true,
+            ..connected()
+        };
+        assert!(command_available(by_id("pane.toggleChatView"), &agent));
+        // A view swap of a pane that is already there: never frozen.
+        let frozen = CommandContext {
+            can_mutate: false,
+            ..agent
+        };
+        assert!(command_available(by_id("pane.toggleChatView"), &frozen));
+        // And never without the pane itself.
+        let no_pane = CommandContext {
+            has_pane: false,
+            ..frozen
+        };
+        assert!(!command_available(by_id("pane.toggleChatView"), &no_pane));
     }
 
     #[test]

@@ -92,6 +92,7 @@ const SHELL_COMMANDS: &[CommandId] = &[
     "pane.resizeUp",
     "pane.resizeDown",
     "pane.zoom",
+    "pane.toggleChatView",
     "pane.close",
     "focus.back",
     "focus.forward",
@@ -150,6 +151,7 @@ pub(super) struct ContextFields {
     can_move_tab_right: bool,
     pinned_only: bool,
     can_toggle_dock: bool,
+    pane_runs_agent: bool,
 }
 
 impl ContextFields {
@@ -166,6 +168,7 @@ impl ContextFields {
         context.can_move_tab_right = self.can_move_tab_right;
         context.pinned_only = self.pinned_only;
         context.can_toggle_dock = self.can_toggle_dock;
+        context.pane_runs_agent = self.pane_runs_agent;
     }
 }
 
@@ -223,6 +226,13 @@ impl Workspaces {
             can_move_tab_right: can_move_tab(false),
             pinned_only: self.pinned_only,
             can_toggle_dock: selected.is_some() || view.docked.is_some(),
+            // The faces of one pane: the toggle is the pane's, so a document
+            // tab over it takes the command away with the pane.
+            pane_runs_agent: selected.is_none()
+                && view
+                    .active_pane
+                    .as_ref()
+                    .is_some_and(|pane| !pane.chat_adapter_id.is_empty()),
         };
         if self.context.as_ref() != Some(&fields) {
             commands::update_context(cx, |context| fields.apply(context));
@@ -916,6 +926,21 @@ pub fn run(
                     ..TmuxAction::new(ActionKind::ZoomPane)
                 };
                 send(this, action, cx);
+            }
+        }
+        "pane.toggleChatView" => {
+            // The face of the pane, not the pane: nothing goes to the host.
+            let Some(pane) = subject.pane.filter(|pane| !pane.chat_adapter_id.is_empty()) else {
+                return;
+            };
+            let Some(server) = subject.scope.server_identity.clone() else {
+                return;
+            };
+            crate::chat::toggle_view(&server, &pane.id, cx);
+            // The window whose surface draws the pane redraws it.
+            let surface = this.read(cx).terminal.as_ref().and_then(|s| s.upgrade());
+            if let Some(surface) = surface {
+                surface.update(cx, |surface, cx| surface.view_mode_toggled(window, cx));
             }
         }
         _ => {}
