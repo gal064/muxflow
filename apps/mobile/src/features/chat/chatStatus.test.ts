@@ -34,6 +34,14 @@ describe("what the agent is doing", () => {
     expect(doing([thought("r", true), user("u")])).toBe("Working…");
   });
 
+  it("is not stopped by a message queued while a step runs", () => {
+    const queued = text("q", ChatItemKind.USER, "Also check the docs.", { queued: true });
+    expect(doing([user("u"), run("t", ChatToolStatus.RUNNING), queued, queued])).toBe("Running cargo test…");
+    expect(doing([user("u"), thought("r", true), queued])).toBe("Thinking…");
+    // Once read, it ends the steps before it.
+    expect(doing([run("t", ChatToolStatus.RUNNING), { ...queued, queued: false }])).toBe("Working…");
+  });
+
   it("waits on its subagents when nothing else runs, wherever they started", () => {
     expect(doing([agent("s1")])).toBe("Waiting on 1 subagent…");
     expect(doing([agent("s1"), says("a"), agent("s2")])).toBe("Waiting on 2 subagents…");
@@ -129,6 +137,9 @@ describe("the status line", () => {
     expect(chatStatus(pane([user("u"), run("a"), thought("r", true)]), clock, false)).toEqual({ label: "Thinking…", since: 1_000, steps: "1 step so far" });
     expect(chatStatus(pane([user("u"), run("a"), thought("r")]), clock, false)).toEqual({ label: "Working…", since: 1_000, steps: "2 steps so far" });
     expect(chatStatus(pane([user("u"), agent("s")]), clock, false)).toEqual({ label: "Waiting on 1 subagent…", since: 1_000, steps: "1 step so far" });
+    // A message queued while a step runs leaves the line on that step and its count.
+    const queued = text("q", ChatItemKind.USER, "Also check the docs.", { queued: true });
+    expect(chatStatus(pane([user("u"), run("a"), run("b", ChatToolStatus.RUNNING), queued]), clock, false)).toEqual({ label: "Running cargo test…", since: 1_000, steps: "2 steps so far" });
   });
 
   it("does not show while idle, nor while the turn waits on the user", () => {

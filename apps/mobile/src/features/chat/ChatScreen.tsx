@@ -24,7 +24,7 @@ import { targetParam } from "./chatDiff";
 import { chatFileLinks } from "./chatFileLinks";
 import { ChatFilesContext } from "./markdown/ChatMarkdown";
 import { sendWithFiles, useAttachments } from "./attach/useAttachments";
-import { sideQuestion, slashMatches, turnOf, withDictation, withPickedCommand } from "./chatModel";
+import { sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
 import { ChatView } from "./ui/ChatView";
@@ -37,6 +37,8 @@ import { useReplyDraft } from "./useReplyDraft";
 const FORK_PANE_WAIT_MS = 3_000;
 /** A Stop the host has not answered, with the turn still working, is Stop again after this long. */
 const STOP_WAIT_MS = 10_000;
+/** After Send now, Stop stays off this long once the message is read: a double tap does not stop the turn. */
+const SEND_NOW_SETTLE_MS = 1_000;
 
 export interface ChatScreenProps {
   paneId: string;
@@ -227,9 +229,40 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     const timer = setTimeout(() => setStopping(false), STOP_WAIT_MS);
     return () => clearTimeout(timer);
   }, [stopping]);
+  // With a message queued, Stop has it answered now and the turn goes on:
+  // nothing is stopping. Send now is off until the message is read, the host
+  // refuses, or no answer comes: on Codex a second one would stop the turn
+  // that answers it.
+  const action = stopAction(pane, stopping);
+  const sendsNow = action === "sendNow";
+  const [sendingNow, setSendingNow] = useState(false);
+  useEffect(() => {
+    if (sendsNow || !sendingNow) return undefined;
+    // Read: Stop comes back where Send now was, so it stays off a moment
+    // longer and the second tap of a double tap does not stop the turn.
+    const timer = setTimeout(() => setSendingNow(false), SEND_NOW_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [sendingNow, sendsNow]);
+  useEffect(() => {
+    if (!sendingNow) return undefined;
+    const timer = setTimeout(() => setSendingNow(false), STOP_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [sendingNow]);
   const stop = useCallback(() => {
     // A press the host has not answered yet is not sent twice.
-    if (stopping) return;
+    if (action === "none" || sendingNow) return;
+    if (action === "sendNow") {
+      setSendingNow(true);
+      void run(async () => {
+        try {
+          await chatClient.sendNow(paneId);
+        } catch (error) {
+          setSendingNow(false);
+          throw error;
+        }
+      });
+      return;
+    }
     setStopping(true);
     void run(async () => {
       try {
@@ -239,10 +272,10 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         throw error;
       }
     });
-  }, [paneId, run, stopping]);
+  }, [action, paneId, run, sendingNow]);
 
   const leaveVoiceMode = useCallback(() => setVoiceMode(paneId, false), [paneId]);
-  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping, onStop: stop, onKeyboard: leaveVoiceMode, dictate });
+  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping: stopping || sendingNow, sendsNow, onStop: stop, onKeyboard: leaveVoiceMode, dictate });
 
   // A refusal is said as a toast, and passed on so the task's row can be stopped again.
   const stopTask = useCallback(async (taskId: string) => {
@@ -314,6 +347,8 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
           onStopTask={stopTask}
           onVoiceMode={(on) => setVoiceMode(paneId, on)}
           pane={pane}
+          sendsNow={sendsNow}
+          sendingNow={sendingNow}
           stopping={stopping}
           title={title}
           agent={agent ? { adapterId: agent.adapterId, finished: markState(agent) === "done" } : undefined}

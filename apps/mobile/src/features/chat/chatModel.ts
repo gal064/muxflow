@@ -252,6 +252,16 @@ export function turnOf(pane: ChatPane | undefined): ChatTurnState {
   return pane?.state?.turn ?? ChatTurnState.UNSPECIFIED;
 }
 
+/**
+ * What Stop does, as the desktop's Escape: nothing more once Stop was
+ * pressed; while a message waits behind the turn, has it answered now,
+ * ending nothing the agent runs; otherwise stops the agent.
+ */
+export function stopAction(pane: ChatPane | undefined, stopping: boolean): "none" | "sendNow" | "interrupt" {
+  if (stopping) return "none";
+  return pane?.items.some((item) => item.queued) ? "sendNow" : "interrupt";
+}
+
 export function currentModel(pane: ChatPane | undefined): ChatModel | undefined {
   const id = pane?.state?.options?.model;
   return id ? pane?.catalog?.models.find((model) => model.id === id) : undefined;

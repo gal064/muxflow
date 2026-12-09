@@ -32,6 +32,8 @@ export interface ComposerProps {
   onStop: () => void;
   /** Stop was pressed and the turn has not stopped yet: it is off until then. */
   stopping?: boolean;
+  /** A message waits behind the turn: Stop has it answered now, and says Send now. */
+  sendsNow?: boolean;
   /** The field took the focus. */
   onFocus?: (() => void) | undefined;
   /** The field itself, for whoever has to focus it: starting an edit does. */
@@ -63,7 +65,7 @@ export interface ComposerAttach {
 
 /** The reply field: text, the mic, and Send, which is Stop while the agent works. */
 export function Composer(props: ComposerProps) {
-  const { draft, onDraft, commands, onPickCommand, working, canSendMidTurn, waiting, sideQuestion, disabled, sending, editing, onCancelEdit, onSend, onStop, stopping = false, onFocus, mic } = props;
+  const { draft, onDraft, commands, onPickCommand, working, canSendMidTurn, waiting, sideQuestion, disabled, sending, editing, onCancelEdit, onSend, onStop, stopping = false, sendsNow = false, onFocus, mic } = props;
   const hasText = draft.trim() !== "";
   const attach = props.attach;
   // A side question goes alone: the files wait for the next message.
@@ -121,15 +123,15 @@ export function Composer(props: ComposerProps) {
           {mic ? <ComposerMic dictation={dictation} disabled={disabled} on={mic.on} onTap={mic.onTap} sendRefusal={dictationRefusal} /> : null}
           {working && !editing ? (
             <Pressable
-              accessibilityLabel="Stop"
+              accessibilityLabel={sendsNow ? "Send now" : "Stop"}
               accessibilityRole="button"
               accessibilityState={{ disabled: stopping }}
               disabled={stopping}
               hitSlop={6}
               onPress={onStop}
-              style={({ pressed }) => [styles.send, styles.stop, stopping && styles.disabled, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.send, sendsNow ? styles.sendNow : styles.stop, stopping && styles.disabled, pressed && styles.pressed]}
             >
-              <View style={styles.stopGlyph} />
+              {sendsNow ? <Text {...fixedChromeText} numberOfLines={1} style={styles.sendNowLabel}>Send now</Text> : <View style={styles.stopGlyph} />}
             </Pressable>
           ) : null}
           {showSend ? (
@@ -194,6 +196,9 @@ const styles = StyleSheet.create({
   sendEmpty: { backgroundColor: colors.chromeRaised },
   stop: { backgroundColor: colors.danger },
   stopGlyph: { backgroundColor: colors.chromeInkStrong, borderRadius: 2, height: 11, width: 11 },
+  // Send now ends nothing: it is not the danger colour, and says what it does.
+  sendNow: { backgroundColor: colors.chromeBg, borderColor: colors.accent, borderWidth: 1, paddingHorizontal: 10, width: "auto" },
+  sendNowLabel: { color: colors.accent, fontSize: typeScale.meta, fontWeight: "600" },
   disabled: { opacity: 0.4 },
   boxDisabled: { opacity: 0.55 },
   pressed: { opacity: 0.75 },

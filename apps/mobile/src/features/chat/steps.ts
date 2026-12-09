@@ -48,22 +48,28 @@ export function isDrawn(item: ChatItem, turn: ChatTurnState): boolean {
   }
 }
 
-/** Where the run of steps at the end of `items` starts: after the newest message, reply text or notice. */
+/**
+ * Where the newest steps start: after the newest message, reply text or
+ * notice. A message queued while a step runs does not end them: the agent is
+ * still on the one before it (desktop `steps_start`).
+ */
 export function trailingRunStart(items: readonly ChatItem[]): number {
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (!isStep(items[index]!)) return index + 1;
+    const item = items[index]!;
+    if (!isStep(item) && !item.queued) return index + 1;
   }
   return 0;
 }
 
 /**
  * How many steps a turn in progress has drawn since its newest message, reply
- * text or notice: what the status line and the newest group's line both count.
+ * text or notice, a queued message aside: what the status line counts.
  */
 export function stepsSoFar(items: readonly ChatItem[], turn: ChatTurnState): number {
   let steps = 0;
   for (let index = trailingRunStart(items); index < items.length; index += 1) {
-    if (isDrawn(items[index]!, turn)) steps += 1;
+    const item = items[index]!;
+    if (isStep(item) && isDrawn(item, turn)) steps += 1;
   }
   return steps;
 }

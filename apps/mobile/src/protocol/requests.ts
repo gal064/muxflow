@@ -547,6 +547,11 @@ export function chatInterrupt(target: ChatTarget): Request {
   return chat(ChatAction.INTERRUPT, target);
 }
 
+/** CHAT_ACTION_SEND_NOW: has the messages queued behind the running turn answered now, ending no command or subagent. */
+export function chatSendNow(target: ChatTarget): Request {
+  return chat(ChatAction.SEND_NOW, target);
+}
+
 /** CHAT_ACTION_ANSWER: answers `ChatState.pending`, named by its `requestId`. */
 export function chatAnswer(target: ChatTarget, requestId: string, answer: MessageInitShape<typeof ChatAnswerSchema>): Request {
   return chat(ChatAction.ANSWER, target, { requestId, answer });
