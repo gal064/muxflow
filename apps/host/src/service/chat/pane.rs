@@ -176,11 +176,25 @@ pub(super) fn set(pane_id: &str, options: &[(&str, &str)]) -> anyhow::Result<()>
     run(command)
 }
 
+/// The options that clear a pane's chat tag. The swap's note ([`TERMINAL`])
+/// is not one of them: a chat is ended with a note set only while a swap is
+/// running, and such a pane must never show without its note between the
+/// end and the respawn.
+fn untag_options() -> Vec<(&'static str, &'static str)> {
+    TAG_OPTIONS
+        .into_iter()
+        .filter(|name| *name != TERMINAL)
+        .map(|name| (name, ""))
+        .collect()
+}
+
 /// Makes the pane a terminal again, with no title: the shell that follows
-/// the agent gives it its own.
+/// the agent gives it its own. A note that outlives a chat's end is one its
+/// later terminal keeps, which is what its value says; a conversion to chat
+/// sets the note away.
 pub(super) fn untag(pane_id: &str) {
     set_title(pane_id, "");
-    let _ = set(pane_id, &TAG_OPTIONS.map(|name| (name, "")));
+    let _ = set(pane_id, &untag_options());
 }
 
 /// Ends the chat in `pane_id` (`CHAT_ACTION_END`). Its `chat-pipe` is told to
@@ -465,6 +479,17 @@ pub(super) fn sweep(panes: &[tmux_control::Pane]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cleared_tag_keeps_the_swaps_terminal_note() {
+        let cleared: Vec<&str> = untag_options().into_iter().map(|(name, _)| name).collect();
+        // A swap marks the pane before the chat is ended, and the end must
+        // not bare the pane of that mark on its way out.
+        assert!(!cleared.contains(&TERMINAL));
+        for name in [ADAPTER, SOCKET, SESSION, REWOUND_TO, START, SIDE] {
+            assert!(cleared.contains(&name), "{name} must be cleared");
+        }
+    }
 
     #[test]
     fn the_pipe_an_end_stops_is_the_one_the_panes_line_runs() {

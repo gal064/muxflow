@@ -526,8 +526,11 @@ fn convert(candidate: &Candidate) {
             work.current_start(key, *sequence, *occurred_at, super::now_unix_millis())
                 .map_err(anyhow::Error::msg)?;
         }
+        // A pane the swap gave back as a terminal since this look began is
+        // none of ours: the young agent beneath it is the swap's own, and
+        // taking it for a chat would undo the swap the user just asked for.
         let current_tag = pane::read(&key.pane_id)
-            .filter(|tag| tag.adapter.is_empty())
+            .filter(|tag| tag.adapter.is_empty() && tag.terminal.is_empty())
             .context("the terminal pane was replaced")?;
         let current =
             find_agent(&processes, current_tag.pid, adapter_id).context("the agent exited")?;
@@ -857,6 +860,18 @@ pub(crate) fn to_terminal(key: &PaneKey, runtime: &ChatRuntime) -> Result<(), Ch
         }
         None => (None, tag.cwd.clone()),
     };
+    // The pane is a terminal the swap holds from here on, so note it before
+    // the chat is ended, and the end keeps that note: a look by Chat mode
+    // that read the pane between the end's clearing of its chat tag and the
+    // respawn below would find a plain pane, and its process scan - slow
+    // enough to still be running when the swap's own agent starts - would
+    // take that agent for a chat to start and undo the swap.
+    let held = if session.is_empty() {
+        pane::TERMINAL_NO_SESSION
+    } else {
+        &session
+    };
+    let _ = pane::set(&key.pane_id, &[(pane::TERMINAL, held)]);
     if let Err(error) = runtime.end(key) {
         if let Some(path) = &environment_path {
             let _ = std::fs::remove_file(path);
@@ -871,11 +886,6 @@ pub(crate) fn to_terminal(key: &PaneKey, runtime: &ChatRuntime) -> Result<(), Ch
             pane::interactive_line(Some(helper), Some(environment.as_path()), &argv)
         }
         _ => pane::interactive_line(None, None, &argv),
-    };
-    let held = if session.is_empty() {
-        pane::TERMINAL_NO_SESSION
-    } else {
-        &session
     };
     let respawned = pane::respawn(&key.pane_id, &cwd, &line, &[(pane::TERMINAL, held)]);
     if respawned.is_err() {
