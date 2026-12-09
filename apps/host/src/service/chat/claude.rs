@@ -460,7 +460,8 @@ pub(super) struct Reader {
     /// Tool-use IDs named by Claude's background Bash task IDs.
     background_task_rows: BTreeMap<String, String>,
     block: Option<Block>,
-    /// The item id of a thinking block that has started and has no item yet.
+    /// The id of the item a thinking block that has started and has no item
+    /// yet makes: the block's own, or its placeholder's under "updates".
     thinking: Option<String>,
     /// Thinking items that ended with no text, to be taken back.
     silent: Vec<v1::ChatItem>,
@@ -520,7 +521,15 @@ impl Reader {
             let id = format!("{message_id}:{index}");
             let mut item = match string(block, "type") {
                 "text" => items::text(id, Kind::Assistant, string(block, "text")),
-                "thinking" => items::text(id, Kind::Reasoning, string(block, "thinking")),
+                "thinking" => {
+                    let text = string(block, "thinking");
+                    let kind = if writes_updates(entry) && !text.is_empty() {
+                        Kind::Assistant
+                    } else {
+                        Kind::Reasoning
+                    };
+                    items::text(id, kind, text)
+                }
                 "tool_use" => {
                     let id = string(block, "id");
                     let name = string(block, "name");
@@ -537,6 +546,11 @@ impl Reader {
                 self.open.insert(item.id.clone(), item.clone());
             } else {
                 let streamed = self.open.remove(&item.id);
+                // The message that ends a block keeps the kind its stream
+                // gave it: it may not repeat `thinking_display`.
+                if let Some(streamed) = &streamed {
+                    item.kind = streamed.kind;
+                }
                 if self.thinking.as_deref() == Some(item.id.as_str()) {
                     self.thinking = None;
                 }
@@ -815,15 +829,18 @@ impl Reader {
         stopped
     }
 
-    /// Ends the thinking item `id` if it has said nothing: its block is over.
+    /// Ends the thinking item of block `id`, or its placeholder, if it has
+    /// said nothing: its block is over.
     fn end_thinking(&mut self, id: &str) {
-        if self.thinking.as_deref() == Some(id) {
-            self.thinking = None;
-        }
-        if self.open.get(id).is_some_and(is_silent_thinking)
-            && let Some(item) = self.open.remove(id)
-        {
-            self.silent.push(item);
+        for id in [id.to_owned(), thinking_placeholder(id)] {
+            if self.thinking.as_deref() == Some(id.as_str()) {
+                self.thinking = None;
+            }
+            if self.open.get(&id).is_some_and(is_silent_thinking)
+                && let Some(item) = self.open.remove(&id)
+            {
+                self.silent.push(item);
+            }
         }
     }
 }
@@ -832,6 +849,24 @@ impl Reader {
 /// thinks.
 fn is_silent_thinking(item: &v1::ChatItem) -> bool {
     item.kind == i32::from(Kind::Reasoning) && item.text.is_empty()
+}
+
+/// Whether the thinking `envelope` carries was made under the "updates"
+/// display: the API leaves the agent's reasoning out, and thinking with text
+/// is a progress update written for the user, to be shown as its reply text
+/// is. The stream says so in `thinking_display`, the session file in
+/// `thinkingDisplay` (2.1.337).
+fn writes_updates(envelope: &Value) -> bool {
+    string(envelope, "thinking_display") == "updates"
+        || string(envelope, "thinkingDisplay") == "updates"
+}
+
+/// The id of the item that says the agent thinks while the update-mode
+/// thinking block `id` streams no text. It is not the block's own id: should
+/// the block bring an update, the update is an item of another kind, and an
+/// item's kind never changes.
+fn thinking_placeholder(id: &str) -> String {
+    format!("{id}:thinking")
 }
 
 /// What a `user` entry's text is to the timeline.
@@ -1710,7 +1745,11 @@ impl Claude {
                     // Thinking is shown once there is some to show, or once
                     // the agent says that it thinks (`thinking_tokens`).
                     "thinking" => {
-                        self.reader.thinking = Some(id);
+                        self.reader.thinking = Some(if writes_updates(message) {
+                            thinking_placeholder(&id)
+                        } else {
+                            id
+                        });
                         return;
                     }
                     _ => return,
@@ -1748,6 +1787,21 @@ impl Claude {
                             index,
                             claimed: false,
                         });
+                        // An update-mode thinking block with text is an
+                        // update: it takes the place of the item that said
+                        // the agent thinks, as reply text.
+                        let kind = if kind == Kind::Reasoning && writes_updates(message) {
+                            let placeholder = thinking_placeholder(&id);
+                            if self.reader.thinking.as_deref() == Some(placeholder.as_str()) {
+                                self.reader.thinking = None;
+                            }
+                            if let Some(thinks) = self.reader.open.remove(&placeholder) {
+                                out.withdraw(thinks);
+                            }
+                            Kind::Assistant
+                        } else {
+                            kind
+                        };
                         let mut item = items::text(id.clone(), kind, text);
                         item.streaming = true;
                         item.at_unix_millis = super::now_unix_millis();
@@ -1766,7 +1820,8 @@ impl Claude {
 
     /// The first `thinking_tokens` of a thinking block that streams no text
     /// makes its item, empty, so the chat can say that the agent thinks. Text
-    /// that streams later goes into the same item.
+    /// that streams later goes into the same item, or, under "updates", into
+    /// an update that takes its place.
     fn thinking(&mut self, out: &mut Output) {
         let Some(id) = self.reader.thinking.take() else {
             return;

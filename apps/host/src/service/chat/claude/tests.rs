@@ -772,6 +772,157 @@ async fn thinking_with_no_text_behind_a_newer_item_is_ended_in_place() {
     assert_eq!((thinking.text.as_str(), thinking.streaming), ("", false));
 }
 
+/// A turn under Claude Code's default "updates" thinking display, as 2.1.337
+/// records it: `thinking_display` on `message_start`, on each thinking
+/// block's start and deltas, and on the `assistant` message of a lone
+/// thinking block. The text of `msg_u2`'s thinking deltas was written for
+/// this fixture, in the form Anthropic's streaming docs give a progress
+/// update: no recorded turn brought one on demand.
+const UPDATES: &str = include_str!("../fixtures/claude-updates.stream.jsonl");
+/// The same turn as the session file records it (`thinkingDisplay`).
+const UPDATES_FILE: &str = include_str!("../fixtures/claude-updates.session.jsonl");
+
+/// The kind, id and text of each item that is not a tool.
+fn spoken(items: &[v1::ChatItem]) -> Vec<(Kind, String, String)> {
+    items
+        .iter()
+        .filter(|item| item.tool.is_none())
+        .map(|item| {
+            (
+                Kind::try_from(item.kind).unwrap(),
+                item.id.clone(),
+                item.text.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Under "updates" the agent's reasoning never comes, and thinking with text
+/// is a progress update written for the user: it is reply text from its
+/// first words. Until then the block says that the agent thinks, under an id
+/// of its own, and that goes when the update comes or the block ends.
+#[tokio::test]
+async fn an_update_is_reply_text_and_thinking_without_one_goes() {
+    let mut lines = UPDATES.lines().peekable();
+    let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
+    replay.connect(&tag(SESSION, ""));
+
+    // A block that brings no update.
+    replay.play(&mut lines, "thinking_tokens");
+    assert_eq!(
+        spoken(&replay.client.items)[1..],
+        [(Kind::Reasoning, "msg_u1:0:thinking".into(), String::new())]
+    );
+    replay.play(&mut lines, "tool_result");
+    let ids: Vec<&str> = replay
+        .client
+        .items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(ids, [M1, "toolu_u1"]);
+
+    // A block that brings one.
+    replay.play(&mut lines, "thinking_tokens");
+    assert!(replay.client.item("msg_u2:0:thinking").is_some());
+    replay.play(&mut lines, "\"The command printed done.\"");
+    assert!(replay.client.item("msg_u2:0:thinking").is_none());
+    let update = replay.client.item("msg_u2:0").unwrap();
+    assert_eq!(
+        (
+            Kind::try_from(update.kind).unwrap(),
+            update.text.as_str(),
+            update.streaming
+        ),
+        (Kind::Assistant, "The command printed done.", true)
+    );
+    replay.play(&mut lines, "\"type\":\"result\"");
+    let ids: Vec<&str> = replay
+        .client
+        .items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(ids, [M1, "toolu_u1", "msg_u2:0", "toolu_u2", "msg_u3:0"]);
+    assert_eq!(
+        spoken(&replay.client.items)[1..],
+        [
+            (
+                Kind::Assistant,
+                "msg_u2:0".into(),
+                "The command printed done. Checking the date next.".into()
+            ),
+            (
+                Kind::Assistant,
+                "msg_u3:0".into(),
+                "It printed `done`, and the date.".into()
+            ),
+        ]
+    );
+    assert!(replay.client.items.iter().all(|item| !item.streaming));
+}
+
+/// The message that ends an update may come without `thinking_display`
+/// (the CLI does not promise it on every message): the update stays reply
+/// text, and ends.
+#[tokio::test]
+async fn an_update_ended_without_its_display_stays_reply_text() {
+    let ending = UPDATES
+        .lines()
+        .find(|line| line.contains("\"type\":\"assistant\"") && line.contains("Checking the date"))
+        .unwrap();
+    let stream = UPDATES.replace(
+        ending,
+        &ending.replace(",\"thinking_display\":\"updates\"", ""),
+    );
+    assert_ne!(stream, UPDATES);
+    let mut lines = stream.lines().peekable();
+    let mut replay = Replay::new(Claude::default(), ClaudeProvider.capabilities());
+    replay.connect(&tag(SESSION, ""));
+    replay.play(&mut lines, "\"type\":\"result\"");
+    let update = replay.client.item("msg_u2:0").unwrap();
+    assert_eq!(
+        (
+            Kind::try_from(update.kind).unwrap(),
+            update.text.as_str(),
+            update.streaming
+        ),
+        (
+            Kind::Assistant,
+            "The command printed done. Checking the date next.",
+            false
+        )
+    );
+}
+
+/// Read back from the session file, an update is reply text where it was
+/// said, and thinking with no text leaves nothing.
+#[test]
+fn an_update_read_back_is_reply_text() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), UPDATES_FILE).unwrap();
+    let history = history::load(home.path(), SESSION, "");
+    let ids: Vec<&str> = history.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, [M1, "toolu_u1", "msg_u2:0", "toolu_u2", "msg_u3:0"]);
+    assert_eq!(
+        spoken(&history.items)[1..],
+        [
+            (
+                Kind::Assistant,
+                "msg_u2:0".into(),
+                "The command printed done. Checking the date next.".into()
+            ),
+            (
+                Kind::Assistant,
+                "msg_u3:0".into(),
+                "It printed `done`, and the date.".into()
+            ),
+        ]
+    );
+}
+
 /// A session started under a name (`--name`, as a fork is) goes by it, not by
 /// what is said in it.
 #[tokio::test]
