@@ -90,6 +90,9 @@ pub(in crate::service::chat) struct Client {
     pub(in crate::service::chat) items: Vec<v1::ChatItem>,
     /// How many snapshots have replaced what it held.
     pub(in crate::service::chat) snapshots: usize,
+    /// What the provider's capabilities say about rewinding: user messages
+    /// are marked `rewindable` to match, either way.
+    pub(in crate::service::chat) rewind: bool,
 }
 
 impl Client {
@@ -218,7 +221,10 @@ impl Client {
             .unwrap_or_else(|| panic!("{:#?}", self.outline()));
         assert_eq!(user.kind, i32::from(v1::ChatItemKind::User));
         assert_eq!(user.text, text);
-        assert!(user.rewindable);
+        assert_eq!(
+            user.rewindable, self.rewind,
+            "the message is marked as the capabilities say rewinding is"
+        );
         let answer = self
             .after(id)
             .iter()
@@ -358,6 +364,7 @@ pub(in crate::service::chat) struct Replay<D: Dialect> {
 
 impl<D: Dialect + Wire> Replay<D> {
     pub(in crate::service::chat) fn new(dialect: D, capabilities: v1::ChatCapabilities) -> Self {
+        let rewind = capabilities.rewind;
         let directory = tempfile::tempdir().unwrap();
         let shared: Shared<D> = Arc::default();
         let provider = Arc::new(Played {
@@ -379,6 +386,7 @@ impl<D: Dialect + Wire> Replay<D> {
             change: Some(Change::Snapshot(snapshot)),
         });
         client.snapshots = 0;
+        client.rewind = rewind;
         let actions = provider.actions.lock().unwrap().take().unwrap();
         Self {
             runtime,

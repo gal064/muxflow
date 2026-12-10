@@ -43,15 +43,6 @@ const OPTIONS: &[(&[&str], Takes)] = &[
     (&["--port"], Takes::One),
     (&["--hostname"], Takes::One),
     (&["--continue"], Takes::Nothing),
-    (&["--help"], Takes::Nothing),
-    (&["--version"], Takes::Nothing),
-];
-
-/// First words that make `opencode` something other than the TUI this chats
-/// with: a server, a subcommand, or the minimal interface.
-const SUBCOMMANDS: &[&str] = &[
-    "acp", "serve", "auth", "upgrade", "unstable", "models", "agent", "mcp", "db", "export",
-    "import", "stats", "web", "help",
 ];
 
 pub(super) struct OpenCodeProvider;
@@ -94,13 +85,9 @@ impl ChatProvider for OpenCodeProvider {
 
     fn launch(&self, arguments: &[String], _resumed: Option<&str>) -> Option<Launch> {
         let read = Arguments::read(arguments, OPTIONS)?;
-        let positional: Vec<&str> = read.positional.iter().map(String::as_str).collect();
-        if positional.iter().any(|word| SUBCOMMANDS.contains(word)) {
-            return None;
-        }
-        // A project directory as the first word is the terminal's own; the
-        // chat reads no positionals.
-        if !positional.is_empty() {
+        // Any positional is the terminal's own: a subcommand, or a project
+        // directory. The chat reads none of them.
+        if !read.positional.is_empty() {
             return None;
         }
         let resume = match read.value("--session") {
@@ -130,12 +117,11 @@ impl ChatProvider for OpenCodeProvider {
         })
     }
 
-    fn terminal_options(&self, options: &v1::ChatOptions) -> Vec<String> {
-        let mut arguments = Vec::new();
-        if !options.model.is_empty() {
-            arguments.extend(["--model".to_owned(), options.model.clone()]);
-        }
-        arguments
+    fn terminal_options(&self, _options: &v1::ChatOptions) -> Vec<String> {
+        // The TUI takes no model flag (unlike `opencode run`): it carries
+        // the model through its session, so a `--model` here is rejected and
+        // the program prints its help instead of starting. Nothing to pass.
+        Vec::new()
     }
 }
 
@@ -177,7 +163,8 @@ impl Held {
         item.attachments = self.attachments.iter().map(Attached::wire).collect();
         item.at_unix_millis = super::now_unix_millis();
         item.queued = queued;
-        item.rewindable = !queued;
+        // Not `rewindable`: the capabilities say the agent has no revert, so
+        // marking a message rewound-able would offer what cannot be done.
         item
     }
 }
@@ -194,6 +181,9 @@ struct Steered {
 struct AgentRow {
     /// The child session's id, which is the row's item id.
     ended: bool,
+    /// The child's last word on its own state: `completed`, `failed`, or
+    /// `interrupted`, and empty while it runs.
+    status: String,
     tool_uses: u32,
 }
 
@@ -215,7 +205,9 @@ pub(super) struct OpenCode {
     stop_wanted: bool,
     state: v1::ChatState,
     pending: VecDeque<Pending>,
-    reported_blocked: bool,
+    /// The lifecycle hook last reported for this session, so each phase
+    /// change is reported once, on the edge.
+    reported_hook: Option<&'static str>,
     config_options: Vec<Value>,
     commands: Vec<v1::ChatCommand>,
     models: Vec<v1::ChatModel>,
@@ -275,7 +267,7 @@ impl Dialect for OpenCode {
         self.stop_wanted = false;
         self.loading = false;
         self.replayed.clear();
-        self.reported_blocked = false;
+        self.reported_hook = None;
         self.state.connection = Connection::Connecting.into();
         self.state.native_session_id.clone_from(&self.session);
         self.publish_state(out);
@@ -344,6 +336,7 @@ impl Dialect for OpenCode {
                 }
                 self.stop_wanted = true;
                 self.notify("session/cancel", json!({"sessionId": self.session}), out);
+                self.cancel_pending(out);
                 Ok(())
             }
             SessionCommand::SendNow => {
@@ -353,6 +346,7 @@ impl Dialect for OpenCode {
                 if self.turn.is_some() {
                     self.stop_wanted = true;
                     self.notify("session/cancel", json!({"sessionId": self.session}), out);
+                    self.cancel_pending(out);
                     Ok(())
                 } else if let Some(held) = self.held.front().cloned() {
                     self.held.pop_front();
@@ -387,7 +381,7 @@ impl Dialect for OpenCode {
         self.ready = false;
         self.turn = None;
         self.finalize_open(out);
-        self.reported_blocked = false;
+        self.reported_hook = None;
         self.state.connection = Connection::Connecting.into();
         self.publish_state(out);
     }
@@ -445,6 +439,9 @@ impl OpenCode {
                 }
                 Asked::Prompt => {
                     self.turn = None;
+                    // As when the turn answers: its pending requests died
+                    // with it, cards and all.
+                    self.pending.clear();
                     self.finalize_open(out);
                     self.notice(out, message);
                     self.after_turn(false, out);
@@ -613,14 +610,35 @@ impl OpenCode {
     }
 
     fn config_options_opened(&mut self, result: Value, out: &mut Out<Job>) {
-        self.config_options = result
+        let options = result
             .get("configOptions")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        self.apply_config_options(&options, out);
+    }
+
+    /// The session changed its own options mid-conversation. OpenCode
+    /// rewrites the list on its own (a cold `session/new` names models the
+    /// warm cache drops), so the catalog follows the newest word instead of
+    /// offering a model the session no longer has.
+    fn config_option_update(&mut self, update: &Value, out: &mut Out<Job>) {
+        let Some(options) = update.get("configOptions").and_then(Value::as_array) else {
+            return;
+        };
+        self.apply_config_options(options, out);
+        // The shown model may have moved with the list, and the state is
+        // where the chat reads it from.
+        self.publish_state(out);
+    }
+
+    /// Takes the session's word on its options: the model list and the shown
+    /// model follow it, settling any optimistic change.
+    fn apply_config_options(&mut self, options: &[Value], out: &mut Out<Job>) {
+        self.config_options = options.to_vec();
         self.models.clear();
         let mut model = String::new();
-        for option in &self.config_options {
+        for option in options {
             if option.get("id").and_then(Value::as_str) != Some("model") {
                 continue;
             }
@@ -629,8 +647,8 @@ impl OpenCode {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            if let Some(options) = option.get("options").and_then(Value::as_array) {
-                for choice in options {
+            if let Some(choices) = option.get("options").and_then(Value::as_array) {
+                for choice in choices {
                     let Some(id) = choice.get("value").and_then(Value::as_str) else {
                         continue;
                     };
@@ -680,7 +698,7 @@ impl OpenCode {
     ) -> Result<(), ChatError> {
         if text.is_empty() && attachments.is_empty() {
             return Err(ChatError::new(
-                "chat_message_duplicate",
+                "chat_invalid_request",
                 "The message is empty.",
             ));
         }
@@ -739,6 +757,9 @@ impl OpenCode {
             Asked::Prompt,
             out,
         );
+        // The turn runs from here: the state and the sidebar's report of it
+        // follow the request, not the agent's first word.
+        self.publish_state(out);
     }
 
     /// The message as ACP content blocks.
@@ -772,6 +793,10 @@ impl OpenCode {
     /// `session/prompt` answered: the turn ended.
     fn prompt_answered(&mut self, result: Value, out: &mut Out<Job>) {
         self.turn = None;
+        // The turn is over, so any request it was waiting on is dead even if
+        // the agent's own withdrawal has not arrived: the card goes with it
+        // rather than outliving the turn it belongs to.
+        self.pending.clear();
         let stopped = self.stop_wanted;
         self.stop_wanted = false;
         self.finalize_open(out);
@@ -780,6 +805,23 @@ impl OpenCode {
             self.notice(out, "Interrupted");
         }
         self.after_turn(stopped, out);
+    }
+
+    /// Answers the requests the agent still waits on with the ACP's cancelled
+    /// outcome and takes their cards back: a turn being cancelled has no
+    /// question left to put to the user.
+    fn cancel_pending(&mut self, out: &mut Out<Job>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        for pending in self.pending.drain(..) {
+            out.send(
+                json!({"jsonrpc": "2.0", "id": pending.id,
+                       "result": {"outcome": {"outcome": "cancelled"}}})
+                .to_string(),
+            );
+        }
+        self.publish_state(out);
     }
 
     /// What follows the turn that ended: the steered message that never joined
@@ -881,9 +923,6 @@ impl OpenCode {
             json!({"action": "accept", "content": Value::Object(content)})
         };
         out.send(json!({"jsonrpc": "2.0", "id": pending.id, "result": result}).to_string());
-        if self.pending.is_empty() {
-            self.reported_blocked = false;
-        }
         self.publish_state(out);
         Ok(())
     }
@@ -942,9 +981,6 @@ impl OpenCode {
                 };
                 if let Some(position) = self.pending.iter().position(|pending| &pending.id == id) {
                     self.pending.remove(position);
-                    if self.pending.is_empty() {
-                        self.reported_blocked = false;
-                    }
                     self.publish_state(out);
                 }
             }
@@ -973,6 +1009,7 @@ impl OpenCode {
             "tool_call" => self.tool_call(update, out),
             "tool_call_update" => self.tool_call_update(update, out),
             "plan" => self.plan_update(update, out),
+            "config_option_update" => self.config_option_update(update, out),
             "available_commands_update" => {
                 let Some(commands) = update.get("availableCommands").and_then(Value::as_array)
                 else {
@@ -1161,7 +1198,8 @@ impl OpenCode {
                 if ended {
                     row.ended = true;
                 }
-                let mut item = agent_row(child, title, ended, row.tool_uses);
+                row.status = status.to_owned();
+                let mut item = agent_row(child, title, status, row.tool_uses);
                 item.at_unix_millis = super::now_unix_millis();
                 if fresh {
                     out.publish(Change::Item(item));
@@ -1181,7 +1219,7 @@ impl OpenCode {
                 {
                     row.tool_uses += 1;
                 }
-                let mut item = agent_row(child, title, row.ended, row.tool_uses);
+                let mut item = agent_row(child, title, &row.status, row.tool_uses);
                 item.at_unix_millis = super::now_unix_millis();
                 out.publish(Change::Updated(item));
             }
@@ -1246,31 +1284,54 @@ impl OpenCode {
         self.state.pane_id = out.pane_id().to_owned();
         self.state.adapter_id = ADAPTER_ID.to_owned();
         out.publish(Change::State(self.state.clone()));
-        // The pane runs `opencode acp`, which loads no TUI plugin: the
-        // synthetic hooks are what the agents sidebar hears. The names must be
-        // ones the adapter maps: `PermissionRequest` is the one it reads as
-        // Blocked (a `PreToolUse` name would land as Unknown and the card would
-        // never show), and `Stop` closes the turn.
-        let blocked = turn == Turn::Waiting;
-        if blocked != self.reported_blocked && !self.session.is_empty() {
-            self.reported_blocked = blocked;
-            let payload = if blocked {
-                json!({"hook_event_name": "PermissionRequest"})
-            } else if turn == Turn::Idle {
-                json!({"hook_event_name": "Stop"})
-            } else {
-                json!({"hook_event_name": "PostToolUse"})
+        // The pane runs `opencode acp`, which loads no TUI plugin: these
+        // synthetic hooks are the only thing the agents sidebar and History
+        // hear. Each phase change is reported once, on the edge, under a name
+        // the adapter's table maps (anything else lands as Unknown), carrying
+        // the session id History lists agents by. `PermissionRequest` is the
+        // one read as Blocked; `Stop` closes the turn.
+        if self.ready && !self.session.is_empty() {
+            let event = match turn {
+                Turn::Waiting => Some("PermissionRequest"),
+                Turn::Working => Some(if self.reported_hook == Some("PermissionRequest") {
+                    // The card was answered or withdrawn: the turn goes
+                    // on with the work it stopped for.
+                    "PostToolUse"
+                } else {
+                    "UserPromptSubmit"
+                }),
+                Turn::Idle => Some(
+                    if matches!(self.reported_hook, None | Some("SessionStart")) {
+                        "SessionStart"
+                    } else {
+                        "Stop"
+                    },
+                ),
+                // The three phases above are all the dialect publishes.
+                _ => None,
             };
-            let mut payload = payload;
-            payload["session_id"] = Value::String(self.session.clone());
-            out.report(payload);
+            if let Some(event) = event.filter(|event| Some(*event) != self.reported_hook) {
+                self.reported_hook = Some(event);
+                out.report(json!({
+                    "hook_event_name": event,
+                    "session_id": self.session,
+                }));
+            }
         }
     }
 }
 
-/// One subagent's row, whole.
-fn agent_row(child: &str, title: &str, ended: bool, tool_uses: u32) -> v1::ChatItem {
-    let status = if ended { Status::Ok } else { Status::Running };
+/// One subagent's row, whole. `status` is the child's own last word: empty
+/// while it runs, then `completed`, `failed`, or `interrupted`. A child the
+/// interrupt caught shows as failed: it did not finish, and a row that reads
+/// as success would claim it did.
+fn agent_row(child: &str, title: &str, status: &str, tool_uses: u32) -> v1::ChatItem {
+    let ended = matches!(status, "completed" | "failed" | "interrupted");
+    let tool_status = match status {
+        "completed" => Status::Ok,
+        "failed" | "interrupted" => Status::Failed,
+        _ => Status::Running,
+    };
     v1::ChatItem {
         id: child.to_owned(),
         kind: Kind::Tool.into(),
@@ -1278,7 +1339,7 @@ fn agent_row(child: &str, title: &str, ended: bool, tool_uses: u32) -> v1::ChatI
             kind: ToolKind::Subagent.into(),
             title: "agent".to_owned(),
             detail: title.to_owned(),
-            status: status.into(),
+            status: tool_status.into(),
             activity: if ended {
                 "done".to_owned()
             } else {
@@ -1440,6 +1501,15 @@ fn apply_tool_update(item: &mut v1::ChatItem, update: &Value) -> bool {
         tool.output_truncated = output.chars().count() > 16 * 1024;
         tool.output_preview = bounded;
         changed = true;
+    } else if update.get("status").and_then(Value::as_str) == Some("failed") {
+        // A failed call says why under `rawOutput.error`, where its
+        // `content` can be bare: the row shows the reason, not nothing.
+        if let Some(error) = update.pointer("/rawOutput/error").and_then(Value::as_str) {
+            let bounded: String = error.chars().take(16 * 1024).collect();
+            tool.output_truncated = error.chars().count() > 16 * 1024;
+            tool.output_preview = bounded;
+            changed = true;
+        }
     }
     changed
 }

@@ -126,6 +126,16 @@ fn open_bare(replay: &mut Replay<OpenCode>) {
     open(replay, "ses_t", "opencode/flint-v1.1-free");
 }
 
+/// The lifecycle hook names reported so far, in order: the one thread the
+/// agents sidebar and History hear.
+fn reported(replay: &Replay<OpenCode>) -> Vec<&str> {
+    replay
+        .reports
+        .iter()
+        .map(|report| report["hook_event_name"].as_str().expect("a hook name"))
+        .collect()
+}
+
 // --- the command line -------------------------------------------------------
 
 #[test]
@@ -149,16 +159,33 @@ fn a_terminal_start_is_read_into_what_its_chat_starts_with() {
         launch(&["--model", "x"]).expect("a model is kept").model,
         "x"
     );
-    // A server, a subcommand, or a directory of the terminal's own: not a chat.
+    // A server, a subcommand, help, or a directory of the terminal's own:
+    // not a chat. `--help` and `--version` are the terminal's, not the
+    // chat's: reading them as a launch would turn `opencode --help` into a
+    // conversation that never was.
     for words in [
         &["acp"][..],
         &["serve"],
         &["auth", "login"],
         &["--bogus"],
+        &["--help"],
+        &["--version"],
         &["/work"],
     ] {
         assert!(launch(words).is_none(), "{words:?} stays a terminal");
     }
+}
+
+#[test]
+fn a_terminal_resume_offers_no_model_flag() {
+    // The TUI takes no `--model` (its help lists none): a resume that
+    // carries one is rejected, and the program prints its help instead of
+    // starting. The model rides in the session, not the command line.
+    let options = v1::ChatOptions {
+        model: "opencode/flint-v1.1-free".to_owned(),
+        ..Default::default()
+    };
+    assert!(OpenCodeProvider.terminal_options(&options).is_empty());
 }
 
 #[test]
@@ -292,6 +319,42 @@ fn a_command_runs_and_shows_what_it_returned() {
 }
 
 #[test]
+fn a_failed_call_shows_why_under_its_own_word() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+
+    replay.send("u1", "Run the thing");
+    replay.agent(
+        &update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "name": "shell",
+            "title": "shell",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {"command": "the-thing"}
+        }))
+        .to_string(),
+    );
+    // A failed call's reason sits under `rawOutput.error`, where its
+    // `content` can be bare.
+    replay.agent(
+        &update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "failed",
+            "rawOutput": {"error": "The user dismissed this question"}
+        }))
+        .to_string(),
+    );
+
+    let row = replay.client.item("call_1").expect("the tool row");
+    let tool = row.tool.as_ref().expect("a tool row");
+    assert_eq!(tool.status, i32::from(Status::Failed));
+    assert_eq!(tool.output_preview, "The user dismissed this question");
+}
+
+#[test]
 fn a_stopped_turn_leaves_what_it_said() {
     let mut replay = replay();
     open_bare(&mut replay);
@@ -370,6 +433,20 @@ fn a_permission_card_blocks_the_turn_and_names_the_command() {
             .to_string(),
     );
     replay.client.assert_settled();
+    // The whole arc is heard, not just the card: the session opening, the
+    // prompt, the card, the work going on once it was granted, and the
+    // turn's end. Reporting only the card left the record without a turn
+    // state and History without its stop.
+    assert_eq!(
+        reported(&replay),
+        [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "PostToolUse",
+            "Stop"
+        ]
+    );
 }
 
 #[test]
@@ -414,6 +491,153 @@ fn a_withdrawn_permission_takes_the_card_back() {
     );
     // The turn was running and still is: withdrawing a card does not end it.
     assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+}
+
+#[test]
+fn an_interrupt_answers_the_card_and_clears_it() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+
+    replay.send("u1", "Run sleep 30");
+    replay.agent(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "ses_t",
+                "toolCall": {
+                    "toolCallId": "call_1",
+                    "name": "shell",
+                    "title": "sleep 30",
+                    "kind": "execute",
+                    "status": "pending",
+                    "rawInput": {"command": "sleep 30"}
+                },
+                "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]
+            }
+        })
+        .to_string(),
+    );
+    assert!(replay.client.state.pending.is_some());
+
+    replay
+        .command(SessionCommand::Interrupt)
+        .expect("the running turn is stopped");
+    // ACP: the cancel answers the request the agent still waits on with a
+    // cancelled outcome, and the card goes with it. No answer is left to
+    // send against a request that is already dead.
+    assert!(
+        replay
+            .written
+            .iter()
+            .any(|written| written["id"] == json!(0)
+                && written["result"]["outcome"]["outcome"] == "cancelled"),
+        "{:?}",
+        replay.written
+    );
+    assert!(replay.client.state.pending.is_none());
+
+    // The agent concedes the cancel: the turn ends interrupted.
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "id": "@session/prompt", "result": {"stopReason": "cancelled"}})
+            .to_string(),
+    );
+    replay.client.assert_settled();
+    assert!(replay.client.state.pending.is_none());
+}
+
+#[test]
+fn a_turn_that_ends_takes_its_card_with_it() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+
+    replay.send("u1", "Run sleep 30");
+    replay.agent(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "ses_t",
+                "toolCall": {
+                    "toolCallId": "call_1",
+                    "name": "shell",
+                    "title": "sleep 30",
+                    "kind": "execute",
+                    "status": "pending",
+                    "rawInput": {"command": "sleep 30"}
+                },
+                "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]
+            }
+        })
+        .to_string(),
+    );
+
+    // The turn ends without the agent withdrawing its request: the card
+    // still goes, rather than outliving the turn it belongs to.
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "id": "@session/prompt", "result": {"stopReason": "end_turn"}})
+            .to_string(),
+    );
+    replay.client.assert_settled();
+    assert!(replay.client.state.pending.is_none());
+}
+
+#[test]
+fn a_plain_turn_reports_the_lifecycle_the_sidebar_hears() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    // The session opening is reported with the id History lists agents by:
+    // without a report carrying it, the record has no native session and
+    // History never lists the conversation.
+    assert_eq!(reported(&replay), ["SessionStart"]);
+    assert_eq!(replay.reports[0]["session_id"], "ses_t");
+
+    replay.send("u1", "What are teas, if not leaves?");
+    assert_eq!(reported(&replay), ["SessionStart", "UserPromptSubmit"]);
+
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "id": "@session/prompt", "result": {"stopReason": "end_turn"}})
+            .to_string(),
+    );
+    replay.client.assert_settled();
+    // The turn's end closes the record, and a second turn opens new edges.
+    assert_eq!(
+        reported(&replay),
+        ["SessionStart", "UserPromptSubmit", "Stop"]
+    );
+
+    replay.send("u2", "And coffee?");
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "id": "@session/prompt", "result": {"stopReason": "end_turn"}})
+            .to_string(),
+    );
+    replay.client.assert_settled();
+    assert_eq!(
+        reported(&replay),
+        [
+            "SessionStart",
+            "UserPromptSubmit",
+            "Stop",
+            "UserPromptSubmit",
+            "Stop"
+        ]
+    );
+}
+
+#[test]
+fn an_empty_message_is_refused_as_invalid() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    let error = replay
+        .command(SessionCommand::Send {
+            text: String::new(),
+            item_id: "u1".to_owned(),
+            attachments: Vec::new(),
+        })
+        .expect_err("an empty message is refused");
+    assert_eq!(error.code, "chat_invalid_request");
 }
 
 #[test]
@@ -592,6 +816,60 @@ fn a_refused_model_set_is_rolled_back() {
     assert_eq!(options.model, "opencode/flint-v1.1-free");
 }
 
+#[test]
+fn a_model_list_update_replaces_what_the_chat_offers() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    assert_eq!(
+        replay
+            .client
+            .catalog
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["opencode/flint-v1.1-free", "archpro/Qwen3.8-Flash-Next"]
+    );
+
+    // OpenCode rewrites the list on its own: a cold `session/new` names
+    // models the warm cache drops. The catalog follows the newest word
+    // instead of offering a model the session no longer has.
+    replay.agent(
+        &update(json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "archpro/Qwen3.8-Flash-Next",
+                    "options": [
+                        {"value": "archpro/Qwen3.8-Flash-Next", "name": "archpro / Qwen3.8 Flash Next"}
+                    ]
+                }
+            ]
+        }))
+        .to_string(),
+    );
+    assert_eq!(
+        replay
+            .client
+            .catalog
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["archpro/Qwen3.8-Flash-Next"]
+    );
+    // The shown model moved with the list, and the state is where the chat
+    // reads it from.
+    assert_eq!(
+        replay.client.state.options.clone().expect("options").model,
+        "archpro/Qwen3.8-Flash-Next"
+    );
+}
+
 // --- opening a conversation that already has one ----------------------------
 
 #[test]
@@ -695,4 +973,53 @@ fn a_loaded_session_shows_the_history_it_replays() {
     );
     // Nothing the replay carried is left streaming or running.
     replay.client.assert_settled();
+}
+
+// --- the subagent rows -------------------------------------------------------
+
+#[test]
+fn a_child_row_shows_how_its_child_ended() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "method": "opencode/session/child_update",
+                "params": {"childSessionId": "child_run", "title": "general",
+                           "type": "status", "status": "running"}})
+        .to_string(),
+    );
+    let row = replay.client.item("child_run").expect("the running child");
+    assert_eq!(
+        row.tool.as_ref().expect("a tool row").status,
+        i32::from(Status::Running)
+    );
+
+    // A child the interrupt caught did not finish: a row that read as
+    // success would claim it did.
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "method": "opencode/session/child_update",
+                "params": {"childSessionId": "child_run", "title": "general",
+                           "type": "status", "status": "interrupted"}})
+        .to_string(),
+    );
+    let row = replay.client.item("child_run").expect("the stopped child");
+    assert_eq!(
+        row.tool.as_ref().expect("a tool row").status,
+        i32::from(Status::Failed)
+    );
+
+    replay.agent(
+        &json!({"jsonrpc": "2.0", "method": "opencode/session/child_update",
+                "params": {"childSessionId": "child_done", "title": "general",
+                           "type": "status", "status": "completed"}})
+        .to_string(),
+    );
+    let row = replay
+        .client
+        .item("child_done")
+        .expect("the finished child");
+    assert_eq!(
+        row.tool.as_ref().expect("a tool row").status,
+        i32::from(Status::Ok)
+    );
 }
