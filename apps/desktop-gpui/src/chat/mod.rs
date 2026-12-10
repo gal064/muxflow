@@ -32,18 +32,12 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::HashMap,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use desktop_core::connection::chat::{
     ChatAction, ChatAgentMode, ChatRequest, ChatResponse, ChatUsage,
 };
-use gpui_kit::{
-    AnyElement, App, Entity, Global, KeyBinding, Pixels, Window, actions,
-};
+use gpui_kit::{AnyElement, App, Entity, Global, KeyBinding, Pixels, Window, actions};
 use tmux_control::Pane;
 
 use crate::{
