@@ -19,7 +19,7 @@ use std::{
 use serde_json::Value;
 use tmux_agent_protocol::v1::{self, ChatItemKind as Kind};
 
-use super::{Reader, Said, said};
+use super::{Reader, Said, said, taken_mid_turn};
 use crate::service::chat::items::{self, string};
 
 /// How much of the end of a session's file is read first. A conversation
@@ -353,6 +353,12 @@ fn read_chain(
                 item.at_unix_millis = items::unix_millis(string(entry, "timestamp"));
                 items.push(item);
             }
+            "attachment" => {
+                if let Some(item) = taken_mid_turn(entry) {
+                    reader.drop_woken();
+                    items.push(item);
+                }
+            }
             "system" if string(entry, "subtype") == "compact_boundary" => {
                 // The session's record names its fields in camel case.
                 let text = super::compacted(&entry["compactMetadata"]);
@@ -447,7 +453,9 @@ struct Recorded {
 }
 
 /// The entry `uuid` as the session's file last records it, `None` when it
-/// does not.
+/// does not. A message taken mid-turn is recorded under an id of the
+/// record's own, and is found by the one it was sent with: see
+/// [`taken_mid_turn`].
 fn recorded(file: &Path, uuid: &str) -> Option<Recorded> {
     let file = std::fs::File::open(file).ok()?;
     let mut found = None;
@@ -463,7 +471,9 @@ fn recorded(file: &Path, uuid: &str) -> Option<Recorded> {
         let Ok(value) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        if string(&value, "uuid") == uuid && value["isSidechain"].as_bool() != Some(true) {
+        let named =
+            string(&value, "uuid") == uuid || string(&value["attachment"], "source_uuid") == uuid;
+        if named && value["isSidechain"].as_bool() != Some(true) {
             // The last record of it is the one that counts.
             found = Some(Recorded {
                 parent: value["parentUuid"].as_str().map(str::to_owned),

@@ -4046,3 +4046,117 @@ async fn a_subagent_ending_as_the_users_turn_starts_wakes_the_agent_after_it() {
         ],
     );
 }
+
+/// The user sends a message while the agent runs the first of two commands,
+/// and the agent takes it in before the second. Once the turn is over the
+/// user sends another, which starts a turn of its own.
+const QUEUED: (&str, &str) = (
+    include_str!("../fixtures/claude-queued.stream.jsonl"),
+    include_str!("../fixtures/claude-queued.session.jsonl"),
+);
+
+/// The user's messages, by id and text, and whether each can be gone back to.
+fn sent_by_user(items: &[v1::ChatItem]) -> Vec<(&str, &str, bool)> {
+    items
+        .iter()
+        .filter(|item| item.kind == i32::from(Kind::User))
+        .map(|item| (item.id.as_str(), item.text.as_str(), item.rewindable))
+        .collect()
+}
+
+/// A message taken into the turn that runs shows where the agent took it, live
+/// and read back, under the id it was sent with, and cannot be gone back to.
+#[tokio::test]
+async fn a_message_taken_mid_turn_is_kept_and_cannot_be_gone_back_to() {
+    let expected = [
+        (
+            "44dbb35c-2407-4fde-881c-45ad8fa5fc7d",
+            "Run the bash command `sleep 15; echo first`",
+            true,
+        ),
+        (
+            "6a8f9359-d2a4-4f4a-9819-d461ff392972",
+            "Also tell me the word BANANA in your final reply.",
+            false,
+        ),
+        (
+            "74e03fc3-17c7-4237-b47e-498ac516e372",
+            "Thanks. Say OK.",
+            true,
+        ),
+    ];
+    let replay = played_live(QUEUED.0);
+    replay.client.assert_settled();
+    let read = read_back(QUEUED.0, QUEUED.1);
+    for items in [&replay.client.items, &read] {
+        let said = sent_by_user(items);
+        assert_eq!(said.len(), expected.len(), "{said:#?}");
+        for ((id, text, rewindable), (want_id, start, want_rewindable)) in said.iter().zip(expected)
+        {
+            assert_eq!((*id, *rewindable), (want_id, want_rewindable));
+            assert!(text.starts_with(start), "{text}");
+        }
+        // Between the command it came during and the one after it.
+        let at = |id: &str| items.iter().position(|item| item.id == id).unwrap();
+        let taken = at(expected[1].0);
+        let commands: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.tool.is_some())
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(commands.len(), 2, "{items:#?}");
+        assert!(commands[0] < taken && taken < commands[1], "{items:#?}");
+    }
+}
+
+/// Only what the user sent is shown of what the agent was given mid-turn: a
+/// subagent's report and a task's notice are not. A message's images are kept.
+#[test]
+fn only_the_users_own_messages_taken_mid_turn_are_shown() {
+    let queued = |attachment: Value| {
+        json!({"type": "attachment", "uuid": "e", "timestamp": "2026-12-10T02:38:05.515Z",
+            "attachment": attachment})
+    };
+    let from_tui = queued(json!({"type": "queued_command", "prompt": [
+        {"type": "text", "text": "Look at this."},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0K"}},
+    ], "source_uuid": "s", "commandMode": "prompt", "origin": {"kind": "human"}}));
+    let item = taken_mid_turn(&from_tui).unwrap();
+    assert_eq!(
+        (item.id.as_str(), item.text.as_str()),
+        ("s", "Look at this.")
+    );
+    assert_eq!(item.attachments.len(), 1);
+    assert!(!item.rewindable);
+    let report = queued(
+        json!({"type": "queued_command", "prompt": "<agent-message from=\"a1\">done</agent-message>",
+        "source_uuid": "r", "commandMode": "prompt", "isMeta": true,
+        "origin": {"kind": "peer", "from": "a1"}}),
+    );
+    assert!(taken_mid_turn(&report).is_none());
+    let notice = queued(
+        json!({"type": "queued_command", "prompt": "<task-notification></task-notification>",
+        "source_uuid": "n", "commandMode": "task-notification", "origin": {"kind": "task-notification"}}),
+    );
+    assert!(taken_mid_turn(&notice).is_none());
+}
+
+/// A reply's fork is cut before the user's next message, which may be one
+/// taken mid-turn: the cut is the step before it, the command's result.
+#[test]
+fn a_fork_is_cut_before_a_message_taken_mid_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    let session = recorded_session(QUEUED.0);
+    std::fs::write(project.join(format!("{session}.jsonl")), QUEUED.1).unwrap();
+    assert_eq!(
+        history::message_before(
+            home.path(),
+            &session,
+            "6a8f9359-d2a4-4f4a-9819-d461ff392972"
+        ),
+        Some(Some("ac69a65f-bcd1-495b-bc9c-3ada4fc747e4".to_owned()))
+    );
+}
