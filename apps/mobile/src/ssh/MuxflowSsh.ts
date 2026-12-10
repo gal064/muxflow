@@ -20,6 +20,7 @@ export type SshCloseReason =
   | "hostKeyNotTrusted"
   | "hostKeyMismatch"
   | "authFailed"
+  | "noKey"
   | "connectFailed"
   | "exited"
   | "closedByClient"
@@ -98,6 +99,7 @@ const CLOSE_REASONS: ReadonlySet<string> = new Set<SshCloseReason>([
   "hostKeyNotTrusted",
   "hostKeyMismatch",
   "authFailed",
+  "noKey",
   "connectFailed",
   "exited",
   "closedByClient",
