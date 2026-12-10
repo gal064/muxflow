@@ -24,6 +24,7 @@ import {
   chatSetOptions,
   chatSideFork,
   chatStopTask,
+  chatToTerminal,
   type ChatTarget,
 } from "../../protocol/requests";
 import { applyChatEvent, applyOlderPage, hasCurrentSnapshot, newChatPane, newClientMessageId, type ChatPane, type OlderPage, type OutgoingAttachment, type OutgoingMessage } from "./chatModel";
@@ -383,6 +384,16 @@ export class ChatClient {
   // ---- commands ----------------------------------------------------------------
 
   /** Sends `text`; it shows at once and is replaced by the host's own item. */
+  /**
+   * TO_TERMINAL: ends the chat and starts the agent's own interactive program
+   * in its pane, resumed on the conversation. The pane stops being a chat;
+   * the host's snapshot closes this client's pane.
+   */
+  async toTerminal(paneId: string): Promise<void> {
+    const pane = this.requirePane(paneId);
+    await this.request(chatToTerminal(this.target(pane)));
+  }
+
   /**
    * Sends `text`; it shows at once and is replaced by the host's own item. A
    * refusal throws and takes it off screen. A lost answer does not throw: the

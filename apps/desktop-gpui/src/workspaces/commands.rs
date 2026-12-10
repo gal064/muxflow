@@ -92,6 +92,7 @@ const SHELL_COMMANDS: &[CommandId] = &[
     "pane.resizeUp",
     "pane.resizeDown",
     "pane.zoom",
+    "pane.toggleChatView",
     "pane.close",
     "focus.back",
     "focus.forward",
@@ -150,6 +151,7 @@ pub(super) struct ContextFields {
     can_move_tab_right: bool,
     pinned_only: bool,
     can_toggle_dock: bool,
+    pane_runs_agent: bool,
 }
 
 impl ContextFields {
@@ -166,6 +168,7 @@ impl ContextFields {
         context.can_move_tab_right = self.can_move_tab_right;
         context.pinned_only = self.pinned_only;
         context.can_toggle_dock = self.can_toggle_dock;
+        context.pane_runs_agent = self.pane_runs_agent;
     }
 }
 
@@ -223,6 +226,20 @@ impl Workspaces {
             can_move_tab_right: can_move_tab(false),
             pinned_only: self.pinned_only,
             can_toggle_dock: selected.is_some() || view.docked.is_some(),
+            // The faces of one pane: the toggle is the pane's, so a document
+            // tab over it takes the command away with the pane. A terminal
+            // counts once the host sees a chat-capable agent running in it.
+            pane_runs_agent: selected.is_none()
+                && view.active_pane.as_ref().is_some_and(|pane| {
+                    !pane.chat_adapter_id.is_empty()
+                        || view.scope.as_ref().is_some_and(|scope| {
+                            crate::chat::agent_can_chat_in_pane(
+                                &scope.host_profile_id,
+                                &pane.id,
+                                cx,
+                            )
+                        })
+                }),
         };
         if self.context.as_ref() != Some(&fields) {
             commands::update_context(cx, |context| fields.apply(context));
@@ -916,6 +933,36 @@ pub fn run(
                     ..TmuxAction::new(ActionKind::ZoomPane)
                 };
                 send(this, action, cx);
+            }
+        }
+        "pane.toggleChatView" => {
+            // A real swap, both ways: the host ends the chat and runs the
+            // agent's own CLI, or makes the agent running in the pane one.
+            let Some(pane) = subject.pane else { return };
+            let Some(server) = subject.scope.server_identity.clone() else {
+                return;
+            };
+            if !pane.chat_adapter_id.is_empty() {
+                // The chat face is mounted in this window's surface, which
+                // holds the pane's chat; the swap goes through it.
+                let pane_id = pane.id.clone();
+                let swapped = this
+                    .read(cx)
+                    .terminal
+                    .as_ref()
+                    .and_then(|surface| surface.upgrade())
+                    .is_some_and(|surface| {
+                        surface.update(cx, |surface, cx| {
+                            surface.swap_pane_to_terminal(&pane_id, cx)
+                        })
+                    });
+                if !swapped {
+                    this.update(cx, |this, cx| {
+                        this.report("That chat is not on this window's screen.", cx)
+                    });
+                }
+            } else {
+                crate::chat::to_chat(&subject.scope.host_profile_id, &server, &pane.id, cx);
             }
         }
         _ => {}

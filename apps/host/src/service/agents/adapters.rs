@@ -145,6 +145,9 @@ pub(crate) trait AgentAdapter: Send + Sync {
             // The desktop had its own copy of this rule, in TypeScript, and it
             // had already drifted from the helper's.
             hook_setup_recommended: observed.state.invites_setup(),
+            // The chat providers are the host's own registry, so the host
+            // says which adapters it can swap into a chat.
+            supports_chat: super::super::chat::supports_chat(self.id()),
             id: self.id().into(),
             display_name: self.display_name().into(),
             supports_launch: true,

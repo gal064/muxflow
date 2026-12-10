@@ -489,6 +489,20 @@ impl ChatRuntime {
         Ok(())
     }
 
+    /// Ends the chat in `key`'s pane and gives the pane back as a terminal
+    /// running the agent's own interactive program, resumed on the
+    /// conversation (`CHAT_ACTION_TO_TERMINAL`). Blocks until the chat's
+    /// agent has gone.
+    pub(crate) fn to_terminal(&self, key: &PaneKey) -> Result<(), ChatError> {
+        convert::to_terminal(key, self)
+    }
+
+    /// Starts the agent running in `key`'s pane as a chat, resumed on the
+    /// conversation its interactive session is on (`CHAT_ACTION_TO_CHAT`).
+    pub(crate) fn to_chat(&self, key: &PaneKey) -> Result<(), ChatError> {
+        convert::to_chat(key, self)
+    }
+
     /// Forks the pane's conversation through the end of the reply `item_id`
     /// is part of (D6), as a chat in a new pane `open` starts beside it.
     /// Answers that pane. `title` is the source's, which the fork is named
@@ -1264,6 +1278,18 @@ impl Pane {
             options.speed = speed.into();
         }
         Ok(options)
+    }
+}
+
+/// Whether this host can run `adapter_id`'s conversations as chats, because a
+/// provider is registered for it. The agents snapshot copies this onto each
+/// adapter descriptor, so clients offer the chat view only where a swap can
+/// actually happen, without keeping their own copy of the provider list.
+pub(crate) fn supports_chat(adapter_id: &str) -> bool {
+    match adapter_id {
+        claude::ADAPTER_ID | codex::ADAPTER_ID => true,
+        scripted::ADAPTER_ID => scripted::enabled(std::env::var_os(scripted::SWITCH).as_deref()),
+        _ => false,
     }
 }
 

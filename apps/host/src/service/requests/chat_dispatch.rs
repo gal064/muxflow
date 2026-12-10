@@ -61,7 +61,10 @@ pub(super) async fn handle(
             pane_id: chat.pane_id.clone(),
         });
     let mut previous = None;
-    let slow = matches!(action, Some(Action::Fork | Action::SideFork | Action::End));
+    let slow = matches!(
+        action,
+        Some(Action::Fork | Action::SideFork | Action::End | Action::ToTerminal | Action::ToChat)
+    );
     if let Some(key) = &key {
         let mut tasks = tasks.lock().unwrap();
         tasks.retain(|_, task| !task.is_finished());
@@ -412,6 +415,13 @@ fn dispatch(
         // The pane's own tag says whether it is a chat: the topology this
         // connection saw may be from before it became one.
         Action::End => runtime.end(&key).map(|()| v1::ChatResponse::default()),
+        // The swap: the pane changes kind under its own id. Both are slow
+        // in the ordering lane: one stops the chat's agent and starts the
+        // interactive one, the other replaces what runs in the pane.
+        Action::ToTerminal => runtime
+            .to_terminal(&key)
+            .map(|()| v1::ChatResponse::default()),
+        Action::ToChat => runtime.to_chat(&key).map(|()| v1::ChatResponse::default()),
         Action::SideFork => {
             let forked_pane_id = side_fork(runtime, &key, &adapter_id, &request.text, &title)?;
             // The topology actor publishes the server as it is with the fork.

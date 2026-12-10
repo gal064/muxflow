@@ -127,6 +127,35 @@ fn in_this_pane(
     environment
 }
 
+/// `muxflow-host exec-env <FILE> -- <argv>`: runs `<argv>` in the
+/// environment written to `FILE`, which is deleted as soon as it is read,
+/// replacing this process so that the agent takes the pane's terminal
+/// exactly as a shell would start it and sees the signals a shell would
+/// pass on. What a pane swapped from chat back to a terminal runs.
+pub(crate) fn exec_env(arguments: Vec<OsString>) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    const EXEC_USAGE: &str = "usage: muxflow-host exec-env <environment-file> -- <command>";
+    let mut rest = arguments.into_iter();
+    let (Some(path), Some(dash)) = (rest.next(), rest.next()) else {
+        bail!(EXEC_USAGE);
+    };
+    if dash != "--" {
+        bail!(EXEC_USAGE);
+    }
+    let command: Vec<OsString> = rest.collect();
+    if command.is_empty() {
+        bail!(EXEC_USAGE);
+    }
+    let environment = take_environment(Path::new(&path))?;
+    let mut process = std::process::Command::new(&command[0]);
+    process
+        .args(&command[1..])
+        .env_clear()
+        .envs(in_this_pane(environment, std::env::var_os("TMUX_PANE")));
+    let error = process.exec();
+    bail!("run {}: {error}", command[0].to_string_lossy());
+}
+
 pub(crate) async fn run(arguments: Vec<OsString>) -> anyhow::Result<()> {
     let options = parse(arguments)?;
     let mut command = std::process::Command::new(&options.command[0]);

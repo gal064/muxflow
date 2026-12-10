@@ -63,6 +63,71 @@ pub fn is_chat(pane: &Pane) -> bool {
     !pane.chat_adapter_id.is_empty()
 }
 
+/// Swaps a terminal pane to its chat: the agent running in it becomes one,
+/// with its conversation kept. Asks by pane id, so the pane's host must be
+/// `profile_id`'s live connection on `server_identity`, or nothing happens.
+/// A refusal is reported to the connection's status line.
+pub fn to_chat(profile_id: &str, server_identity: &str, pane_id: &str, cx: &mut App) {
+    let Some(chats) = cx.try_global::<Chats>() else {
+        return;
+    };
+    let (controller, backend) = (chats.controller.clone(), chats.backend.clone());
+    let Some(link) = controller.read(cx).link(profile_id) else {
+        return;
+    };
+    if link.host_state.phase != ConnectionPhase::Connected
+        || link.host_state.server_identity.as_deref() != Some(server_identity)
+    {
+        return;
+    }
+    let Some(client_id) = link.client_id.clone() else {
+        return;
+    };
+    let answer = backend.chat_request(
+        client_id,
+        ChatRequest {
+            action: ChatAction::ToChat.into(),
+            pane_id: pane_id.to_owned(),
+            expected_server_identity: server_identity.to_owned(),
+            ..Default::default()
+        },
+    );
+    cx.spawn(async move |cx| {
+        if let Err(error) = answer.await {
+            cx.update(|cx| {
+                if let Some(chats) = cx.try_global::<Chats>() {
+                    let controller = chats.controller.clone();
+                    controller.update(cx, |controller, cx| {
+                        controller.report_status(format!("Could not open the chat: {error}"), cx)
+                    });
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Whether the terminal face of `pane_id` should offer its chat: an agent the
+/// host sees running there, whose adapter the host can run as a chat. The
+/// host owns the provider list; the desktop only reads what the snapshot
+/// says, so it never offers a swap this host cannot perform.
+pub fn agent_can_chat_in_pane(profile_id: &str, pane_id: &str, cx: &App) -> bool {
+    let Some(agents) = cx.try_global::<crate::agents::Agents>() else {
+        return false;
+    };
+    let runtime = agents.runtime.read(cx);
+    runtime
+        .agents(profile_id)
+        .into_iter()
+        .find(|agent| agent.present && agent.pane_id == pane_id)
+        .is_some_and(|agent| {
+            runtime
+                .adapters(profile_id)
+                .iter()
+                .any(|adapter| adapter.id == agent.adapter_id && adapter.supports_chat)
+        })
+}
+
 /// Which chat a pane holds: its host's profile, its tmux server, its pane.
 pub type ChatKey = (String, String, String);
 

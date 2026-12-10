@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, DispatchPhase,
+    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Role,
     SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task,
     WeakEntity, Window, accesskit::Orientation, canvas, component::WindowExt as _, div,
@@ -384,6 +384,22 @@ impl TerminalSurface {
         }
     }
 
+    /// The command palette swapped this window's pane from its chat to its
+    /// terminal. The pane's chat runs the request; the host's topology
+    /// answers with the swap and [`Self::apply_panes`] remounts. False when
+    /// the pane's chat is not mounted here.
+    pub fn swap_pane_to_terminal(&self, pane_id: &str, cx: &mut App) -> bool {
+        for mounted in &self.panes {
+            if let Mount::Chat(pane) = &mounted.pane
+                && mounted.id.as_ref() == pane_id
+            {
+                pane.update(cx, |pane, cx| pane.to_terminal(cx));
+                return true;
+            }
+        }
+        false
+    }
+
     fn unmount_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(link) = self.link.clone() else {
             return;
@@ -589,6 +605,8 @@ impl TerminalSurface {
         let probes = link.read(cx).probes();
         let now = Instant::now();
         for geometry in wanted {
+            // The wire's truth: a swap the person asked for lands here as a
+            // pane that changed kind, and takes the stale-swap path below.
             let is_chat = chat::is_chat(&geometry);
             // What is mounted under this id is of another kind, or a chat of
             // another tmux server whose pane ids happen to match: it goes
@@ -1280,6 +1298,10 @@ impl Render for TerminalSurface {
                         .when(bottom, |frame| {
                             frame.child(self.divider_handle(mounted, Axis::Vertical, cx))
                         })
+                        .when_some(
+                            view_toggle(mounted, self.target.as_ref(), cx),
+                            |frame, pill| frame.child(pill),
+                        )
                 })
                 .collect()
         });
@@ -1391,6 +1413,50 @@ impl Render for TerminalSurface {
                     .children(integration::upload_list(cx)),
             )
     }
+}
+
+/// The pill that swaps a pane between its chat and its terminal, on both
+/// faces of a pane that runs an agent the host can make a chat. Over a
+/// terminal at its top right corner, which nothing else draws there; over a
+/// chat at its top left, because the Details card owns that face's top right.
+/// The plain toolbar tone, so it reads as chrome rather than as content.
+fn view_toggle(
+    mounted: &Mounted,
+    target: Option<&SurfaceTarget>,
+    cx: &mut Context<TerminalSurface>,
+) -> Option<AnyElement> {
+    let profile_id = target.map(|target| target.profile_id.clone())?;
+    let pane_id = mounted.id.to_string();
+    let (label, left, chat) = match &mounted.pane {
+        Mount::Chat(pane) => ("Terminal", true, Some(pane.clone())),
+        Mount::Terminal(_) if !chat::agent_can_chat_in_pane(&profile_id, &pane_id, cx) => {
+            return None;
+        }
+        Mount::Terminal(_) => ("Chat", false, None),
+    };
+    let server = target.and_then(|target| target.server_identity.clone())?;
+    let palette = theme::palette(cx);
+    let pill = div()
+        .id(SharedString::from(format!("pane-view-toggle-{pane_id}")))
+        .absolute()
+        .top(ui(8.))
+        .when(left, |pill| pill.left(ui(8.)))
+        .when(!left, |pill| pill.right(ui(8.)))
+        .px(ui(8.))
+        .py(ui(3.))
+        .rounded(ui(6.))
+        .cursor_pointer()
+        .bg(palette.chrome_raised)
+        .border_1()
+        .border_color(palette.chrome_border)
+        .text_color(palette.chrome_dim)
+        .text_size(ui(theme::metrics::TYPE_META))
+        .child(label)
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| match &chat {
+            Some(pane) => pane.update(cx, |pane, cx| pane.to_terminal(cx)),
+            None => chat::to_chat(&profile_id, &server, &pane_id, cx),
+        }));
+    Some(pill.into_any_element())
 }
 
 /// The half of a pane a grabbed pane would fill: `.pane-drop-hint`.

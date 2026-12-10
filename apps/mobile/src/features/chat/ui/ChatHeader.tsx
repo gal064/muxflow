@@ -1,4 +1,4 @@
-import { FolderIcon } from "../../../ui/components/MediaIcons";
+import { FolderIcon, TerminalIcon } from "../../../ui/components/MediaIcons";
 import { colors } from "../../../ui/tokens";
 import { AgentHeader, HeaderButton } from "../../agents/ui/AgentHeader";
 import { headerLine } from "../chatHeader";
@@ -17,6 +17,8 @@ export interface ChatHeaderProps {
   onDetails: () => void;
   /** Opens the pane's files; absent hides the button. */
   onFiles?: (() => void) | undefined;
+  /** Opens the pane's terminal view; absent hides the button. */
+  onTerminal?: (() => void) | undefined;
   onBack: () => void;
 }
 
@@ -26,7 +28,7 @@ export interface ChatHeaderProps {
  * and effort, then Files and Details. The title block opens Details too.
  * Voice mode is the reply field's mic (mobile-voice-mock.html).
  */
-export function ChatHeader({ title, pane, connected, agent, onDetails, onFiles, onBack }: ChatHeaderProps) {
+export function ChatHeader({ title, pane, connected, agent, onDetails, onFiles, onTerminal, onBack }: ChatHeaderProps) {
   const line = headerLine(pane, connected, agent?.finished === true);
   // No state known yet (opening, connecting, not connected): the mark draws none, as for an idle agent.
   const mark = agent ? { adapterId: agent.adapterId, state: line?.state?.mark ?? "idle" } : undefined;
@@ -35,6 +37,11 @@ export function ChatHeader({ title, pane, connected, agent, onDetails, onFiles, 
       {onFiles ? (
         <HeaderButton label="Files" onPress={onFiles}>
           <FolderIcon color={colors.chromeDim} size={20} />
+        </HeaderButton>
+      ) : null}
+      {onTerminal ? (
+        <HeaderButton label="Terminal" onPress={onTerminal}>
+          <TerminalIcon color={colors.chromeDim} size={20} />
         </HeaderButton>
       ) : null}
       <HeaderButton label="Details" onPress={onDetails}>

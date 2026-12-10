@@ -114,6 +114,7 @@ async fn run() -> anyhow::Result<()> {
         }
         Some("helper") => remote_helper::run_cli(std::env::args().skip(2).collect()),
         Some("chat-pipe") => chat_pipe::run(std::env::args_os().skip(2).collect()).await,
+        Some("exec-env") => chat_pipe::exec_env(std::env::args_os().skip(2).collect()),
         Some("chat") => chat_cli::run(std::env::args().skip(2).collect()),
         Some("hook") => match std::env::args().nth(2).as_deref() {
             Some("ingest") => hook::run(std::env::args().skip(3).collect()).await,
@@ -191,7 +192,7 @@ async fn run() -> anyhow::Result<()> {
         #[cfg(debug_assertions)]
         Some("phase1-client") => phase1_client::run(std::env::args().skip(2).collect()),
         _ => bail!(
-            "usage: muxflow-host <daemon|daemon-stop [--force]|protocol-check|bridge --stdio|chat-pipe [--env FILE] [--socket PATH] -- COMMAND|chat send [--socket PATH] PANE MESSAGE|hook <ingest|status|install|uninstall>|hooks-status|host-naming|helper|version|doctor [--json]|support-bundle --output PATH|discover|voice <status|provision --yes|transcribe FILE|speak TEXT --out FILE>>"
+            "usage: muxflow-host <daemon|daemon-stop [--force]|protocol-check|bridge --stdio|chat-pipe [--env FILE] [--socket PATH] -- COMMAND|exec-env ENVFILE -- COMMAND|chat send [--socket PATH] PANE MESSAGE|hook <ingest|status|install|uninstall>|hooks-status|host-naming|helper|version|doctor [--json]|support-bundle --output PATH|discover|voice <status|provision --yes|transcribe FILE|speak TEXT --out FILE>>"
         ),
     }
 }

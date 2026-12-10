@@ -21,12 +21,13 @@ import { Composer } from "../chat/ui/Composer";
 import { notificationAttention } from "../notifications/attention";
 import { useVoiceMode, type TypeIntoPane, type VoiceRouting } from "../voice/useVoiceMode";
 import { toRouteParam } from "../../navigation/routeParams";
+import { chatToChat } from "../../protocol/requests";
 import { getConnection, toast } from "../../session/connectionManager";
 import { log } from "../../session/log";
 import { prefsStore } from "../../store/prefsStore";
 import { sessionStore } from "../../store/sessionStore";
 import { ConnectionStrip } from "../hosts/ConnectionStrip";
-import { FolderIcon } from "../../ui/components/MediaIcons";
+import { ChatIcon, FolderIcon } from "../../ui/components/MediaIcons";
 import { externalLinkTarget } from "../../ui/externalLinks";
 import { useSession } from "../../ui/hooks";
 import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
@@ -146,6 +147,22 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
   }, [gone, pageLoaded, paneId, sessionId]));
 
   const toastError = (error: unknown) => toast(error instanceof Error ? error.message : String(error));
+
+  // The header's Chat toggle: the host makes the agent running here a chat,
+  // resumed on its conversation. Offered only when the host registers a chat
+  // provider for this agent's adapter.
+  const canChat = agentPresent && state.adapters.some((a) => a.id === agent?.adapterId && a.supportsChat);
+  const openChat = useCallback(() => {
+    const connection = getConnection();
+    if (!connection || !state.serverIdentity) {
+      toast("Not connected.");
+      return;
+    }
+    connection
+      .request(chatToChat({ paneId, expectedServerIdentity: state.serverIdentity }))
+      .then(() => router.replace({ pathname: "/chat/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId) } }))
+      .catch(toastError);
+  }, [paneId, sessionId, state.serverIdentity]);
 
   const openTerminalFile = useCallback(async (candidate: string) => {
     const activation = ++fileActivation.current;
@@ -336,9 +353,16 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
         title={title}
       >
         {gone ? null : (
-          <HeaderButton label="Files" onPress={() => router.push({ pathname: "/files/[paneId]", params: { paneId: toRouteParam(paneId) } })}>
-            <FolderIcon color={colors.chromeDim} size={20} />
-          </HeaderButton>
+          <>
+            {canChat ? (
+              <HeaderButton label="Chat" onPress={openChat}>
+                <ChatIcon color={colors.chromeDim} size={20} />
+              </HeaderButton>
+            ) : null}
+            <HeaderButton label="Files" onPress={() => router.push({ pathname: "/files/[paneId]", params: { paneId: toRouteParam(paneId) } })}>
+              <FolderIcon color={colors.chromeDim} size={20} />
+            </HeaderButton>
+          </>
         )}
       </AgentHeader>
 

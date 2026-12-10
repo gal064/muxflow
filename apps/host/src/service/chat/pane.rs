@@ -36,8 +36,16 @@ pub(crate) const SIDE: &str = "@muxflow-chat-side";
 /// How the chat was started, so it can be started again the same way: a
 /// [`Launch`] as JSON, in hex so that no byte of it means anything to tmux.
 pub(super) const START: &str = "@muxflow-chat-start";
+/// Set on a pane the chat↔terminal swap left as a terminal: Chat mode's
+/// automatic conversion never takes such a pane, and its agent's
+/// conversation goes by the session id in its value, or by
+/// [`TERMINAL_NO_SESSION`] when the swap did not know one.
+pub(crate) const TERMINAL: &str = "@muxflow-chat-terminal";
+/// The value [`TERMINAL`] holds when the swap had no session id: the chat
+/// starts on the newest conversation of the agent's folder.
+pub(crate) const TERMINAL_NO_SESSION: &str = "1";
 
-const TAG_OPTIONS: [&str; 6] = [ADAPTER, SOCKET, SESSION, REWOUND_TO, START, SIDE];
+const TAG_OPTIONS: [&str; 7] = [ADAPTER, SOCKET, SESSION, REWOUND_TO, START, SIDE, TERMINAL];
 const SEPARATOR: &str = "__MUXFLOW_CHAT_FIELD_4E1B__";
 
 /// What tmux says about one pane.
@@ -51,6 +59,8 @@ pub(super) struct Tag {
     pub(super) launch: Launch,
     /// The pane was opened for a side question.
     pub(super) side: bool,
+    /// The pane a swap left as a terminal; see [`TERMINAL`]. Empty otherwise.
+    pub(super) terminal: String,
     /// The pane's own process, which the agent runs beneath.
     pub(super) pid: u32,
     pub(super) cwd: String,
@@ -65,6 +75,7 @@ pub(super) fn read(pane_id: &str) -> Option<Tag> {
         "#{@muxflow-chat-at}",
         "#{@muxflow-chat-start}",
         "#{@muxflow-chat-side}",
+        "#{@muxflow-chat-terminal}",
         "#{pane_pid}",
         "#{pane_current_path}",
     ]
@@ -87,6 +98,7 @@ pub(super) fn read(pane_id: &str) -> Option<Tag> {
         rewound_to: next()?,
         launch: decode_launch(&next()?),
         side: !next()?.is_empty(),
+        terminal: next()?,
         pid: next()?.parse().ok()?,
         cwd: next()?,
     })
@@ -164,11 +176,25 @@ pub(super) fn set(pane_id: &str, options: &[(&str, &str)]) -> anyhow::Result<()>
     run(command)
 }
 
+/// The options that clear a pane's chat tag. The swap's note ([`TERMINAL`])
+/// is not one of them: a chat is ended with a note set only while a swap is
+/// running, and such a pane must never show without its note between the
+/// end and the respawn.
+fn untag_options() -> Vec<(&'static str, &'static str)> {
+    TAG_OPTIONS
+        .into_iter()
+        .filter(|name| *name != TERMINAL)
+        .map(|name| (name, ""))
+        .collect()
+}
+
 /// Makes the pane a terminal again, with no title: the shell that follows
-/// the agent gives it its own.
+/// the agent gives it its own. A note that outlives a chat's end is one its
+/// later terminal keeps, which is what its value says; a conversion to chat
+/// sets the note away.
 pub(super) fn untag(pane_id: &str) {
     set_title(pane_id, "");
-    let _ = set(pane_id, &TAG_OPTIONS.map(|name| (name, "")));
+    let _ = set(pane_id, &untag_options());
 }
 
 /// Ends the chat in `pane_id` (`CHAT_ACTION_END`). Its `chat-pipe` is told to
@@ -274,6 +300,29 @@ pub(super) fn shell_line(
         ]);
     }
     words.push("--".to_owned());
+    words.extend(argv.iter().map(|argument| shell_quote(argument)));
+    format!("{}; exec \"${{SHELL:-/bin/sh}}\" -i", words.join(" "))
+}
+
+/// The shell line the swap to a terminal runs: the agent as its own
+/// interactive program, `argv`, in the environment written to
+/// `environment` when one could be read (through the helper's `exec-env`,
+/// which deletes the file as it reads it), and the user's shell once the
+/// agent has gone.
+pub(super) fn interactive_line(
+    helper: Option<&Path>,
+    environment: Option<&Path>,
+    argv: &[String],
+) -> String {
+    let mut words = Vec::new();
+    if let (Some(helper), Some(environment)) = (helper, environment) {
+        words.extend([
+            shell_quote(&helper.to_string_lossy()),
+            "exec-env".to_owned(),
+            shell_quote(&environment.to_string_lossy()),
+            "--".to_owned(),
+        ]);
+    }
     words.extend(argv.iter().map(|argument| shell_quote(argument)));
     format!("{}; exec \"${{SHELL:-/bin/sh}}\" -i", words.join(" "))
 }
@@ -432,6 +481,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cleared_tag_keeps_the_swaps_terminal_note() {
+        let cleared: Vec<&str> = untag_options().into_iter().map(|(name, _)| name).collect();
+        // A swap marks the pane before the chat is ended, and the end must
+        // not bare the pane of that mark on its way out.
+        assert!(!cleared.contains(&TERMINAL));
+        for name in [ADAPTER, SOCKET, SESSION, REWOUND_TO, START, SIDE] {
+            assert!(cleared.contains(&name), "{name} must be cleared");
+        }
+    }
+
+    #[test]
     fn the_pipe_an_end_stops_is_the_one_the_panes_line_runs() {
         let root = tempfile::tempdir().unwrap();
         let process = |pid: u32, argv: &[&str], children: &[u32]| {
@@ -523,6 +583,23 @@ mod tests {
             line,
             "'/h' chat-pipe -- 'codex'; exec \"${SHELL:-/bin/sh}\" -i"
         );
+    }
+
+    #[test]
+    fn the_swapped_pane_runs_the_agent_interactive_in_its_environment() {
+        let line = interactive_line(
+            Some(Path::new("/opt/muxflow-host")),
+            Some(Path::new("/run/chat/a.env")),
+            &["claude".into(), "--resume".into(), "it's here".into()],
+        );
+        assert_eq!(
+            line,
+            "'/opt/muxflow-host' exec-env '/run/chat/a.env' -- 'claude' '--resume' \
+             'it'\\''s here'; exec \"${SHELL:-/bin/sh}\" -i"
+        );
+        // No environment to carry: the agent runs as tmux would start it.
+        let line = interactive_line(None, None, &["codex".into()]);
+        assert_eq!(line, "'codex'; exec \"${SHELL:-/bin/sh}\" -i");
     }
 
     #[test]

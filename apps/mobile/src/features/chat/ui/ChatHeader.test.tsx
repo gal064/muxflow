@@ -14,7 +14,7 @@ import { ChatHeader } from "./ChatHeader";
 
 type Calls = { back: number; details: number; files: number };
 
-function header(pane: ChatPane | undefined, fields: { connected?: boolean; calls?: Calls; title?: string; agent?: boolean; finished?: boolean } = {}): ReactTestRenderer {
+function header(pane: ChatPane | undefined, fields: { connected?: boolean; calls?: Calls; title?: string; agent?: boolean; finished?: boolean; terminal?: () => void } = {}): ReactTestRenderer {
   const calls = fields.calls ?? { back: 0, details: 0, files: 0 };
   return render(
     <ChatHeader
@@ -23,6 +23,7 @@ function header(pane: ChatPane | undefined, fields: { connected?: boolean; calls
       onBack={() => { calls.back += 1; }}
       onDetails={() => { calls.details += 1; }}
       onFiles={() => { calls.files += 1; }}
+      onTerminal={fields.terminal}
       pane={pane}
       title={fields.title ?? "Wrapped links"}
     />,
@@ -115,5 +116,16 @@ describe("the chat header", () => {
       expect(button.findAll((node) => isHost(node, "Text"))).toHaveLength(0);
     }
     expect(allByLabel(view, /./)).toHaveLength(4);
+  });
+
+  it("opens the pane's terminal from its button, which a chat that offers none hides", () => {
+    let terminal = 0;
+    const view = header(paneWith(), { terminal: () => { terminal += 1; } });
+    const button = byLabel(view, "Terminal");
+    expect(button.props.accessibilityRole).toBe("button");
+    press(button);
+    expect(terminal).toBe(1);
+    expect(allByLabel(view, /./)).toHaveLength(5);
+    expect(allByLabel(header(paneWith()), /^Terminal$/)).toHaveLength(0);
   });
 });
