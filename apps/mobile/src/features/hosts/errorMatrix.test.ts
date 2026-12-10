@@ -23,6 +23,16 @@ describe("the §12 error matrix", () => {
         },
       ],
       [
+        { reason: "noKey" },
+        {
+          presentation: "fullScreen",
+          retryable: false,
+          action: { kind: "sshKey", label: "Your SSH key" },
+          message:
+            "This phone has no SSH key to log in with. Over Tailscale SSH you don't need one. To connect directly, add or generate a key under Your SSH key.",
+        },
+      ],
+      [
         { reason: "exited", exitCode: 127 },
         {
           presentation: "fullScreen",

@@ -60,6 +60,7 @@ const CLOSE_REASONS: Record<SshCloseReason, TransportCloseReason> = {
   hostKeyNotTrusted: "hostKeyNotTrusted",
   hostKeyMismatch: "hostKeyMismatch",
   authFailed: "authFailed",
+  noKey: "noKey",
   connectFailed: "connectFailed",
   exited: "exited",
   closedByClient: "localClose",

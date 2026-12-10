@@ -52,7 +52,7 @@ export const MAX_BACKOFF_MS = 30_000;
 export const HANDSHAKE_TIMEOUT_MS = 20_000;
 
 /** §7.2: closes after which the app does not retry. */
-const FATAL_CLOSE_REASONS: ReadonlySet<TransportCloseReason> = new Set(["authFailed", "hostKeyMismatch", "hostKeyNotTrusted"]);
+const FATAL_CLOSE_REASONS: ReadonlySet<TransportCloseReason> = new Set(["authFailed", "noKey", "hostKeyMismatch", "hostKeyNotTrusted"]);
 const HELPER_MISSING_EXIT_CODE = 127;
 
 export class HostError extends Error {
@@ -892,6 +892,8 @@ function closeMessage(close: TransportClose, host: SavedHostRef | undefined): st
       return `Couldn't reach ${where}.`;
     case "authFailed":
       return `${host?.host ?? "The host"} rejected this phone's SSH login. Over Tailscale SSH, check the tailnet's SSH policy; otherwise add the key under Your SSH key to ~/.ssh/authorized_keys on the host.`;
+    case "noKey":
+      return "This phone has no SSH key to log in with. Over Tailscale SSH you don't need one. To connect directly, add or generate a key under Your SSH key.";
     case "exited":
       if (close.exitCode === HELPER_MISSING_EXIT_CODE) {
         return "muxflow-host isn't installed on this host. Install it from the Muxflow desktop app (Settings → Connection).";
