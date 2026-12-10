@@ -71,7 +71,11 @@ impl ChatProvider for OpenCodeProvider {
             model: true,
             effort: false,
             speed: false,
-            permission: true,
+            // The session offers no settable permission: its `configOptions`
+            // name only the model and the mode. Approval still arrives at run
+            // time as `session/request_permission`; there is just no mode to
+            // pick up front, so the chat shows no picker.
+            permission: false,
             // `session/fork` copies the whole session, not a point in it.
             fork: false,
             questions: true,
@@ -215,10 +219,14 @@ pub(super) struct OpenCode {
     config_options: Vec<Value>,
     commands: Vec<v1::ChatCommand>,
     models: Vec<v1::ChatModel>,
-    /// The assistant item the current turn's text is streaming into.
-    assistant: Option<String>,
-    /// The reasoning item the current turn's thoughts are streaming into.
-    reasoning: Option<String>,
+    /// The model chosen while a `--model` waits to be applied to the session.
+    /// Held so a `session/set_config_option` that fails can put it back.
+    model_before_set: Option<String>,
+    /// A `session/load` replays its history before the answer arrives. The
+    /// replay is collected here rather than published, then set as the whole
+    /// timeline by `out.reset` when the load answers.
+    loading: bool,
+    replayed: Vec<v1::ChatItem>,
     /// The plan item, as the agent's plan updates replace it.
     plan: Option<String>,
     /// Tools still running and text still streaming, by item id.
@@ -265,8 +273,8 @@ impl Dialect for OpenCode {
         self.steered.clear();
         self.turn = None;
         self.stop_wanted = false;
-        self.assistant = None;
-        self.reasoning = None;
+        self.loading = false;
+        self.replayed.clear();
         self.reported_blocked = false;
         self.state.connection = Connection::Connecting.into();
         self.state.native_session_id.clone_from(&self.session);
@@ -443,7 +451,17 @@ impl OpenCode {
                     self.held.push_front(steered.held);
                     self.replay_held(out);
                 }
-                _ => {}
+                Asked::ConfigOption => {
+                    // The session refused the model; the chat stops showing a
+                    // choice it does not actually have.
+                    if let Some(previous) = self.model_before_set.take() {
+                        self.state
+                            .options
+                            .get_or_insert_with(Default::default)
+                            .model = previous;
+                    }
+                    self.publish_state(out);
+                }
             }
             return;
         }
@@ -470,20 +488,30 @@ impl OpenCode {
         }
     }
 
-    /// The conversation the pane's launch names, or a new one.
+    /// The conversation to open: the one the launch names, else the one the
+    /// pane already carries, else a new one.
     fn open_session(&mut self, out: &mut Out<Job>) {
         let mcp = json!({"cwd": self.cwd, "mcpServers": []});
-        match &self.launch.resume {
-            Resume::Session { id, .. } if !id.is_empty() => {
-                self.session = id.to_owned();
-                let mut params = mcp.clone();
-                params["sessionId"] = Value::String(id.clone());
+        // A reconnect arrives on a bare launch with a session the pane tagged
+        // when it first opened. That id is what to reload; starting fresh here
+        // would show an empty conversation over a session that has history.
+        let to_load = match &self.launch.resume {
+            Resume::Session { id, .. } if !id.is_empty() => Some(id.clone()),
+            _ if !self.session.is_empty() => Some(self.session.clone()),
+            _ => None,
+        };
+        match to_load {
+            Some(id) => {
+                self.session = id.clone();
+                self.loading = true;
+                let mut params = mcp;
+                params["sessionId"] = Value::String(id);
                 self.request("session/load", params, Asked::Session, out);
             }
-            Resume::Latest => {
+            None if matches!(self.launch.resume, Resume::Latest) => {
                 self.request("session/list", mcp, Asked::Latest, out);
             }
-            _ => {
+            None => {
                 self.request("session/new", mcp, Asked::Session, out);
             }
         }
@@ -511,6 +539,7 @@ impl OpenCode {
             return;
         }
         self.session = id.to_owned();
+        self.loading = true;
         let mut params = json!({"cwd": self.cwd, "mcpServers": []});
         params["sessionId"] = Value::String(id.to_owned());
         self.request("session/load", params, Asked::Session, out);
@@ -522,6 +551,18 @@ impl OpenCode {
         if let Some(id) = result.get("sessionId").and_then(Value::as_str) {
             self.session = id.to_owned();
         }
+        // A `session/load` replays its history before this answer. That replay
+        // is the conversation as the session holds it, so it replaces the
+        // timeline whole rather than being appended to a partial one.
+        let was_loading = std::mem::replace(&mut self.loading, false);
+        let replayed = std::mem::take(&mut self.replayed);
+        if was_loading {
+            let mut items = replayed;
+            for item in &mut items {
+                items::stop(item);
+            }
+            out.reset(items, true);
+        }
         self.config_options_opened(result, out);
         self.ready = true;
         self.state.connection = Connection::Ready.into();
@@ -532,8 +573,40 @@ impl OpenCode {
                 session: self.session.clone(),
             });
         }
+        // A `--model` the launch named is applied only now: `session/new` opens
+        // on the agent's default, so the chosen model would otherwise be lost.
+        self.apply_launch_model(out);
         self.publish_state(out);
         self.replay_held(out);
+    }
+
+    /// Applies the `--model` the launch named, once a session exists to set it
+    /// on. Held so a refused set can be rolled back.
+    fn apply_launch_model(&mut self, out: &mut Out<Job>) {
+        if self.launch.model.is_empty() {
+            return;
+        }
+        let current = self
+            .state
+            .options
+            .as_ref()
+            .map(|options| options.model.clone())
+            .unwrap_or_default();
+        if current == self.launch.model {
+            return;
+        }
+        let model = self.launch.model.clone();
+        self.model_before_set = Some(current);
+        self.state
+            .options
+            .get_or_insert_with(Default::default)
+            .model = model.clone();
+        self.request(
+            "session/set_config_option",
+            json!({"sessionId": self.session, "configId": "model", "value": model}),
+            Asked::ConfigOption,
+            out,
+        );
     }
 
     fn config_options_opened(&mut self, result: Value, out: &mut Out<Job>) {
@@ -576,6 +649,8 @@ impl OpenCode {
                 .get_or_insert_with(Default::default)
                 .model = model;
         }
+        // The session's own word on its model settles any optimistic change.
+        self.model_before_set = None;
         self.publish_catalog(out);
     }
 
@@ -650,8 +725,6 @@ impl OpenCode {
     /// Send one held message as the turn that opens.
     fn prompt(&mut self, held: Held, queued: bool, out: &mut Out<Job>) {
         out.publish(Change::Item(held.item(queued)));
-        self.assistant = None;
-        self.reasoning = None;
         self.plan = None;
         self.turn = Some(Value::Null);
         self.request(
@@ -779,6 +852,17 @@ impl OpenCode {
         } else {
             let mut content = serde_json::Map::new();
             for given in &answer.answers {
+                if given.option_ids.is_empty() {
+                    // A typed answer goes where the schema left room for it: the
+                    // `<key>_custom` sibling beside the choice it stands for.
+                    if !given.other_text.is_empty() {
+                        content.insert(
+                            format!("{}_custom", given.question_id),
+                            Value::String(given.other_text.clone()),
+                        );
+                    }
+                    continue;
+                }
                 let values: Vec<Value> = given
                     .option_ids
                     .iter()
@@ -790,13 +874,6 @@ impl OpenCode {
                     Value::Array(values)
                 };
                 content.insert(given.question_id.clone(), value);
-            }
-            if !given_other(&answer).is_empty() {
-                // A typed answer beside the options joins the content as text.
-                content.insert(
-                    "other".to_owned(),
-                    Value::String(given_other(&answer).to_owned()),
-                );
             }
             json!({"action": "accept", "content": Value::Object(content)})
         };
@@ -826,6 +903,13 @@ impl OpenCode {
             ));
         }
         let model = options.model.clone();
+        let previous = self
+            .state
+            .options
+            .as_ref()
+            .map(|options| options.model.clone())
+            .unwrap_or_default();
+        self.model_before_set = Some(previous);
         self.state
             .options
             .get_or_insert_with(Default::default)
@@ -845,6 +929,22 @@ impl OpenCode {
         match method {
             "session/update" => self.session_update(&params, out),
             "opencode/session/child_update" => self.child_update(&params, out),
+            // The server withdrew a request it had put to the user: the card it
+            // raised is no longer the agent's question to answer, so it is
+            // taken back. An interrupt arrives this way, with the server's own
+            // request id (a namespace apart from the chat's turn ids).
+            "$/cancel_request" => {
+                let Some(id) = params.get("requestId") else {
+                    return;
+                };
+                if let Some(position) = self.pending.iter().position(|pending| &pending.id == id) {
+                    self.pending.remove(position);
+                    if self.pending.is_empty() {
+                        self.reported_blocked = false;
+                    }
+                    self.publish_state(out);
+                }
+            }
             _ => {}
         }
     }
@@ -858,29 +958,15 @@ impl OpenCode {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        // A `session/load` replays before its answer: its updates fill the
+        // collected timeline rather than streaming live.
+        if self.loading {
+            self.replay_update(kind, update);
+            return;
+        }
         match kind {
-            "agent_message_chunk" => {
-                let text = update
-                    .pointer("/content/text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if text.is_empty() {
-                    return;
-                }
-                let id = self.assistant_item(out);
-                self.stream_delta(&id, text, out);
-            }
-            "thought_chunk" => {
-                let text = update
-                    .pointer("/content/text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if text.is_empty() {
-                    return;
-                }
-                let id = self.reasoning_item(out);
-                self.stream_delta(&id, text, out);
-            }
+            "agent_message_chunk" => self.stream(update, Kind::Assistant, out),
+            "agent_thought_chunk" => self.stream(update, Kind::Reasoning, out),
             "tool_call" => self.tool_call(update, out),
             "tool_call_update" => self.tool_call_update(update, out),
             "plan" => self.plan_update(update, out),
@@ -918,76 +1004,86 @@ impl OpenCode {
         }
     }
 
-    /// The assistant item the turn's text streams into, created on first use.
-    fn assistant_item(&mut self, out: &mut Out<Job>) -> String {
-        if let Some(id) = &self.assistant {
-            return id.clone();
+    /// One streamed text update, joined into the item its `messageId` names: an
+    /// ACP message is one chat item, and every chunk that shares the id joins
+    /// the same item rather than opening a new bubble.
+    fn stream(&mut self, update: &Value, kind: Kind, out: &mut Out<Job>) {
+        let Some(message_id) = update.get("messageId").and_then(Value::as_str) else {
+            return;
+        };
+        let text = update
+            .pointer("/content/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if text.is_empty() {
+            return;
         }
-        self.streaming_item(Kind::Assistant, "oc-a", out)
+        match self.open.get_mut(message_id) {
+            Some(item) => {
+                item.text.push_str(text);
+                out.publish(Change::Delta(v1::ChatItemDelta {
+                    item_id: message_id.to_owned(),
+                    text_append: text.to_owned(),
+                }));
+            }
+            None => {
+                let mut item = items::text(message_id.to_owned(), kind, text.to_owned());
+                item.streaming = true;
+                item.at_unix_millis = super::now_unix_millis();
+                self.open.insert(message_id.to_owned(), item.clone());
+                out.publish(Change::Item(item));
+            }
+        }
     }
 
-    fn reasoning_item(&mut self, out: &mut Out<Job>) -> String {
-        if let Some(id) = &self.reasoning {
-            return id.clone();
+    /// One update from a `session/load` replay, folded into the timeline being
+    /// collected. A replay re-tells the whole conversation, user messages
+    /// included, which a live turn never sends back.
+    fn replay_update(&mut self, kind: &str, update: &Value) {
+        match kind {
+            "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" => {
+                let Some(id) = update.get("messageId").and_then(Value::as_str) else {
+                    return;
+                };
+                let item_kind = match kind {
+                    "user_message_chunk" => Kind::User,
+                    "agent_thought_chunk" => Kind::Reasoning,
+                    _ => Kind::Assistant,
+                };
+                let text = update
+                    .pointer("/content/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                replay_text(&mut self.replayed, id, item_kind, text);
+            }
+            "tool_call" => {
+                if let Some(item) = build_tool(update) {
+                    self.replayed.push(item);
+                }
+            }
+            "tool_call_update" => {
+                let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
+                    return;
+                };
+                if let Some(item) = self.replayed.iter_mut().find(|item| item.id == id) {
+                    apply_tool_update(item, update);
+                }
+            }
+            _ => {}
         }
-        self.streaming_item(Kind::Reasoning, "oc-r", out)
-    }
-
-    fn streaming_item(&mut self, kind: Kind, prefix: &str, out: &mut Out<Job>) -> String {
-        self.next_item += 1;
-        let id = format!("{prefix}{}", self.next_item);
-        let mut item = items::text(id.clone(), kind, String::new());
-        item.streaming = true;
-        item.at_unix_millis = super::now_unix_millis();
-        self.open.insert(id.clone(), item.clone());
-        out.publish(Change::Item(item));
-        id
-    }
-
-    /// One streamed text delta, kept in the open copy so the turn can end it.
-    fn stream_delta(&mut self, id: &str, text: &str, out: &mut Out<Job>) {
-        if let Some(item) = self.open.get_mut(id) {
-            item.text.push_str(text);
-        }
-        out.publish(Change::Delta(v1::ChatItemDelta {
-            item_id: id.to_owned(),
-            text_append: text.to_owned(),
-        }));
     }
 
     /// A tool call the agent starts: one row, as ACP names it.
     fn tool_call(&mut self, update: &Value, out: &mut Out<Job>) {
-        let Some(tool_call_id) = update.get("toolCallId").and_then(Value::as_str) else {
+        let Some(item) = build_tool(update) else {
             return;
         };
-        let kind = tool_kind(
-            update
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        );
-        let title = tool_verb(kind);
-        let detail = tool_detail(update).or_else(|| {
-            update
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|title| !title.is_empty())
-                .map(str::to_owned)
-        });
-        let mut item = items::tool(tool_call_id, kind, title, detail.unwrap_or_default());
-        item.at_unix_millis = super::now_unix_millis();
-        apply_status(
-            &mut item,
-            update
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        );
         self.track(&item);
         out.publish(Change::Item(item));
     }
 
-    /// A tool call the agent moves on: its row changes, whole.
+    /// A tool call the agent moves on: its row changes, whole. The command it
+    /// runs and the text it returns arrive here, not in the call that opened it.
     fn tool_call_update(&mut self, update: &Value, out: &mut Out<Job>) {
         let Some(tool_call_id) = update.get("toolCallId").and_then(Value::as_str) else {
             return;
@@ -995,23 +1091,7 @@ impl OpenCode {
         let Some(mut item) = self.open.get(tool_call_id).cloned() else {
             return;
         };
-        let mut changed = false;
-        if let Some(status) = update.get("status").and_then(Value::as_str) {
-            apply_status(&mut item, status);
-            changed = true;
-        }
-        if let Some(output) = update
-            .get("rawOutput")
-            .and_then(Value::as_str)
-            .or_else(|| update.pointer("/content/0/text").and_then(Value::as_str))
-        {
-            let tool = item.tool.as_mut().expect("set");
-            let bounded: String = output.chars().take(16 * 1024).collect();
-            tool.output_preview = bounded;
-            tool.output_truncated = output.len() > 16 * 1024;
-            changed = true;
-        }
-        if changed {
+        if apply_tool_update(&mut item, update) {
             self.track(&item);
             out.publish(Change::Updated(item));
         }
@@ -1140,8 +1220,6 @@ impl OpenCode {
             items::stop(&mut item);
             out.publish(Change::Updated(item));
         }
-        self.assistant = None;
-        self.reasoning = None;
     }
 
     fn notice(&mut self, out: &mut Out<Job>, text: &str) {
@@ -1166,12 +1244,15 @@ impl OpenCode {
         self.state.adapter_id = ADAPTER_ID.to_owned();
         out.publish(Change::State(self.state.clone()));
         // The pane runs `opencode acp`, which loads no TUI plugin: the
-        // synthetic hooks are what the agents sidebar hears.
+        // synthetic hooks are what the agents sidebar hears. The names must be
+        // ones the adapter maps: `PermissionRequest` is the one it reads as
+        // Blocked (a `PreToolUse` name would land as Unknown and the card would
+        // never show), and `Stop` closes the turn.
         let blocked = turn == Turn::Waiting;
         if blocked != self.reported_blocked && !self.session.is_empty() {
             self.reported_blocked = blocked;
             let payload = if blocked {
-                json!({"hook_event_name": "PreToolUse", "tool_name": "request_user_input"})
+                json!({"hook_event_name": "PermissionRequest"})
             } else if turn == Turn::Idle {
                 json!({"hook_event_name": "Stop"})
             } else {
@@ -1208,14 +1289,45 @@ fn agent_row(child: &str, title: &str, ended: bool, tool_uses: u32) -> v1::ChatI
     }
 }
 
-/// The first typed answer, when one was given beside the options.
-fn given_other(answer: &v1::ChatAnswer) -> &str {
-    answer
-        .answers
-        .iter()
-        .filter_map(|given| (!given.other_text.is_empty()).then_some(given.other_text.as_str()))
-        .next()
-        .unwrap_or_default()
+/// A form field's preset choices, wherever its schema puts them: an `enum` of
+/// strings, or `oneOf`/`anyOf` entries that each name a `const` (with an
+/// optional `title` to show in its place).
+fn choice_options(schema: &Value) -> Vec<v1::ChatOption> {
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|value| v1::ChatOption {
+                id: value.to_owned(),
+                label: value.to_owned(),
+                ..Default::default()
+            })
+            .collect();
+    }
+    for combinator in ["oneOf", "anyOf"] {
+        if let Some(entries) = schema.get(combinator).and_then(Value::as_array) {
+            let options: Vec<v1::ChatOption> = entries
+                .iter()
+                .filter_map(|entry| {
+                    let value = entry.get("const").and_then(Value::as_str)?;
+                    let label = entry
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or(value);
+                    Some(v1::ChatOption {
+                        id: value.to_owned(),
+                        label: label.to_owned(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            if !options.is_empty() {
+                return options;
+            }
+        }
+    }
+    Vec::new()
 }
 
 /// ACP's tool kinds as the chat's rows.
@@ -1259,13 +1371,91 @@ fn tool_detail(update: &Value) -> Option<String> {
 }
 
 fn apply_status(item: &mut v1::ChatItem, status: &str) {
-    let tool = item.tool.as_mut().expect("a tool item");
-    tool.status = match status {
+    item.tool.as_mut().expect("a tool item").status = status_of(status).into();
+}
+
+fn status_of(status: &str) -> Status {
+    match status {
         "completed" => Status::Ok,
         "failed" => Status::Failed,
         _ => Status::Running,
     }
-    .into();
+}
+
+/// A `tool_call` as a fresh row. The call names only the tool and its folder;
+/// the command itself arrives later, on the first `tool_call_update`.
+fn build_tool(update: &Value) -> Option<v1::ChatItem> {
+    let tool_call_id = update.get("toolCallId").and_then(Value::as_str)?;
+    let kind = tool_kind(
+        update
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let title = tool_verb(kind);
+    let detail = tool_detail(update).unwrap_or_default();
+    let mut item = items::tool(tool_call_id, kind, title, detail);
+    item.at_unix_millis = super::now_unix_millis();
+    apply_status(
+        &mut item,
+        update
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    Some(item)
+}
+
+/// Folds a `tool_call_update` into an existing row: its status, the command it
+/// runs (the update's `title`, which the call left bare), and its output.
+/// Output sits under `content[0].content.text`, not one level higher. Returns
+/// whether the row moved, so an unchanged one is not republished.
+fn apply_tool_update(item: &mut v1::ChatItem, update: &Value) -> bool {
+    let Some(tool) = item.tool.as_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(status) = update.get("status").and_then(Value::as_str) {
+        tool.status = status_of(status).into();
+        changed = true;
+    }
+    let named = update
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .or_else(|| tool_detail(update));
+    if let Some(detail) = named {
+        tool.detail = detail.chars().take(200).collect();
+        changed = true;
+    }
+    if let Some(output) = update
+        .pointer("/content/0/content/text")
+        .and_then(Value::as_str)
+    {
+        let bounded: String = output.chars().take(16 * 1024).collect();
+        tool.output_truncated = output.chars().count() > 16 * 1024;
+        tool.output_preview = bounded;
+        changed = true;
+    }
+    changed
+}
+
+/// Joins a replayed text chunk into the timeline: an item the id already seen
+/// grows, one not yet seen begins the run.
+fn replay_text(items: &mut Vec<v1::ChatItem>, id: &str, kind: Kind, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    match items.iter_mut().find(|item| item.id == id) {
+        Some(item) => item.text.push_str(text),
+        None => {
+            let mut item = items::text(id.to_owned(), kind, text.to_owned());
+            item.streaming = true;
+            item.at_unix_millis = super::now_unix_millis();
+            items.push(item);
+        }
+    }
 }
 
 /// One of the server's requests as the chat's pending request.
@@ -1311,21 +1501,20 @@ fn pending_request(pending: &Pending) -> v1::ChatPendingRequest {
         .and_then(Value::as_object)
     {
         for (key, property) in properties {
-            let options: Vec<v1::ChatOption> = property
-                .get("enum")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(|value| v1::ChatOption {
-                            id: value.to_owned(),
-                            label: value.to_owned(),
-                            ..Default::default()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            // A `<key>_custom` sibling is not a question of its own: it is the
+            // free-text escape the agent left beside `<key>`. It is dropped
+            // here and read as that question's `allow_other` below.
+            if let Some(base) = key.strip_suffix("_custom")
+                && properties.contains_key(base)
+            {
+                continue;
+            }
+            // A single answer names its choices beside the field; an array
+            // carries them one level down, under `items`.
+            let source = match property.get("type").and_then(Value::as_str) {
+                Some("array") => property.get("items").unwrap_or(property),
+                _ => property,
+            };
             questions.push(v1::ChatQuestion {
                 id: key.clone(),
                 header: key.chars().take(24).collect(),
@@ -1334,9 +1523,9 @@ fn pending_request(pending: &Pending) -> v1::ChatPendingRequest {
                     .and_then(Value::as_str)
                     .unwrap_or(key)
                     .to_owned(),
-                options,
+                options: choice_options(source),
                 multi_select: property.get("type").and_then(Value::as_str) == Some("array"),
-                allow_other: true,
+                allow_other: properties.contains_key(&format!("{key}_custom")),
             });
         }
     }
