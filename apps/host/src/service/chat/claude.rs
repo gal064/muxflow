@@ -914,6 +914,35 @@ pub(super) fn said(entry: &Value) -> Said {
     said_in(entry, attach::staging_directory().as_deref())
 }
 
+/// A message the user sent while the agent worked, which it took in between
+/// two steps. The session's record keeps it as an attachment that names the
+/// message's own id, not as a message (2.1.337). A subagent's report and a
+/// task's notice come so too, from elsewhere than the user. Going back to it
+/// would cut the turn it was taken into in two, so it cannot be gone back to.
+pub(super) fn taken_mid_turn(entry: &Value) -> Option<v1::ChatItem> {
+    let attachment = &entry["attachment"];
+    let from_user = string(attachment, "type") == "queued_command"
+        && string(attachment, "commandMode") == "prompt"
+        && matches!(string(&attachment["origin"], "kind"), "" | "human")
+        && attachment["isMeta"].as_bool() != Some(true);
+    if !from_user {
+        return None;
+    }
+    let Said::User(text, attachments) =
+        said(&json!({"message": {"content": attachment["prompt"]}}))
+    else {
+        return None;
+    };
+    let id = match string(attachment, "source_uuid") {
+        "" => string(entry, "uuid"),
+        id => id,
+    };
+    let mut item = items::text(id, Kind::User, text);
+    item.attachments = attachments;
+    item.at_unix_millis = items::unix_millis(string(entry, "timestamp"));
+    Some(item)
+}
+
 /// [`said`], with the paths under the text read as attachments when they lie
 /// in `staging`.
 fn said_in(entry: &Value, staging: Option<&std::path::Path>) -> Said {
@@ -1889,7 +1918,10 @@ impl Claude {
                 self.unconfirmed.retain(|item| item.id != id);
                 let mut item = items::text(id, Kind::User, text);
                 item.attachments = sent_with.unwrap_or(read);
-                item.rewindable = true;
+                // One the agent takes into the turn that runs is replayed while
+                // it still waits, before it says it started (2.1.337): see
+                // `taken_mid_turn`.
+                item.rewindable = self.outstanding.get(uuid) != Some(&true);
                 item.at_unix_millis = at;
                 out.publish(Change::Item(item));
             }
