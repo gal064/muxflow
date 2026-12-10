@@ -7,16 +7,28 @@
 //! - `30m`, `1h`, `2d`: that long from now;
 //! - `18:30`: the next time the clock reads that, today or tomorrow;
 //! - `tomorrow 09:00`;
+//! - `2d 09:00`: that many calendar days ahead, at the given local time;
 //! - `mon 09:00` (any weekday, short or long): the next such day, never today.
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Weekday};
 
 /// What Snooze offers until Settings says otherwise.
-pub const DEFAULT_TIMES: [&str; 4] = ["1h", "3h", "tomorrow 09:00", "mon 09:00"];
+pub const DEFAULT_TIMES: [&str; 7] = [
+    "1h",
+    "3h",
+    "tomorrow 09:00",
+    "2d 09:00",
+    "3d 09:00",
+    "4d 09:00",
+    "mon 09:00",
+];
 /// The most a menu lists.
 pub const MAX_TIMES: usize = 8;
 /// How far ahead a time can be, as the host allows.
 const MAX_AHEAD_DAYS: i64 = 365;
+// A later clock time and a backward offset change can add more than a day
+// to a calendar interval. The host caps elapsed time at 366 days.
+const MAX_CALENDAR_DAYS: i64 = MAX_AHEAD_DAYS - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WakeTime {
@@ -24,7 +36,8 @@ pub enum WakeTime {
     After(i64),
     /// The next time the clock reads this.
     At(NaiveTime),
-    Tomorrow(NaiveTime),
+    /// That many calendar days ahead, at this local time.
+    DaysAt(i64, NaiveTime),
     Next(Weekday, NaiveTime),
 }
 
@@ -54,7 +67,13 @@ pub fn parse(text: &str) -> Option<WakeTime> {
     }
     if let Some((day, time)) = text.split_once(char::is_whitespace) {
         if day == "tomorrow" {
-            return Some(WakeTime::Tomorrow(clock(time.trim())?));
+            return Some(WakeTime::DaysAt(1, clock(time.trim())?));
+        }
+        if let Some(days) = day.strip_suffix('d')
+            && let Ok(days) = days.parse()
+            && (1..=MAX_CALENDAR_DAYS).contains(&days)
+        {
+            return Some(WakeTime::DaysAt(days, clock(time.trim())?));
         }
         if let Some((weekday, _, _)) = WEEKDAYS
             .iter()
@@ -86,7 +105,8 @@ pub fn spelling(time: WakeTime) -> String {
         WakeTime::After(minutes) if minutes % 60 == 0 => format!("{}h", minutes / 60),
         WakeTime::After(minutes) => format!("{minutes}m"),
         WakeTime::At(time) => clock(time),
-        WakeTime::Tomorrow(time) => format!("tomorrow {}", clock(time)),
+        WakeTime::DaysAt(1, time) => format!("tomorrow {}", clock(time)),
+        WakeTime::DaysAt(days, time) => format!("{days}d {}", clock(time)),
         WakeTime::Next(day, time) => {
             let short = WEEKDAYS
                 .iter()
@@ -112,7 +132,8 @@ pub fn label(time: WakeTime) -> String {
         WakeTime::After(minutes) if minutes % 60 == 0 => plural(minutes / 60, "hour"),
         WakeTime::After(minutes) => plural(minutes, "minute"),
         WakeTime::At(time) => format!("At {}", clock(time)),
-        WakeTime::Tomorrow(time) => format!("Tomorrow, {}", clock(time)),
+        WakeTime::DaysAt(1, time) => format!("Tomorrow, {}", clock(time)),
+        WakeTime::DaysAt(days, time) => format!("In {days} days, {}", clock(time)),
         WakeTime::Next(day, time) => {
             let long = WEEKDAYS
                 .iter()
@@ -155,7 +176,7 @@ pub fn wake_at<Tz: TimeZone>(time: WakeTime, now: &DateTime<Tz>) -> i64 {
                 local(today + Duration::days(1), clock)
             }
         }
-        WakeTime::Tomorrow(clock) => local(today + Duration::days(1), clock),
+        WakeTime::DaysAt(days, clock) => local(today + Duration::days(days), clock),
         WakeTime::Next(day, clock) => {
             let ahead = (i64::from(day.num_days_from_monday())
                 - i64::from(today.weekday().num_days_from_monday()))
@@ -251,6 +272,9 @@ mod tests {
                 "In 1 hour",
                 "In 3 hours",
                 "Tomorrow, 09:00",
+                "In 2 days, 09:00",
+                "In 3 days, 09:00",
+                "In 4 days, 09:00",
                 "Monday, 09:00"
             ]
         );
@@ -266,6 +290,10 @@ mod tests {
         // Past today's: tomorrow's.
         assert_eq!(wake("09:00"), at(12, 9, 0));
         assert_eq!(wake("tomorrow 09:00"), at(12, 9, 0));
+        assert_eq!(wake("2d 09:00"), at(13, 9, 0));
+        assert_eq!(wake("3d 09:00"), at(14, 9, 0));
+        assert_eq!(wake("4d 09:00"), at(15, 9, 0));
+        assert_eq!(wake("2d"), at(13, 14, 20));
         assert_eq!(wake("mon 09:00"), at(16, 9, 0));
         // Never today, even later today.
         assert_eq!(wake("Wednesday 18:00"), at(18, 18, 0));
@@ -274,13 +302,17 @@ mod tests {
     #[test]
     fn settings_keep_what_they_understand_in_one_spelling() {
         assert_eq!(
-            parse_list("90m, 2 hours, nonsense, Friday 9:15, 1h, 120m"),
-            ["90m", "2h", "fri 09:15", "1h"]
+            parse_list("90m, 2 hours, nonsense, Friday 9:15, 1h, 120m, 2d 9:00, 1d 9:00"),
+            ["90m", "2h", "fri 09:15", "1h", "2d 09:00", "tomorrow 09:00"]
         );
         assert_eq!(parse_list("nonsense"), DEFAULT_TIMES);
         assert_eq!(parse("25:00"), None);
         assert_eq!(parse("0h"), None);
         assert_eq!(parse("400d"), None);
+        assert_eq!(parse("0d 09:00"), None);
+        assert!(parse("364d 09:00").is_some());
+        assert_eq!(parse("365d 09:00"), None);
+        assert_eq!(parse("2d 25:00"), None);
     }
 
     #[test]

@@ -23,7 +23,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
 };
-use objc2_foundation::{NSDictionary, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
@@ -181,6 +181,8 @@ pub struct NativeNotifications {
     route_directory: Option<Arc<File>>,
     /// Whether UserNotifications may be touched at all in this process.
     bundled: bool,
+    /// The request identifier of the notification each tag has on screen.
+    tags: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// UserNotifications throws NSInternalInconsistencyException for any
@@ -236,25 +238,55 @@ impl NativeNotifications {
         Self {
             route_directory,
             bundled,
+            tags: Arc::default(),
         }
     }
 
+    /// Shows a notification under `tag`, replacing the one already shown
+    /// under it.
     pub fn notify(
         &self,
+        tag: &str,
         title: &str,
         body: &str,
         route: NotificationRoute,
         request_action: bool,
         present_in_foreground: bool,
     ) -> Result<NotificationReceipt, String> {
-        self.post(Posting {
+        let identifier = Uuid::new_v4().to_string();
+        let receipt = self.post(Posting {
             title,
             body,
-            identifier: Uuid::new_v4().to_string(),
+            identifier: identifier.clone(),
             route: request_action.then_some(route),
             present_in_foreground,
             sound: false,
-        })
+        })?;
+        let replaced = self.tags.lock().unwrap().insert(tag.to_owned(), identifier);
+        if let Some(replaced) = replaced {
+            self.remove_delivered(&replaced);
+        }
+        Ok(receipt)
+    }
+
+    /// Takes the notification shown under `tag` off Notification Center.
+    pub fn withdraw(&self, tag: &str) {
+        let identifier = self.tags.lock().unwrap().remove(tag);
+        if let Some(identifier) = identifier {
+            self.remove_delivered(&identifier);
+        }
+    }
+
+    fn remove_delivered(&self, identifier: &str) {
+        if self.bundled {
+            let identifiers = NSArray::from_retained_slice(&[NSString::from_str(identifier)]);
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            // An accepted request may not be delivered yet.
+            center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
+            center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
+        }
+        routes().lock().unwrap().take(identifier);
+        remove_persisted_route(identifier);
     }
 
     /// The one notification a person can ask for directly.

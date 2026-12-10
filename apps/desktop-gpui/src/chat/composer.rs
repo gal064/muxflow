@@ -204,7 +204,7 @@ impl ChatPane {
 
     /// Whether Send is Stop: the agent works, and the host can be told.
     pub(super) fn stoppable(&self) -> bool {
-        self.turn() == ChatTurnState::Working && self.is_live()
+        self.turn() == ChatTurnState::Working && self.agent_refusal().is_none()
     }
 
     /// Closes the command list, or else the background list, or else cancels
@@ -317,6 +317,9 @@ impl ChatPane {
             return "Edit your message";
         }
         match self.send_refusal() {
+            None if self.connection() == ChatConnection::Connecting => {
+                "The agent is still starting. A message waits for it."
+            }
             None if self.turn() == ChatTurnState::Working => "Send a follow-up while it works",
             None => "Reply, or type / for commands and $ for skills",
             Some(reason) => reason,

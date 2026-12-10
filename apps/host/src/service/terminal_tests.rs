@@ -350,6 +350,35 @@ fn yielding_sizing_keeps_the_control_client_attached_until_reselection() {
     clients.stop();
 }
 
+/// A focus follows its pane's session only when it is not the one shown, so
+/// a click in a split keeps the window the desktop claimed for sizing.
+#[test]
+fn following_a_session_selects_it_only_when_another_is_shown() {
+    let recorded = RecordedClient::new();
+    let (mut clients, _events) = clients_with_recorded_client(&recorded);
+    clients.follow_session("$1").unwrap();
+    assert_eq!(clients.visible_session.as_deref(), Some("$1"));
+    recorded.wait_for(1, "refresh-client -f !ignore-size");
+
+    clients.sizing_window = Some("@1".into());
+    clients.follow_session("$1").unwrap();
+    assert_eq!(clients.sizing_window.as_deref(), Some("@1"));
+    recorded.fence(&mut clients, 2);
+    assert_eq!(
+        recorded
+            .written()
+            .matches("refresh-client -f !ignore-size")
+            .count(),
+        1,
+        "the session shown is not selected again"
+    );
+    assert!(
+        clients.follow_session("$2").is_err(),
+        "another session is selected, and has no client here"
+    );
+    clients.stop();
+}
+
 /// The common case, which must stay free. Every claim emits a
 /// `%session-changed` on this daemon's own control stream and so costs a
 /// topology reconcile; a session nobody else is attached to has no pointer to

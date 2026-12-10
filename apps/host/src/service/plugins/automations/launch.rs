@@ -26,7 +26,7 @@ const CODEX_COMMAND: &str = "codex --approve-for-me";
 
 /// Marks the one session runs open in. A tag rather than a name, so renaming
 /// the workspace does not make the helper create another.
-pub(super) const WORKSPACE_TAG: &str = "@muxflow-automation-workspace";
+pub(in crate::service::plugins) const WORKSPACE_TAG: &str = "@muxflow-automation-workspace";
 pub(super) const RUN_SESSION_TAG: &str = "@muxflow-automation-run-session";
 const WORKSPACE_NAME: &str = "automation";
 pub(super) const AUTOMATION_TAG: &str = "@muxflow-automation";

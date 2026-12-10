@@ -36,8 +36,8 @@ use gpui_kit::{
 use crate::{app::Core, notices, ui::shell::Shell};
 
 use keymap::{
-    ShortcutDisposition, ShortcutOverrides, command_for_shortcut, repair_shortcut_collisions,
-    shortcut_disposition, shortcut_from_keystroke,
+    ShortcutDisposition, ShortcutOverrides, command_for_shortcut, history_beats_field,
+    repair_shortcut_collisions, shortcut_disposition, shortcut_from_keystroke,
 };
 use quick_open::QuickOpenSource;
 use registry::{
@@ -246,8 +246,9 @@ fn store_overrides(
 /// Whether a chord pressed in a focused text field is one the field leaves
 /// alone, so the app's shortcut for it runs from anywhere, as Monaco let
 /// unhandled chords through. Typing, copy, cut and paste stay the field's, and
-/// so does every chord its own key context binds: ⌘A, ⌘Z, ⌘← and the rest.
-fn field_yields(event: &KeystrokeEvent, cx: &App) -> bool {
+/// so does every chord its own key context binds: ⌘A, ⌘Z, ⌘← and the rest,
+/// except block indent outside the file editor ([`history_beats_field`]).
+fn field_yields(command: &CommandDefinition, event: &KeystrokeEvent, cx: &App) -> bool {
     let keystroke = &event.keystroke;
     let modifiers = &keystroke.modifiers;
     if !modifiers.control && !modifiers.platform && keystroke.key.chars().count() == 1 {
@@ -264,11 +265,27 @@ fn field_yields(event: &KeystrokeEvent, cx: &App) -> bool {
     {
         return false;
     }
-    cx.key_bindings()
-        .borrow()
-        .bindings_for_input(std::slice::from_ref(keystroke), &event.context_stack)
-        .0
-        .is_empty()
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let (bindings, _) =
+        keymap.bindings_for_input(std::slice::from_ref(keystroke), &event.context_stack);
+    if bindings.is_empty() {
+        return true;
+    }
+    let actions: Vec<&str> = bindings
+        .iter()
+        .map(|binding| binding.action().name())
+        .collect();
+    // The editor's own Find field is inside it, but is a search box.
+    let in_file_editor = event
+        .context_stack
+        .iter()
+        .any(|context| context.contains(crate::editor::KEY_CONTEXT))
+        && !event
+            .context_stack
+            .iter()
+            .any(|context| context.contains(crate::editor::FIND_KEY_CONTEXT));
+    history_beats_field(command.id, &actions, in_file_editor)
 }
 
 fn on_keystroke(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
@@ -306,8 +323,7 @@ fn on_keystroke(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     // reaches the app, unless the app's command leaves it to the platform.
     let field_yields = has_input
         && command_for_shortcut(&pressed, commands.platform, &commands.overrides)
-            .is_some_and(|command| !command.native_fallback)
-        && field_yields(event, cx);
+            .is_some_and(|command| !command.native_fallback && field_yields(command, event, cx));
     let text_field = has_input && !field_yields;
     let disposition = shortcut_disposition(
         &pressed,

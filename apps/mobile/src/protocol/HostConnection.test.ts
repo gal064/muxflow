@@ -100,7 +100,7 @@ describe("handshake (§7.3)", () => {
     const transport = h.transports[0]!;
     const [hello, subscribe] = transport.drain();
     expect(hello?.requestId).toBe(1n);
-    expect(hello?.protocolMajor).toBe(5);
+    expect(hello?.protocolMajor).toBe(6);
     expect(hello?.payload.case).toBe("clientHello");
     if (hello?.payload.case !== "clientHello") throw new Error("unreachable");
     expect(hello.payload.value.bulkConnection).toBe(false);
@@ -129,10 +129,10 @@ describe("handshake (§7.3)", () => {
     const h = harness();
     h.connection.connect();
     await settle();
-    h.transports[0]!.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor: 6 }));
+    h.transports[0]!.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor: 7 }));
     expect(h.store.getState().connection).toMatchObject({
       state: "incompatible",
-      message: "This host's Muxflow helper speaks protocol v6; this app needs v5. Update Muxflow on this phone, or update the helper from Muxflow desktop.",
+      message: "This host's Muxflow helper speaks protocol v7; this app needs v6. Update Muxflow on this phone, or update the helper from Muxflow desktop.",
     });
     expect(h.transports[0]!.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -220,10 +220,9 @@ describe("ordered events (§7.4)", () => {
     expect(h.log.some((line) => line.includes("protocol.gap expected=8 got=9"))).toBe(true);
     expect(h.store.getState().connection).toMatchObject({ state: "reconnecting", attempt: 1 });
     expect(transport.closed).toBe(true);
-    // Backoff 2^0 = 1 s, then a brand-new connection with a new epoch.
-    await vi.advanceTimersByTimeAsync(999);
+    // The first try goes at once, on a brand-new connection with a new epoch.
     expect(h.dials).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
     expect(h.dials).toBe(2);
     const [hello] = h.transports[1]!.drain();
     if (hello?.payload.case !== "clientHello") throw new Error("unreachable");
@@ -352,12 +351,7 @@ describe("ordered events (§7.4)", () => {
         reply: create(VoiceSpeechSchema, { serverIdentity: "server-a", paneId: "%1", displayMarkdown: "**Done.**", speechText: "Done.", audio: new Uint8Array([0xff, 0xfb]), audioMime: "audio/mpeg", stateGeneration: 4n }),
       }),
     }));
-    transport.feed(event(EventKind.VOICE_REPLY_TEXT, 3n, {
-      voice: create(VoiceEventSchema, {
-        reply: create(VoiceSpeechSchema, { serverIdentity: "server-a", paneId: "%1", displayMarkdown: "**Done.**", speechText: "Done." }),
-      }),
-    }));
-    expect(received.map((e) => e.kind)).toEqual([EventKind.VOICE_PROVISION, EventKind.VOICE_REPLY, EventKind.VOICE_REPLY_TEXT]);
+    expect(received.map((e) => e.kind)).toEqual([EventKind.VOICE_PROVISION, EventKind.VOICE_REPLY]);
     expect(received[0]?.voice?.provision?.phase).toBe("downloading");
     expect(received[0]?.voice?.provision?.totalBytes).toBe(671088640n);
     expect(received[1]?.voice?.reply?.paneId).toBe("%1");
@@ -504,6 +498,27 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     expect(h.store.getState().connection).toMatchObject({ state: "connected" });
   });
 
+  it("cancels only the superseded request, even when its response arrives after the next one", async () => {
+    const h = harness();
+    const transport = await connectHappily(h);
+    transport.drain();
+    const old = new AbortController();
+    const next = new AbortController();
+    const request = terminalInput("%1", new Uint8Array([104]));
+    const first = h.connection.request(request, { signal: old.signal });
+    old.abort();
+    const second = h.connection.request(request, { signal: next.signal });
+    const frames = transport.drain();
+    expect(frames[1]?.payload).toMatchObject({ case: "cancel", value: { targetRequestId: frames[0]?.requestId } });
+    transport.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: frames[2]!.requestId }));
+    transport.feed(hostEnvelope({ case: "response", value: okResponse() }, { requestId: frames[0]!.requestId }));
+    await expect(first).rejects.toThrow("cancelled");
+    await expect(second).resolves.toMatchObject({ ok: true });
+    next.abort();
+    await expect(h.connection.request(request, { signal: old.signal })).rejects.toThrow("cancelled");
+    expect(transport.drain()).toEqual([]);
+  });
+
   it("drops the lane only after three unanswered requests in a row and 15 s of silence", async () => {
     const h = harness();
     const transport = await connectHappily(h);
@@ -535,7 +550,7 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     expect(h.store.getState().connection).toMatchObject({ state: "reconnecting", attempt: 1, message: "host stopped answering; reconnecting" });
   });
 
-  it("reconnects with exponential backoff on network loss and resets after 60 s connected", async () => {
+  it("reconnects at once, then with exponential backoff, and resets after 60 s connected", async () => {
     // The stable timer has to run on the injected clock too: frozen in the
     // background, it would never reset the exponent there. Record what is armed.
     const armed: number[] = [];
@@ -552,11 +567,14 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     expect(armed).toEqual([20_000, 60_000]);
     transport.closeFromRemote({ reason: "networkLost" });
     expect(h.store.getState().connection).toMatchObject({ state: "reconnecting", attempt: 1, message: "Connection lost." });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(h.dials).toBe(2);
+    // A host that fails at once is not dialled in a loop: the second try waits 2 s.
     h.transports[1]!.closeFromRemote({ reason: "networkLost" });
     expect(h.store.getState().connection.attempt).toBe(2);
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.dials).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
     expect(h.dials).toBe(3);
     transport = h.transports[2]!;
     transport.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n }));
@@ -574,9 +592,10 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     transport.feed(hostEnvelope({ case: "response", value: okResponse({ snapshot: topologySnapshot() }) }, { requestId: 2n }));
     await vi.advanceTimersByTimeAsync(60_000);
     transport.closeFromRemote({ reason: "networkLost" });
-    // After 60 s connected the exponent is back to 0: 1 s again.
+    // After 60 s connected the exponent is back to 0: at once again.
     expect(h.store.getState().connection).toMatchObject({ state: "reconnecting", attempt: 1 });
     expect(armed.filter((delayMs) => delayMs === 60_000)).toHaveLength(3);
+    expect(armed.at(-1)).toBe(0);
   });
 
   it("runs the backoff on the injected background timer and clears it on disconnect()", async () => {
@@ -624,7 +643,7 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     transport.closeFromRemote({ reason: "networkLost" });
     expect(store.getState().connection).toMatchObject({ state: "reconnecting", attempt: 1 });
     expect(cleared).toEqual(["w1", "w2"]);
-    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 1000]);
+    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 0]);
     // The JS clock advancing does nothing on its own.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(h.dials).toBe(1);
@@ -633,19 +652,19 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     await settle();
     expect(h.dials).toBe(2);
     expect(store.getState().connection.state).toBe("handshaking");
-    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 1000, 20_000]);
+    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 0, 20_000]);
     transport = h.transports[1]!;
     transport.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n }));
     transport.feed(hostEnvelope({ case: "response", value: okResponse({ snapshot: topologySnapshot() }) }, { requestId: 2n }));
     expect(store.getState().connection.state).toBe("connected");
     expect(cleared).toEqual(["w1", "w2", "w4"]);
-    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 1000, 20_000, 60_000]);
+    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 0, 20_000, 60_000]);
 
-    // The stable wake arriving resets the exponent: the next backoff is 1 s again, not 2 s.
+    // The stable wake arriving resets the exponent: the next try goes at once again, not after 2 s.
     armed[4]!.fn();
     transport.closeFromRemote({ reason: "networkLost" });
     expect(store.getState().connection).toMatchObject({ state: "reconnecting", attempt: 1 });
-    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 1000, 20_000, 60_000, 1000]);
+    expect(armed.map((entry) => entry.delayMs)).toEqual([20_000, 60_000, 0, 20_000, 60_000, 0]);
     connection.disconnect();
     expect(cleared).toEqual(["w1", "w2", "w4", "w6"]);
     expect(store.getState().connection.state).toBe("idle");

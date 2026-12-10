@@ -15,6 +15,7 @@ import {
   FileServiceRequestSchema,
   GitRequestSchema,
   GitSummaryBase,
+  type GitDiffTarget,
   Operation,
   RequestSchema,
   TmuxActionKind,
@@ -332,6 +333,34 @@ export function gitBranches(operationId: string, root: string, rootToken: string
   });
 }
 
+/** GIT_STATUS: the repository and its changed files, in `Response.git.status`. */
+export function gitStatus(operationId: string, root: string, rootToken: string, expectedServerIdentity: string): Request {
+  return create(RequestSchema, {
+    operation: Operation.GIT_STATUS,
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity }),
+  });
+}
+
+/**
+ * GIT_DIFF: one file's changes, in `Response.git.diff`, as the desktop's diff
+ * tab reads them. `repositoryId` is the one GIT_STATUS answered with; `path`
+ * is relative to the worktree root, as a status entry carries it.
+ */
+export function gitDiff(
+  operationId: string,
+  root: string,
+  rootToken: string,
+  expectedServerIdentity: string,
+  repositoryId: string,
+  path: Uint8Array,
+  diffTarget: GitDiffTarget,
+): Request {
+  return create(RequestSchema, {
+    operation: Operation.GIT_DIFF,
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget }),
+  });
+}
+
 // Terminal upload (docs/design/mobile-chat-plan.md §3 "Attachments"): how a
 // file reaches the host's upload folder. Bulk lane only, and all four on the
 // same connection: the host keeps an upload with the connection that prepared
@@ -411,7 +440,7 @@ export function voiceStatus(operationId: string, warm = false): Request {
 }
 
 /**
- * VOICE_PROVISION: the 697 MiB model download. `confirmed` is the user's
+ * VOICE_PROVISION: the speech models download. `confirmed` is the user's
  * consent and the host refuses without it (`voice_consent_required`), so the
  * builder sets it: the consent dialog is what calls this. Progress arrives as
  * EVENT_KIND_VOICE_PROVISION events; the response is the READY status.
@@ -436,15 +465,13 @@ export function voiceTranscribe(operationId: string, audio: Uint8Array, audioMim
 }
 
 /**
- * VOICE_SPEAK: `text` -> mp3 bytes, for replaying a reply whose pushed audio
- * failed, or arbitrary text. `voice` empty means the host default
- * ("en-US-AvaNeural"); `provider` is left unspecified, which the host reads as
- * EDGE_TTS.
+ * VOICE_SPEAK: `text` -> mp3 bytes in the host's voice, for a chat's reply,
+ * replaying a reply whose pushed audio failed, or arbitrary text.
  */
-export function voiceSpeak(operationId: string, text: string, voice = ""): Request {
+export function voiceSpeak(operationId: string, text: string): Request {
   return create(RequestSchema, {
     operation: Operation.VOICE_SPEAK,
-    voice: create(VoiceRequestSchema, { operationId, text, voice }),
+    voice: create(VoiceRequestSchema, { operationId, text }),
   });
 }
 
@@ -518,6 +545,11 @@ export function chatSend(target: ChatTarget, text: string, clientMessageId: stri
 /** CHAT_ACTION_INTERRUPT: stops the running turn. */
 export function chatInterrupt(target: ChatTarget): Request {
   return chat(ChatAction.INTERRUPT, target);
+}
+
+/** CHAT_ACTION_SEND_NOW: has the messages queued behind the running turn answered now, ending no command or subagent. */
+export function chatSendNow(target: ChatTarget): Request {
+  return chat(ChatAction.SEND_NOW, target);
 }
 
 /** CHAT_ACTION_ANSWER: answers `ChatState.pending`, named by its `requestId`. */

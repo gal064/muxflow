@@ -3,9 +3,9 @@
 
 use desktop_core::connection::ports::ForwardState;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window,
     base::TestSupportExt,
     component::{
         Disableable, Icon, Sizable,
@@ -29,7 +29,10 @@ use crate::{
 };
 use gpui_kit::component::menu::DropdownMenu;
 
-use super::{model::local_url, panel::PortsPanel};
+use super::{
+    model::local_url,
+    panel::{DesktopSharing, PortsPanel, ViewerStatus},
+};
 
 /// The two port fields, made with the first frame: an input needs a window.
 pub struct Fields {
@@ -144,12 +147,15 @@ impl Render for PortsPanel {
             .id("ports-panel")
             .test_support()
             .role(Role::Region)
-            .aria_label("Ports")
+            .aria_label("Remote host controls")
             .size_full()
             .min_h_0()
             .overflow_y_scroll();
         let Some(host) = self.host().cloned() else {
-            return section.child(quiet("Port forwarding needs an SSH host.", &palette));
+            return section.child(quiet(
+                "Connect to an SSH host to open its desktop or forward ports.",
+                &palette,
+            ));
         };
         let (remote_input, local_input) = self.fields(window, cx);
         let (remote_text, _) = self.texts(cx);
@@ -194,6 +200,79 @@ impl Render for PortsPanel {
                         }),
                 )
         });
+
+        let desktop = self.desktop(&host.profile_id);
+        let (desktop_action, disabled) = match desktop {
+            Some(DesktopSharing::Running {
+                status: ViewerStatus::Opening,
+                ..
+            }) => ("Opening…", true),
+            Some(DesktopSharing::Running {
+                status: ViewerStatus::Active,
+                ..
+            }) => ("Stop Sharing", false),
+            Some(DesktopSharing::Running {
+                status: ViewerStatus::Stopping,
+                ..
+            }) => ("Stopping…", true),
+            _ => ("Open Desktop", false),
+        };
+        let desktop_row = v_flex()
+            .px(ui(12.))
+            .py(ui(8.))
+            .gap(ui(4.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_label("Desktop", &palette))
+                    .child(
+                        Button::new("remote-open-desktop")
+                            .xsmall()
+                            .label(desktop_action)
+                            .disabled(disabled || !host.connected)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_desktop(cx))),
+                    ),
+            )
+            .when_some(
+                desktop.and_then(|desktop| match desktop {
+                    DesktopSharing::Failed(error) => Some(error.clone()),
+                    _ => None,
+                }),
+                |row, error| {
+                    row.child(
+                        div()
+                            .id("remote-desktop-error")
+                            .role(Role::Alert)
+                            .text_size(ui(TYPE_SECONDARY))
+                            .text_color(palette.danger_ink)
+                            .child(error.message),
+                    )
+                    .when_some(error.install, |row, install| {
+                        row.child(
+                            h_flex()
+                                .items_start()
+                                .gap(ui(6.))
+                                .child(
+                                    mono(install.clone(), &palette)
+                                        .id("remote-desktop-install")
+                                        .flex_1()
+                                        .min_w_0(),
+                                )
+                                .child(
+                                    Button::new("remote-desktop-copy-install")
+                                        .xsmall()
+                                        .label("Copy Command")
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                install.clone(),
+                                            ));
+                                        }),
+                                ),
+                        )
+                    })
+                },
+            );
 
         let form = h_flex()
             .items_center()
@@ -396,6 +475,13 @@ impl Render for PortsPanel {
 
         section
             .children(chooser)
+            .child(desktop_row)
+            .child(
+                div()
+                    .px(ui(12.))
+                    .pt(ui(8.))
+                    .child(section_label("Port forwarding", &palette)),
+            )
             .child(form)
             .children(error)
             .child(

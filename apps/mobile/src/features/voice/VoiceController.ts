@@ -5,10 +5,9 @@
 // session. The session outlives the screen: `voiceRegistry` keeps the
 // controller until `endSession()`; the screen `focus()`es and `blur()`s it.
 
-import { create } from "@bufbuild/protobuf";
 import { jsBackgroundTimer, type BackgroundTimer, type BackgroundTimerHandle } from "../../protocol/backgroundTimer";
 import { HostError, type HostConnection } from "../../protocol/HostConnection";
-import { VoiceSpeechSchema, type VoiceSpeech } from "../../protocol/gen/envelope_pb";
+import type { VoiceSpeech } from "../../protocol/gen/envelope_pb";
 import { newOperationId, terminalInput, voiceProvision, voiceSession, voiceSpeak, voiceStatus, voiceTranscribe } from "../../protocol/requests";
 import { utf8Encode } from "../terminal/bytes";
 import { CR } from "../terminal/chips";
@@ -74,7 +73,7 @@ export interface VoiceControllerOptions {
   submit?: (text: string, typeIntoPane: (text: string) => Promise<boolean>) => Promise<boolean | void>;
   /**
    * Whether the host pushes this pane's replies (VOICE_SESSION). Default true.
-   * A chat reads its own replies aloud with `speakReply`, so it registers nothing.
+   * A chat reads its own replies aloud with `syncChatReply`, so it registers nothing.
    */
   registerWithHost?: boolean;
 }
@@ -88,10 +87,10 @@ const UTTERANCE_STEPS = new Set(["record", "recorder.stop", "transcribe", "input
 export const MIN_UTTERANCE_MS = 300;
 /**
  * A take still recording this long after the press is sent as if released.
- * The host refuses audio over 120 s (`MAX_AUDIO_MILLIS`); the gap covers
+ * The host refuses audio over 300 s (`MAX_AUDIO_MILLIS`); the gap covers
  * `TAIL_HOLD_MS` and the encoder's clock not matching the phone's.
  */
-export const MAX_UTTERANCE_MS = 115_000;
+export const MAX_UTTERANCE_MS = 295_000;
 /**
  * How long the recorder keeps running after the finger lifts. Android's
  * MediaRecorder drops the audio still in its encoder pipeline when stopped
@@ -101,10 +100,14 @@ export const MAX_UTTERANCE_MS = 115_000;
 export const TAIL_HOLD_MS = 350;
 /** VOICE_SPEAK refuses longer text (`MAX_SPEAK_CHARS` in apps/host/src/service/voice.rs). */
 export const MAX_SPEAK_CHARS = 32 * 1024;
-/** A warm host answers in ~1 s; a cold sidecar may take up to 120 s to load (§4.3). */
-export const TRANSCRIBE_TIMEOUT_MS = 70_000;
+/**
+ * A warm host answers a short take in ~1 s. The budget covers the longest one:
+ * uploading ~1.8 MB over a weak mobile link, a cold sidecar load and ~6 s of
+ * recognition.
+ */
+export const TRANSCRIBE_TIMEOUT_MS = 120_000;
 export const SPEAK_TIMEOUT_MS = 60_000;
-/** The 697 MiB download answers only when done; progress arrives as events. */
+/** The speech model download answers only when done; progress arrives as events. */
 export const PROVISION_TIMEOUT_MS = 60 * 60_000;
 
 /** Refusals that are really a readiness report (§4.6): the card shows them, no toast. */
@@ -134,6 +137,11 @@ export class VoiceController {
   private everRegistered = false;
   /** The message whose file the shared player currently holds, when this controller loaded it. */
   private loadedMessageId: string | undefined;
+  private synthesis: AbortController | undefined;
+  /** Returning to this answer (e.g. after a reconnect) keeps manual playback available without repeating it. */
+  private lastPlayedChatReply: VoiceMessage | undefined;
+  /** A superseded chat answer stays dismissed across screen remounts, until this pane's controller is disposed. */
+  private dismissedChatItemId: string | undefined;
   private lastReplyGeneration = 0n;
   private messageCounter = 0;
   /** The `prepare()` in flight, so a press that lands before it settles waits for it instead of failing. */
@@ -152,7 +160,7 @@ export class VoiceController {
   private readonly submitDelayMs: number;
   private playbackRate: number;
   private autoPlay: boolean;
-  /** A reply that arrived while the microphone was listening stays manual-play only. */
+  /** A reply that arrived off screen in chat or while the microphone was listening stays manual-play only. */
   private autoPlaySuppressedMessageId: string | undefined;
   /** The utterance on its way to the pane, from release until it lands or fails. */
   private submission: Promise<void> | undefined;
@@ -272,10 +280,6 @@ export class VoiceController {
   /** Every reconnect is a new connection, and the host's registration is per connection (§4.3). */
   onConnected(): void {
     if (this.disposed) return;
-    // The audio may have been pushed to the connection that just went; Retry gets it, and a late arrival still lands.
-    const store = this.options.store.getState();
-    const reply = latestReply(store.sessions[this.sessionKey]);
-    if (reply?.audioPending) store.setMessageAudioError(this.sessionKey, reply.id, "The connection dropped before the audio arrived.");
     this.reregister();
     if (this.focused) void this.refreshStatus(true);
   }
@@ -330,6 +334,7 @@ export class VoiceController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.synthesis?.abort();
     this.focused = false;
     this.wantRegistered = false;
     this.endScreenOff();
@@ -653,29 +658,15 @@ export class VoiceController {
 
   // ---- replies ----------------------------------------------------------------
 
-  /** A pushed EVENT_KIND_VOICE_REPLY_TEXT: the reply shows now, and plays once its audio lands. */
-  onVoiceReplyText(speech: VoiceSpeech): void {
-    if (this.disposed) return;
-    this.appendReplyMessage(speech, true);
-  }
-
   /**
-   * A pushed EVENT_KIND_VOICE_REPLY: the audio for a reply already on screen,
-   * or the whole reply if its text never came. `failureDetail` is set when the
-   * host could not synthesize (`audio` empty): the text still shows, with a
-   * Retry that calls VOICE_SPEAK.
+   * A terminal reply pushed by the host (EVENT_KIND_VOICE_REPLY).
+   * `failureDetail` is set when the host could not
+   * synthesize (`audio` empty): the text still shows, with a Retry that calls
+   * VOICE_SPEAK.
    */
   onVoiceReply(speech: VoiceSpeech, failureDetail = ""): void {
-    if (this.disposed) return;
-    const session = this.options.store.getState().sessions[this.sessionKey];
-    const replyAt = Number(speech.replyAtUnixMillis);
-    const shown = replyAt > 0 ? session?.messages.find((candidate) => candidate.kind === "agent" && candidate.at === replyAt) : undefined;
-    // Only the newest reply keeps audio, and a later reply's text got here first.
-    if (shown && latestReply(session)?.id !== shown.id) {
-      this.log(`reply.audio.stale message=${shown.id}`);
-      return;
-    }
-    const message = shown ?? this.appendReplyMessage(speech, false);
+    if (this.disposed || this.forChat) return;
+    const message = this.appendReplyMessage(speech);
     if (!message) return;
     // Only a reply that lands on this screen mid-take is held back; one for a
     // session in the background waits for its own screen, like any other.
@@ -697,7 +688,7 @@ export class VoiceController {
   }
 
   /** The next reply replaces the last one's audio. Answers undefined for a repeat of the same turn. */
-  private appendReplyMessage(speech: VoiceSpeech, audioPending: boolean): VoiceMessage | undefined {
+  private appendReplyMessage(speech: VoiceSpeech): VoiceMessage | undefined {
     if (speech.stateGeneration !== 0n && speech.stateGeneration === this.lastReplyGeneration) {
       this.log(`reply.duplicate generation=${speech.stateGeneration}`);
       return undefined;
@@ -705,78 +696,96 @@ export class VoiceController {
     this.lastReplyGeneration = speech.stateGeneration;
     const store = this.options.store.getState();
     const previous = latestReply(store.sessions[this.sessionKey]);
-    if (previous?.fileUri) {
-      // The shared player is stopped only if it still holds *this* reply; another
-      // session may have taken it since (`loadedMessageId` alone would be stale).
-      if (store.playback?.messageId === previous.id) {
-        this.options.player.release();
-        store.setPlayback(undefined);
-      }
-      if (this.loadedMessageId === previous.id) this.loadedMessageId = undefined;
-      this.options.files.delete(previous.fileUri);
-    }
+    if (previous) this.releaseReply(previous);
     const message = this.message("agent", speech.displayMarkdown, {
       at: speech.replyAtUnixMillis > 0n ? Number(speech.replyAtUnixMillis) : this.now(),
       speechText: speech.speechText,
       truncated: speech.truncated,
       played: false,
-      audioPending,
     });
     store.appendReply(this.sessionKey, message);
     return message;
   }
 
-  /** The Retry on the newest reply whose pushed audio failed: synthesize it now and play. */
-  async retrySpeak(messageId: string): Promise<void> {
-    const connection = this.liveConnection();
-    if (!connection) return;
-    const message = this.find(messageId);
-    // Only the newest reply may hold the session's one file (§1).
-    if (!message || message.kind !== "agent" || latestReply(this.options.store.getState().sessions[this.sessionKey])?.id !== messageId) return;
-    const operationId = newOperationId();
-    this.log(`speak.request operation=${operationId} message=${messageId}`);
-    try {
-      const response = await connection.request(voiceSpeak(operationId, message.speechText), { timeoutMs: SPEAK_TIMEOUT_MS });
-      if (this.disposed) return;
-      const speech = response.voice?.speech;
-      if (!speech || speech.audio.byteLength === 0) throw new Error("The host returned no audio.");
-      const uri = this.options.files.writeReply(this.sessionKey, speech.audio);
-      this.options.store.getState().setMessageAudio(this.sessionKey, messageId, uri);
-      this.log(`speak.retry ${speech.audio.byteLength} bytes`);
-      this.play(messageId);
-    } catch (error) {
-      this.fail("speak", error);
-    }
+  private releaseReply(message: VoiceMessage): void {
+    this.synthesis?.abort();
+    if (this.ownPlayback()?.messageId === message.id) this.stopForExit("reply replaced");
+    if (message.fileUri) this.options.files.delete(message.fileUri);
   }
 
-  /**
-   * A chat's finished reply, read aloud: VOICE_SPEAK, then the same path as a
-   * pushed reply. `at` is the reply's own time, so a repeat of it is matched.
-   */
-  async speakReply(markdown: string, at: number): Promise<void> {
+  /** A new user message, turn, or rewind immediately retires the old chat audio, even mid-request. */
+  dismissChatReply(retiredItemId?: string): void {
     if (this.disposed) return;
-    const connection = this.liveConnection();
-    if (!connection) return;
-    const text = markdown.slice(0, MAX_SPEAK_CHARS);
-    const operationId = newOperationId();
-    this.log(`speak.request operation=${operationId} reply chars=${text.length}`);
-    let speech: VoiceSpeech | undefined;
-    let failure = "";
+    if (retiredItemId) this.dismissedChatItemId = retiredItemId;
+    const store = this.options.store.getState();
+    const message = latestReply(store.sessions[this.sessionKey]);
+    if (!message?.chatItemId) return;
+    this.releaseReply(message);
+    store.removeMessage(this.sessionKey, message.id);
+  }
+
+  /** Reserve the reply's identity before requesting audio. A snapshot of the same reply keeps its player. */
+  async syncChatReply(voiceMode: boolean, itemId: string, markdown: string, at: number, manualOnly = false): Promise<void> {
+    if (this.disposed) return;
+    const store = this.options.store.getState();
+    const current = latestReply(store.sessions[this.sessionKey]);
+    if (current?.chatItemId === itemId && current.displayText === markdown) {
+      if (manualOnly) this.autoPlaySuppressedMessageId = current.id;
+      if (voiceMode) return;
+      // Switching to the keyboard stops playback. The same completed answer can still be replayed offline.
+      if (current.fileUri) {
+        this.stopForExit("keyboard");
+        return;
+      }
+    }
+    this.dismissChatReply();
+    if (!voiceMode || itemId === this.dismissedChatItemId) return;
+    const message = this.message("agent", markdown, {
+      chatItemId: itemId,
+      at: at || this.now(),
+      speechText: markdown.slice(0, MAX_SPEAK_CHARS),
+      truncated: markdown.length > MAX_SPEAK_CHARS,
+      played: this.lastPlayedChatReply?.chatItemId === itemId && this.lastPlayedChatReply.displayText === markdown,
+    });
+    if (manualOnly) this.autoPlaySuppressedMessageId = message.id;
+    store.appendReply(this.sessionKey, message);
+    await this.requestReplyAudio(message, false);
+  }
+
+  async retrySpeak(messageId: string): Promise<void> {
+    const message = latestReply(this.options.store.getState().sessions[this.sessionKey]);
+    if (message?.id !== messageId || !message.audioError || this.disposed) return;
+    this.options.store.getState().setMessageAudioError(this.sessionKey, message.id, undefined);
+    await this.requestReplyAudio(message, true);
+  }
+
+  private async requestReplyAudio(message: VoiceMessage, retry: boolean): Promise<void> {
+    const store = this.options.store.getState();
+    const synthesis = new AbortController();
+    this.synthesis = synthesis;
+    const stillCurrent = () => !this.disposed && !synthesis.signal.aborted && latestReply(this.options.store.getState().sessions[this.sessionKey])?.id === message.id;
     try {
-      const response = await connection.request(voiceSpeak(operationId, text), { timeoutMs: SPEAK_TIMEOUT_MS });
-      speech = response.voice?.speech;
-      if (!speech || speech.audio.byteLength === 0) failure = "The host returned no audio.";
+      const connection = this.liveConnection();
+      if (!connection) throw new Error("Not connected.");
+      const operationId = newOperationId();
+      this.log(`speak.request operation=${operationId} message=${message.id} chars=${message.speechText.length}`);
+      const response = await connection.request(voiceSpeak(operationId, message.speechText), { timeoutMs: SPEAK_TIMEOUT_MS, signal: synthesis.signal });
+      // All replies in a pane share one MP3 path. Check before touching the file as well as the UI.
+      if (!stillCurrent()) return;
+      const speech = response.voice?.speech;
+      if (!speech?.audio.byteLength) throw new Error("The host returned no audio.");
+      const uri = this.options.files.writeReply(this.sessionKey, speech.audio);
+      store.setMessageAudio(this.sessionKey, message.id, uri, { speechText: speech.speechText, truncated: speech.truncated || message.truncated });
+      if (this.focused && this.options.recorderCoordinator.isListening) this.autoPlaySuppressedMessageId = message.id;
+      if (retry) this.play(message.id);
+      else this.playUnplayedIfListening();
     } catch (error) {
-      failure = describe(error);
+      if (!stillCurrent()) return;
+      store.setMessageAudioError(this.sessionKey, message.id, describe(error) || "The host returned no audio.");
+      if (retry) this.fail("speak", error);
+    } finally {
+      if (this.synthesis === synthesis) this.synthesis = undefined;
     }
-    if (this.disposed) return;
-    const replyAtUnixMillis = BigInt(Math.round(at));
-    if (speech && !failure) {
-      this.onVoiceReply({ ...speech, displayMarkdown: markdown, truncated: speech.truncated || text.length < markdown.length, replyAtUnixMillis });
-      return;
-    }
-    // The text still shows, with the Retry a failed synthesis gets.
-    this.onVoiceReply(create(VoiceSpeechSchema, { displayMarkdown: markdown, speechText: text, replyAtUnixMillis }), failure);
   }
 
   // ---- playback ---------------------------------------------------------------
@@ -796,6 +805,7 @@ export class VoiceController {
       store.setPlayback({ ...current, state: "playing" });
     }
     this.options.player.play();
+    if (message.chatItemId) this.lastPlayedChatReply = message;
     store.markPlayed(this.sessionKey, messageId);
     this.log(`play message=${messageId}`);
   }
@@ -1082,7 +1092,6 @@ export class VoiceController {
       truncated: false,
       fileUri: undefined,
       audioError: undefined,
-      audioPending: false,
       played: true,
       ...overrides,
     };

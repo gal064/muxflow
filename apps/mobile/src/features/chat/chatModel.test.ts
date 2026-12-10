@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { ChatCommandKind, ChatItemKind, ChatToolStatus, ChatTurnState } from "../../protocol/gen/chat_pb";
+import { ChatCommandKind, ChatConnection, ChatItemKind, ChatToolStatus, ChatTurnState } from "../../protocol/gen/chat_pb";
 import {
   applyChatEvent,
   applyOlderPage,
+  canStop,
   compactTokens,
   newChatPane,
-  replyToSpeak,
   sideQuestion,
   slashMatches,
+  stopAction,
   usageFraction,
   usageLabel,
   withDictation,
@@ -209,23 +210,6 @@ describe("the slash list", () => {
   });
 });
 
-describe("voice mode", () => {
-  it("reads the newest reply once, when a turn ends", () => {
-    const working = paneFrom([snapshotEvent(0n, chatItems(), { state: state({ turn: ChatTurnState.WORKING }) })]);
-    const idle = { ...working, state: state({ turn: ChatTurnState.IDLE }) };
-    expect(replyToSpeak(ChatTurnState.WORKING, idle, undefined)?.id).toBe("a1");
-    expect(replyToSpeak(ChatTurnState.WORKING, idle, "a1")).toBeUndefined();
-    expect(replyToSpeak(ChatTurnState.IDLE, idle, undefined)).toBeUndefined();
-    expect(replyToSpeak(ChatTurnState.WORKING, working, undefined)).toBeUndefined();
-    // A user message after the last reply: nothing new was said.
-    const asked = { ...idle, items: [...idle.items, text("q2", ChatItemKind.USER, "and?")] };
-    expect(replyToSpeak(ChatTurnState.WORKING, asked, undefined)).toBeUndefined();
-    // Tools after the reply do not hide it.
-    const tooled = { ...idle, items: [...idle.items, tool("t9", { detail: "ls" })] };
-    expect(replyToSpeak(ChatTurnState.WAITING, tooled, undefined)?.id).toBe("a1");
-  });
-});
-
 describe("dictation", () => {
   it("is what was typed, then what was said", () => {
     expect(withDictation("Also check the README", "and run the tests")).toBe("Also check the README and run the tests");
@@ -244,5 +228,71 @@ describe("context usage", () => {
     const unknownWindow = { ...pane, state: state({ usage: { usedTokens: 12_000n, windowTokens: 0n } }) };
     expect(usageLabel(unknownWindow)).toBe("12k");
     expect(usageFraction(unknownWindow)).toBeUndefined();
+  });
+});
+
+describe("what Stop does (the desktop's Escape)", () => {
+  const working = (items = chatItems()) => paneFrom([snapshotEvent(5n, items, { state: state({ turn: ChatTurnState.WORKING }) })]);
+  const queued = text("q", ChatItemKind.USER, "Also check the docs.", { queued: true });
+
+  it("stops the agent when no message waits", () => {
+    expect(stopAction(working(), false)).toBe("interrupt");
+    expect(stopAction(undefined, false)).toBe("interrupt");
+  });
+
+  it("has a queued message answered now instead", () => {
+    expect(stopAction(working([...chatItems(), queued]), false)).toBe("sendNow");
+    expect(stopAction(working([...chatItems(), { ...queued, queued: false }]), false)).toBe("interrupt");
+  });
+
+  it("does nothing more once Stop was pressed", () => {
+    expect(stopAction(working(), true)).toBe("none");
+    expect(stopAction(working([...chatItems(), queued]), true)).toBe("none");
+  });
+});
+
+describe("when Stop shows (the desktop's stoppable)", () => {
+  const at = (turn: ChatTurnState, connection: ChatConnection) => paneFrom([snapshotEvent(5n, chatItems(), { state: state({ turn, connection }) })]);
+
+  it("only while the turn works and the agent can be told", () => {
+    expect(canStop(at(ChatTurnState.WORKING, ChatConnection.READY), true)).toBe(true);
+    // The agent still starts: the host could not pass a stop on.
+    expect(canStop(at(ChatTurnState.WORKING, ChatConnection.CONNECTING), true)).toBe(false);
+    expect(canStop(at(ChatTurnState.IDLE, ChatConnection.READY), true)).toBe(false);
+    expect(canStop(at(ChatTurnState.WAITING, ChatConnection.READY), true)).toBe(false);
+    expect(canStop(at(ChatTurnState.WORKING, ChatConnection.READY), false)).toBe(false);
+    expect(canStop({ ...at(ChatTurnState.WORKING, ChatConnection.READY), status: "gone" }, true)).toBe(false);
+    expect(canStop(undefined, true)).toBe(false);
+  });
+});
+
+describe("timing thoughts (the desktop's thought_took)", () => {
+  const T0 = 1_800_000_000_000;
+  const thinking = (streaming: boolean, body = "Look at the view.") => text("t", ChatItemKind.REASONING, body, { streaming });
+
+  it("times a thought from when it appeared streaming to when it ended", () => {
+    const started = applyChatEvent(opened(10n), itemEvent(11n, thinking(true)), T0).pane;
+    expect(started.thoughts).toEqual({ t: { since: T0 } });
+    const grown = applyChatEvent(started, deltaEvent(12n, "t", " Then the pane."), T0 + 2_000).pane;
+    expect(grown.thoughts).toBe(started.thoughts);
+    const ended = applyChatEvent(grown, updatedEvent(13n, thinking(false)), T0 + 8_400).pane;
+    expect(ended.thoughts).toEqual({ t: { took: 8_400 } });
+    // Its time is kept once taken.
+    expect(applyChatEvent(ended, updatedEvent(14n, thinking(false, "Edited.")), T0 + 20_000).pane.thoughts).toEqual({ t: { took: 8_400 } });
+  });
+
+  it("does not time one it did not see start", () => {
+    // Already finished when it arrived, or seen only in a snapshot.
+    expect(applyChatEvent(opened(10n), itemEvent(11n, thinking(false)), T0).pane.thoughts).toEqual({});
+    const inSnapshot = paneFrom([snapshotEvent(10n, [...chatItems(), thinking(true)])]);
+    expect(applyChatEvent(inSnapshot, updatedEvent(11n, thinking(false)), T0).pane.thoughts).toEqual({});
+  });
+
+  it("forgets them on a snapshot, and the ones a rewind removes", () => {
+    const started = applyChatEvent(opened(10n), itemEvent(11n, thinking(true)), T0).pane;
+    expect(applyChatEvent(started, snapshotEvent(20n, chatItems()), T0).pane.thoughts).toEqual({});
+    const items = opened(10n).items;
+    expect(applyChatEvent(started, truncateEvent(12n, items[items.length - 1]!.id), T0).pane.thoughts).toEqual({});
+    expect(applyChatEvent(started, truncateEvent(12n, "t"), T0).pane.thoughts).toEqual({ t: { since: T0 } });
   });
 });

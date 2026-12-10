@@ -387,6 +387,7 @@ fn action_selects_session(action_kind: v1::TmuxActionKind) -> bool {
         v1::TmuxActionKind::SelectSession
             | v1::TmuxActionKind::CreateSession
             | v1::TmuxActionKind::CreateWindow
+            | v1::TmuxActionKind::FocusPane
     )
 }
 
@@ -422,7 +423,14 @@ fn prepare_action_session_selection(
                 )
             })?;
     } else {
-        terminal.select_session(&result.session_id).map_err(|error| {
+        // A pane focused in the session already shown, as a click in a split
+        // is, keeps the window sizing claimed for it.
+        let selected = if action_kind == v1::TmuxActionKind::FocusPane {
+            terminal.follow_session(&result.session_id)
+        } else {
+            terminal.select_session(&result.session_id)
+        };
+        selected.map_err(|error| {
             anyhow::anyhow!(
                 "outcome unknown: action remained authoritative but client session selection failed: {error}"
             )
@@ -488,7 +496,39 @@ mod tests {
         assert!(action_selects_session(v1::TmuxActionKind::SelectSession));
         assert!(action_selects_session(v1::TmuxActionKind::CreateSession));
         assert!(action_selects_session(v1::TmuxActionKind::CreateWindow));
+        // A focus is a whole move to its pane, workspace included.
+        assert!(action_selects_session(v1::TmuxActionKind::FocusPane));
         assert!(!action_selects_session(v1::TmuxActionKind::SelectWindow));
+    }
+
+    /// A focus in another workspace has this connection's control client
+    /// follow it there, as a `SelectSession` would.
+    #[test]
+    fn a_focus_in_another_session_moves_the_control_client_there() {
+        let terminal = Arc::new(Mutex::new(TerminalClients::new(
+            Arc::new(OutputCredit::new()),
+            crate::service::topology_output_trigger::TopologyOutputTrigger::default(),
+        )));
+        let (event_tx, _events) = mpsc::channel(4);
+        let focused = v1::TmuxActionResult {
+            session_id: "$2".into(),
+            window_id: "@3".into(),
+            pane_id: "%4".into(),
+            ..Default::default()
+        };
+        // No control client in this fixture, so the attempt is the evidence.
+        let error = prepare_action_session_selection(
+            v1::TmuxActionKind::FocusPane,
+            &focused,
+            &terminal,
+            &event_tx,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("session has no control client"),
+            "{error}"
+        );
     }
 
     /// The precheck's two halves are separable on purpose: a topology that moved

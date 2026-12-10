@@ -377,6 +377,46 @@ fn each_item_of_a_thread_is_drawn_as_the_row_of_its_kind() {
 
 // --- the recorded session ---------------------------------------------------
 
+#[tokio::test]
+async fn a_held_message_that_never_reached_codex_is_reported_at_exit() {
+    let mut replay = replay();
+    replay.send("m1", "First.");
+    replay.end("The agent did not start as a chat.");
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert_eq!(
+        replay.client.state.failure,
+        "Your queued message could not be delivered. The agent did not start as a chat."
+    );
+}
+
+#[tokio::test]
+async fn a_second_startup_message_stays_queued_when_the_thread_opens() {
+    let mut replay = replay();
+    replay.send("m1", "First.");
+    replay.send("m2", "/review");
+    assert!(replay.client.item("m2").unwrap().queued);
+    replay.connect(&tag("", Launch::default()));
+    replay.play(&mut STREAM.lines().peekable(), "@thread/start");
+    assert!(!replay.client.item("m1").unwrap().queued);
+    assert!(replay.client.item("m2").unwrap().queued);
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "m1"
+    );
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD,
+        "turn": {"id": "t1", "status": "completed"}}});
+    replay.agent(&completed.to_string());
+    assert_eq!(
+        replay.last_asked("review/start")["params"]["threadId"],
+        THREAD
+    );
+    assert!(!replay.client.item("m2").unwrap().queued);
+}
+
 /// The whole recorded conversation, with what a client sees at each step.
 #[tokio::test]
 async fn the_recorded_session_reads_as_the_conversation_it_was() {
@@ -1118,6 +1158,50 @@ async fn a_turn_that_fails_says_why_and_another_threads_events_are_not_this_chat
 fn item_event(method: &str, item: Value) -> String {
     json!({"method": method, "params": {"threadId": THREAD, "turnId": "t1", "item": item}})
         .to_string()
+}
+
+#[tokio::test]
+async fn a_wait_without_a_status_stays_running_until_it_ends() {
+    // Codex sends the same item shape at start and completion, without a
+    // status field. The notification says which happened.
+    let wait = json!({"type": "sleep", "id": "wait", "durationMs": 1_758_000});
+    for completed in [true, false] {
+        let (mut replay, _lines) = opened(Launch::default());
+        replay.send("m1", "Wait.");
+        replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+        replay.agent(&item_event("item/started", wait.clone()));
+        let tool =
+            |replay: &Replay<Codex>| replay.client.item("wait").unwrap().tool.clone().unwrap();
+        let running = tool(&replay);
+        assert_eq!(running.detail, "1758s");
+        assert_eq!(running.status, i32::from(Status::Running));
+        assert!(running.result_summary.is_empty());
+
+        if completed {
+            replay.agent(&item_event("item/completed", wait.clone()));
+            let done = tool(&replay);
+            assert_eq!(done.status, i32::from(Status::Ok));
+            assert_eq!(done.result_summary, "done");
+        } else {
+            replay.agent(
+                &json!({"method": "turn/completed", "params": {"threadId": THREAD,
+                    "turn": {"id": "t1", "status": "interrupted"}}})
+                .to_string(),
+            );
+            let stopped = tool(&replay);
+            assert_eq!(stopped.status, i32::from(Status::Failed));
+            assert_eq!(stopped.result_summary, "stopped");
+        }
+    }
+}
+
+#[test]
+fn a_wait_read_back_after_it_ends_is_done_even_in_an_active_turn() {
+    let wait = json!({"type": "sleep", "id": "wait", "durationMs": 12_000,
+        "startedAtMs": 100, "completedAtMs": 12_100});
+    let tool = thread_item(&wait, false).unwrap().tool.unwrap();
+    assert_eq!(tool.status, i32::from(Status::Ok));
+    assert_eq!(tool.result_summary, "done");
 }
 
 /// A `subAgentActivity` item of `kind` for the subagent on `thread`, as
@@ -2130,6 +2214,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
         json!([inner.clone(), outer.clone()]),
     ] {
         let mut replay = replay();
+        replay.send("m1", "after the review");
+        assert!(!replay.client.item("m1").unwrap().queued);
         replay.connect(&tag(THREAD, Launch::default()));
         initialized(&mut replay);
         replay.agent(
@@ -2137,7 +2223,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
                 "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
             .to_string(),
         );
-        replay.send("m1", "after the review");
+        assert!(replay.client.item("m1").unwrap().queued);
+        replay.send("m2", "and then this");
         assert!(
             replay
                 .written
@@ -2161,6 +2248,8 @@ async fn a_review_running_when_read_back_takes_no_message() {
             "m1",
             "{turns}"
         );
+        assert!(!replay.client.item("m1").unwrap().queued);
+        assert!(replay.client.item("m2").unwrap().queued);
     }
 }
 
@@ -2223,7 +2312,13 @@ async fn a_subagent_read_back_ends_as_its_activities_or_its_thread_say() {
         .iter()
         .map(|item| item.id.as_str())
         .collect();
-    assert_eq!(ids, ["a", "b"], "{:#?}", replay.client.outline());
+    // Its end, the last its turn kept, came once the turn was over.
+    assert_eq!(
+        ids,
+        ["a", "b", "woke-a-done"],
+        "{:#?}",
+        replay.client.outline()
+    );
     let status = |replay: &Replay<Codex>, id: &str| {
         replay.client.item(id).unwrap().tool.clone().unwrap().status
     };
@@ -2657,5 +2752,327 @@ async fn send_now_stops_a_compaction_a_message_waits_behind() {
     assert_eq!(
         replay.last_asked("turn/start")["params"]["clientUserMessageId"],
         "m2"
+    );
+}
+
+// --- a subagent that comes back ----------------------------------------------
+
+/// Recorded on 0.174.0 (multi-agent v2), driven as the host drives the
+/// server, each with the thread as `thread/resume` read it back after. Hook
+/// and delta notifications left out, paths replaced; `_sent` lines are what
+/// the driver wrote. The parent starts a subagent and ends its turn without
+/// waiting, twice. Each subagent ends while no turn runs: Codex starts no
+/// turn for it, and keeps its end after all its turn did.
+const AGENT_IDLE: (&str, &str) = (
+    include_str!("../fixtures/codex-agent-idle.stream.jsonl"),
+    include_str!("../fixtures/codex-agent-idle.resume.json"),
+);
+/// The parent starts a subagent and waits for it in its turn: the
+/// subagent's end comes in the turn, and the parent answers after it.
+const AGENT_WAITED: (&str, &str) = (
+    include_str!("../fixtures/codex-agent-wait.stream.jsonl"),
+    include_str!("../fixtures/codex-agent-wait.resume.json"),
+);
+
+/// What the conversation says, tools left out: who said it, and what.
+fn conversation(items: &[v1::ChatItem]) -> Vec<(Kind, String)> {
+    items
+        .iter()
+        .filter(|item| item.tool.is_none())
+        .map(|item| (Kind::try_from(item.kind).unwrap(), item.text.clone()))
+        .filter(|(kind, _)| matches!(kind, Kind::User | Kind::Assistant | Kind::Notice))
+        .collect()
+}
+
+/// The recording played to a new chat, whole: what the driver sent is
+/// sent by the chat, and the server's answers answer the chat's asks.
+fn played_live(stream: &str) -> Replay<Codex> {
+    let mut replay = replay();
+    replay.connect(&tag("", Launch::default()));
+    let mut asked: BTreeMap<u64, String> = BTreeMap::new();
+    let mut turns = 0;
+    for line in stream.lines() {
+        let mut message: Value = serde_json::from_str(line).unwrap();
+        if let Some(sent) = message.get("_sent") {
+            let method = string(sent, "method").to_owned();
+            asked.insert(sent["id"].as_u64().unwrap(), method.clone());
+            if method == "turn/start" {
+                turns += 1;
+                let text = string(&sent["params"]["input"][0], "text");
+                replay.send(&format!("m{turns}"), text);
+            }
+            continue;
+        }
+        if message.get("method").is_none()
+            && let Some(method) = message["id"].as_u64().and_then(|id| asked.get(&id))
+        {
+            message["id"] = json!(format!("@{method}"));
+        }
+        // The driver named no message of its own; the chat names each it
+        // sends, and Codex echoes the name.
+        let item = &mut message["params"]["item"];
+        if string(item, "type") == "userMessage" {
+            item["clientId"] = json!(format!("m{turns}"));
+        }
+        replay.agent(&message.to_string());
+    }
+    replay
+}
+
+/// The thread as `thread/resume` read it back, opened by a chat on it.
+fn read_back(resumed: &str) -> Replay<Codex> {
+    let mut answer: Value = serde_json::from_str(resumed).unwrap();
+    let thread = string(&answer["result"]["thread"], "id").to_owned();
+    answer["id"] = json!("@thread/resume");
+    let mut replay = replay();
+    replay.connect(&tag(&thread, Launch::default()));
+    initialized(&mut replay);
+    replay.agent(&answer.to_string());
+    replay
+}
+
+#[track_caller]
+fn assert_reads(said: &[(Kind, String)], expected: &[(Kind, &str)]) {
+    let matches = said.len() == expected.len()
+        && said
+            .iter()
+            .zip(expected)
+            .all(|((kind, text), (want, start))| kind == want && text.starts_with(start));
+    assert!(matches, "read:\n{said:#?}\nexpected:\n{expected:#?}");
+}
+
+/// What Codex says to the user mid-turn is an `agentMessage` of phase
+/// `commentary` (0.174.0): reply text, as its answer is (see the test after
+/// this one). Its reasoning is a `reasoning` item, and stays reasoning. The
+/// recorded reasoning had no summary; one is given here.
+#[tokio::test]
+async fn reasoning_stays_reasoning_beside_commentary() {
+    let (stream, _) = AGENT_IDLE;
+    let reasoning = "\"type\":\"reasoning\",\"id\":\"rs_038bba828c703b34016b15eef1b1f087d09283fb1e9f91f450\",\"summary\":[]";
+    assert!(stream.contains(reasoning));
+    let stream = stream.replace(
+        reasoning,
+        &reasoning.replace("[]", "[\"Planning the second subagent.\"]"),
+    );
+    let live = played_live(&stream);
+    let item = live
+        .client
+        .items
+        .iter()
+        .find(|item| item.id == "rs_038bba828c703b34016b15eef1b1f087d09283fb1e9f91f450")
+        .unwrap();
+    assert_eq!(
+        (Kind::try_from(item.kind).unwrap(), item.text.as_str()),
+        (Kind::Reasoning, "Planning the second subagent.")
+    );
+    let commentary = conversation(&live.client.items);
+    assert!(commentary.contains(&(
+        Kind::Assistant,
+        "I’ll start the subagent and end my turn without waiting.".into()
+    )));
+}
+
+#[tokio::test]
+async fn a_subagent_that_ends_while_no_turn_runs_is_said_to_have_come_back() {
+    let (stream, resumed) = AGENT_IDLE;
+    let expected = [
+        (Kind::User, "Spawn a subagent whose task is"),
+        (Kind::Assistant, "I’ll start the subagent"),
+        (Kind::Assistant, "I started the subagent"),
+        // Codex starts no turn for it: the notice is all that says so.
+        (Kind::Notice, "line_count reported back"),
+        (Kind::User, "Spawn another subagent"),
+        (Kind::Assistant, "I’ll start a second subagent"),
+        (
+            Kind::Assistant,
+            "I started the second subagent, and the first counted 3 lines",
+        ),
+        (Kind::Notice, "line_count_b reported back"),
+    ];
+    let live = played_live(stream);
+    live.client.assert_settled();
+    let said = conversation(&live.client.items);
+    assert_reads(&said, &expected);
+    let read = read_back(resumed);
+    let read_said = conversation(&read.client.items);
+    assert_reads(&read_said, &expected);
+    assert_eq!(said, read_said, "live and read back differ");
+    // The same notice, live and read back: a link made again does not
+    // say it twice.
+    let notices = |replay: &Replay<Codex>| -> Vec<String> {
+        replay
+            .client
+            .items
+            .iter()
+            .filter(|item| item.kind == i32::from(Kind::Notice))
+            .map(|item| item.id.clone())
+            .collect()
+    };
+    assert_eq!(notices(&live), notices(&read));
+    assert!(
+        live.client
+            .items
+            .iter()
+            .filter(|item| item.kind == i32::from(Kind::Notice))
+            .all(|item| item.at_unix_millis > 0)
+    );
+    // The subagents' rows end as they did.
+    for row in live
+        .client
+        .items
+        .iter()
+        .filter_map(|item| item.tool.as_ref())
+    {
+        if row.kind == i32::from(ToolKind::Subagent) {
+            assert_eq!(row.status, i32::from(Status::Ok));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_subagent_its_turn_waited_for_is_not_said_to_have_come_back() {
+    let (stream, resumed) = AGENT_WAITED;
+    let expected = [
+        (Kind::User, "Spawn a subagent whose task is"),
+        (Kind::Assistant, "I’ll ask the subagent"),
+        (Kind::Assistant, "`a.txt` has 3 lines."),
+    ];
+    let live = played_live(stream);
+    live.client.assert_settled();
+    let said = conversation(&live.client.items);
+    assert_reads(&said, &expected);
+    let read_said = conversation(&read_back(resumed).client.items);
+    assert_reads(&read_said, &expected);
+}
+
+/// A subagent stopped while no turn runs is said to have been stopped.
+#[tokio::test]
+async fn a_subagent_stopped_while_no_turn_runs_says_so() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("spawn", "started", "sub-1"),
+    ));
+    let completed = json!({"method": "turn/completed", "params": {
+        "threadId": THREAD, "turn": {"id": "t1", "status": "completed"}}});
+    replay.agent(&completed.to_string());
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("stop-1", "interrupted", "sub-1"),
+    ));
+    let notice = replay.client.item("woke-stop-1").unwrap();
+    assert_eq!(
+        (notice.kind, notice.text.as_str()),
+        (i32::from(Kind::Notice), "t777 was stopped")
+    );
+    // Its end seen again says nothing more.
+    replay.agent(&item_event(
+        "item/completed",
+        sub_agent("stop-1", "interrupted", "sub-1"),
+    ));
+    let notices = replay
+        .client
+        .items
+        .iter()
+        .filter(|item| item.kind == i32::from(Kind::Notice))
+        .count();
+    assert_eq!(notices, 1);
+}
+
+// --- the real Codex -----------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "runs the real Codex, which costs: cargo test -- --ignored live_"]
+async fn live_codex_says_a_subagent_came_back_while_no_turn_ran() {
+    use super::super::tests::replay::LiveStep;
+    use std::time::Duration;
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(work.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let launch = Launch {
+        program: vec!["codex".into()],
+        full_access: true,
+        ..Launch::default()
+    };
+    // Codex listens on the pane's socket; here it speaks on stdio.
+    let mut argv = CodexProvider
+        .pane_command(&launch, Path::new("/unused"))
+        .unwrap()
+        .argv;
+    argv.truncate(argv.len() - 2);
+    let parent = std::cell::RefCell::new(String::new());
+    let ended = |message: &Value| {
+        let thread = string(&message["result"]["thread"], "id");
+        if !thread.is_empty() && parent.borrow().is_empty() {
+            *parent.borrow_mut() = thread.to_owned();
+        }
+        string(message, "method") == "turn/completed"
+            && string(&message["params"], "threadId") == parent.borrow().as_str()
+    };
+    let mut live = replay();
+    live.connect(&tag("", launch.clone()));
+    live.run_live(
+        &argv,
+        work.path(),
+        ended,
+        vec![
+            LiveStep {
+                after: 0,
+                quiet: Duration::from_secs(2),
+                text: Some(
+                    "Spawn a subagent whose task is: run `sleep 15; wc -l a.txt` and report the \
+                     number in one sentence. Do not wait for it: end your turn right away with \
+                     one short sentence.",
+                ),
+            },
+            LiveStep {
+                after: 1,
+                quiet: Duration::from_secs(45),
+                text: Some("What did it find? One sentence."),
+            },
+            LiveStep {
+                after: 2,
+                quiet: Duration::from_secs(5),
+                text: None,
+            },
+        ],
+        Duration::from_secs(600),
+    );
+    live.client.assert_settled();
+    let said = conversation(&live.client.items);
+    let notices: Vec<usize> = said
+        .iter()
+        .enumerate()
+        .filter(|(_, (kind, _))| *kind == Kind::Notice)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(notices.len(), 1, "{said:#?}");
+    // Between the turn that started it and the user's next message.
+    assert!(said[notices[0]].1.ends_with(" reported back"), "{said:#?}");
+    assert!(
+        matches!(said.get(notices[0] + 1), Some((Kind::User, _))),
+        "{said:#?}"
+    );
+
+    // Read back by a new link: the same.
+    let thread = parent.borrow().clone();
+    let mut read = replay();
+    read.connect(&tag(&thread, launch));
+    read.run_live(
+        &argv,
+        work.path(),
+        |_| false,
+        vec![LiveStep {
+            after: 0,
+            quiet: Duration::from_secs(5),
+            text: None,
+        }],
+        Duration::from_secs(60),
+    );
+    assert_eq!(
+        conversation(&read.client.items),
+        said,
+        "live and read back differ"
     );
 }

@@ -1,11 +1,11 @@
-# The merge gate: Linux only, every job side by side, finishing in about ten
+# The merge gate: Linux only, every job side by side, finishing in about three
 # minutes. Every check here must be fast, deterministic on a hosted runner, and
 # need no secrets, because it also runs on pull requests from forks. `ci-ok` is
 # the one check branch protection requires.
 #
 # The macOS tests are in ci-full.yml, which runs with a release, and the
 # packages and their launch smokes in release.yml. The iOS simulator flows
-# (ios.yml) run by hand. Slow or
+# (ios.yml) run with an iOS release or by hand. Slow or
 # environment-shaped suites (Docker SSH targets, the transfer and scale
 # matrices, performance, packaged desktop journeys) are manual release-candidate
 # gates; see docs/release.md.
@@ -30,55 +30,93 @@ env:
   VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
 
 jobs:
+  # Three legs side by side. The host and the desktop app share only small
+  # crates, so each builds about half the workspace. `desktop` takes every crate
+  # but the host, so a new crate is tested without touching this file. `frames`
+  # renders the desktop app offscreen; it is a custom harness nextest cannot
+  # run, and on its own runner it no longer waits for the desktop tests.
   rust-test:
+    name: rust-test (${{ matrix.leg }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # Our crates build unoptimized and without line tables here: they compile
+      # 4 to 7 times faster than at the dev profile's opt-level 1 (2:15 to 0:35
+      # for muxflow-gpui), and the tests take at most about 20 seconds longer,
+      # because every dependency (GPUI, tokio, the vendor/ crates) keeps
+      # opt-level 3.
+      # Overflow checks and debug assertions are on either way; the release
+      # workflow builds what ships.
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      # Unoptimized async state machines are much larger, and the host's
+      # connection server overflows a test thread's default 2 MiB stack (it
+      # needs 4). Real recursion bugs still overflow 8.
+      RUST_MIN_STACK: '8388608'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: host
+            packages: -p muxflow-host
+            apt: tmux
+          - leg: desktop
+            packages: --workspace --exclude muxflow-host
+            # The X11, xkb, Wayland and ALSA development files are for the GPUI
+            # app (ALSA for its agent sounds). Mesa's software Vulkan
+            # (lavapipe) is for its offscreen frame test.
+            apt: >-
+              tmux libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
+              libvulkan1 mesa-vulkan-drivers libasound2-dev
+          - leg: frames
+            apt: >-
+              libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
+              libvulkan1 mesa-vulkan-drivers libasound2-dev
     steps:
       - uses: actions/checkout@v4
       - name: Install system packages
         timeout-minutes: 14
-        # The X11, xkb, Wayland and ALSA development files are for the GPUI app
-        # (ALSA for its agent sounds). Mesa's software Vulkan (lavapipe) is for its
-        # offscreen frame test.
-        run: >-
-          .github/scripts/apt-install.sh tmux
-          libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev
+        run: .github/scripts/apt-install.sh ${{ matrix.apt }}
       # Installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           # Bump to drop every saved Rust cache at once.
           prefix-key: v1-rust
-          # A vendor/ change needs a new cache to keep the new build output.
-          key: vendor-${{ hashFiles('vendor/**') }}
+          # Each leg builds different dependencies, so each keeps its own
+          # cache; `frames` builds a part of `desktop` and reads its cache. A
+          # vendor/ change needs a new cache to keep the new build output.
+          key: ${{ matrix.leg == 'frames' && 'desktop' || matrix.leg }}-vendor-${{ hashFiles('vendor/**') }}
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           # Only main saves: a pull request's copy can't be read by anything
           # else, and 1.4 GB per pull request evicts the shared one.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg != 'frames' }}
       - uses: taiki-e/install-action@v2
+        if: matrix.leg != 'frames'
         with:
           tool: cargo-nextest@0.9.152
       - name: Restore the vendor crates' build output
+        if: matrix.leg != 'host'
         run: .github/scripts/vendor-build-cache.sh restore
       - name: Point Vulkan at lavapipe only
+        if: matrix.leg != 'host'
         run: echo "VK_DRIVER_FILES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" >> "$GITHUB_ENV"
 
       # A process per test, all test binaries at once; see .config/nextest.toml.
       - name: Rust tests
-        run: cargo nextest run --locked --workspace --all-targets --profile ci
-      # nextest leaves out this custom harness. `cargo test --test frames` would
-      # select different targets and recompile most dependencies, so ask cargo
-      # for the binary nextest's build already made and run it as cargo would.
+        if: matrix.leg != 'frames'
+        run: cargo nextest run --locked ${{ matrix.packages }} --all-targets --profile ci
+      # A retry keeps a flaky test from failing the gate, so it would pass
+      # unnoticed. Name each one on the run instead.
+      - name: Report flaky tests
+        if: ${{ !cancelled() && matrix.leg != 'frames' }}
+        run: .github/scripts/report-flaky-tests.sh target/nextest/ci/junit.xml
       - name: Offscreen frame test
-        run: |
-          set -o pipefail
-          frames=$(cargo test --locked --workspace --all-targets --no-run --message-format json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "frames" and .executable != null) | .executable')
-          [ -n "$frames" ] || { echo '::error::cargo built no frames test binary'; exit 1; }
-          cd apps/desktop-gpui && "$frames"
+        if: matrix.leg == 'frames'
+        run: cargo test --locked -p muxflow-gpui --test frames
 
       - name: Keep the vendor crates' build output
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.leg == 'desktop' }}
         run: .github/scripts/vendor-build-cache.sh save
 
   rust-lint:
@@ -141,6 +179,13 @@ jobs:
   typescript:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # The mobile live tests build the host (`cargo build -p muxflow-host`) and
+    # drive it; most of this job was that build. Built as in rust-test, for the
+    # same reasons, and the stack size reaches the host they start.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUST_MIN_STACK: '8388608'
     steps:
       - uses: actions/checkout@v4
       - name: Install system packages
@@ -180,9 +225,10 @@ jobs:
           pnpm --filter @muxflow/mobile protocol:check
           pnpm --filter @muxflow/mobile webview:check
 
-  # Keeps GPL and AGPL code out of the app; see deny.toml. Only the license
-  # check runs. It reads Cargo.lock and the registry, so no build is needed.
-  licenses:
+  # Keeps GPL and AGPL code out of the app and fails on known vulnerable,
+  # yanked or directly used unmaintained crates; see deny.toml. It reads
+  # Cargo.lock and the advisory database, so no build is needed.
+  deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -191,13 +237,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.20.2
-      - run: cargo deny --locked check licenses
+      - run: cargo deny --locked check licenses advisories
 
   # The single required check. It fails if any job above failed or was
   # cancelled, so adding or renaming a job never touches branch protection.
   ci-ok:
     if: always()
-    needs: [rust-test, rust-lint, typescript, licenses]
+    needs: [rust-test, rust-lint, typescript, deny]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -6,9 +6,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use desktop_core::app_state::{
-    AgentSoundMode, AgentSoundPreferences, AppTabViewMode, MarkdownAppearance, NumberKeys,
-    PersistedAppState, ThemePreference, WorkspaceDefaults,
+    AgentSoundMode, AgentSoundPreferences, AppTabViewMode, ExplorerRoot, MarkdownAppearance,
+    NumberKeys, PersistedAppState, ThemePreference, WorkspaceDefaults,
 };
+
+use crate::agents::snooze;
 
 pub const TERMINAL_FONT_SIZE_MIN: u8 = 10;
 pub const TERMINAL_FONT_SIZE_MAX: u8 = 20;
@@ -22,6 +24,8 @@ pub const AUTOMATIONS_EXTENSION: &str = "automations";
 /// whole save over one field above 16 KiB, so a long paste is bounded here and
 /// cannot stop everything else from persisting.
 const MAX_WORKSPACE_DEFAULT_LENGTH: usize = 2_048;
+// Earlier versions saved this default list even when only other settings changed.
+const PREVIOUS_SNOOZE_DEFAULTS: [&str; 4] = ["1h", "3h", "tomorrow 09:00", "mon 09:00"];
 
 pub const DEFAULT_SOUNDS: AgentSoundPreferences = AgentSoundPreferences {
     enabled: true,
@@ -55,6 +59,10 @@ pub struct Prefs {
     pub snooze_times: Vec<String>,
     /// What ⌘1–9 jumps to.
     pub number_keys: NumberKeys,
+    /// Where the Files tree starts inside a Git repository.
+    pub explorer_root: ExplorerRoot,
+    /// Whether Files shows Git-ignored entries when it opens a root.
+    pub explorer_show_ignored: bool,
 }
 
 /// A terminal size typed or stored, held to what Settings offers.
@@ -139,10 +147,20 @@ impl Prefs {
                         .then(|| (host.clone(), usable))
                 })
                 .collect(),
-            snooze_times: crate::agents::snooze::parse_list(
-                &shell.snooze_times.as_deref().unwrap_or_default().join(","),
+            snooze_times: snooze::parse_list(
+                &shell
+                    .snooze_times
+                    .as_deref()
+                    .filter(|times| {
+                        shell.snooze_times_custom == Some(true)
+                            || *times != PREVIOUS_SNOOZE_DEFAULTS
+                    })
+                    .unwrap_or_default()
+                    .join(","),
             ),
             number_keys: shell.number_keys.unwrap_or_default(),
+            explorer_root: shell.explorer_root.unwrap_or_default(),
+            explorer_show_ignored: shell.explorer_show_ignored.unwrap_or(false),
         }
     }
 
@@ -166,8 +184,12 @@ impl Prefs {
         shell.enabled_panel_extensions = Some(self.enabled_panel_extensions.clone());
         shell.agent_sounds = Some(self.agent_sounds);
         shell.new_host_chat = Some(self.new_host_chat);
-        shell.snooze_times = Some(self.snooze_times.clone());
+        shell.snooze_times =
+            (self.snooze_times != snooze::DEFAULT_TIMES).then(|| self.snooze_times.clone());
+        shell.snooze_times_custom = shell.snooze_times.as_ref().map(|_| true);
         shell.number_keys = Some(self.number_keys);
+        shell.explorer_root = Some(self.explorer_root);
+        shell.explorer_show_ignored = Some(self.explorer_show_ignored);
         state.workspace_defaults = self.workspace_defaults.clone();
     }
 
@@ -257,12 +279,37 @@ mod tests {
                 agent_sounds: DEFAULT_SOUNDS,
                 new_host_chat: false,
                 workspace_defaults: BTreeMap::new(),
-                snooze_times: crate::agents::snooze::DEFAULT_TIMES
-                    .map(str::to_owned)
-                    .to_vec(),
+                snooze_times: snooze::DEFAULT_TIMES.map(str::to_owned).to_vec(),
                 number_keys: NumberKeys::Workspaces,
+                explorer_root: ExplorerRoot::Repository,
+                explorer_show_ignored: false,
             }
         );
+    }
+
+    #[test]
+    fn the_previous_snooze_defaults_upgrade_and_custom_times_round_trip() {
+        let mut state = state_from(serde_json::json!({
+            "snoozeTimes": ["1h", "3h", "tomorrow 09:00", "mon 09:00"],
+        }));
+        let prefs = Prefs::from_state(&state);
+        assert_eq!(prefs.snooze_times, snooze::DEFAULT_TIMES);
+        prefs.apply_to(&mut state);
+        assert_eq!(state.shell.snooze_times, None);
+        assert_eq!(state.shell.snooze_times_custom, None);
+
+        let mut custom = prefs;
+        custom.snooze_times = PREVIOUS_SNOOZE_DEFAULTS.map(str::to_owned).to_vec();
+        custom.apply_to(&mut state);
+        assert_eq!(Prefs::from_state(&state), custom);
+
+        let mut state = state_from(serde_json::json!({
+            "snoozeTimes": ["1h", "2d 10:30"],
+        }));
+        let prefs = Prefs::from_state(&state);
+        assert_eq!(prefs.snooze_times, ["1h", "2d 10:30"]);
+        prefs.apply_to(&mut state);
+        assert_eq!(Prefs::from_state(&state), prefs);
     }
 
     #[test]
@@ -282,7 +329,11 @@ mod tests {
             "defaultMarkdownView": "source",
             "enabledPanelExtensions": [],
             "agentSounds": { "enabled": false, "blocked": "none", "completed": "subtle", "volume": 0.2 },
+            "explorerRoot": "workingDirectory",
+            "explorerShowIgnored": true,
         })));
+        assert_eq!(prefs.explorer_root, ExplorerRoot::WorkingDirectory);
+        assert!(prefs.explorer_show_ignored);
         assert_eq!(prefs.theme, ThemePreference::Light);
         assert_eq!(prefs.ui_scale, 1.2);
         assert_eq!(prefs.terminal_font_size, 16);

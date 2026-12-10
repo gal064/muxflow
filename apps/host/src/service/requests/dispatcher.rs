@@ -14,6 +14,7 @@ pub(crate) async fn handle_request(
         overflowed,
         subscribed,
         pending,
+        chat_tasks,
         terminal,
         topology_lock,
         topology_baseline,
@@ -166,35 +167,35 @@ pub(crate) async fn handle_request(
             return;
         }
 
+        (Handler::WorkspaceRestore, Some(_)) => {
+            let response = match request.workspace_restore {
+                None => response_error(
+                    "invalid_workspace_restore",
+                    "a workspace restore operation needs a workspace_restore payload",
+                ),
+                Some(workspace_restore) => tokio::task::spawn_blocking(move || {
+                    crate::service::plugins::workspace_restore_request(workspace_restore)
+                })
+                .await
+                .unwrap_or_else(|_| response_error("internal", "workspace restore request failed")),
+            };
+            send_response(control_tx, request_id, response).await;
+            pending.lock().unwrap().remove(&request_id);
+            return;
+        }
+
         (Handler::Chat, Some(_)) => {
-            // A terminal agent's commands are read by starting the agent, which
-            // takes a second or more: answered off the ordered lane, which
-            // drops a connection whose request runs that long.
-            if super::chat_dispatch::lists_terminal_commands(&request) {
-                let control_tx = control_tx.clone();
-                let pending = Arc::clone(pending);
-                let topology_baseline = Arc::clone(topology_baseline);
-                tokio::spawn(async move {
-                    super::chat_dispatch::terminal_commands(
-                        request_id,
-                        request,
-                        &control_tx,
-                        topology_baseline,
-                    )
-                    .await;
-                    pending.lock().unwrap().remove(&request_id);
-                });
-                return;
-            }
+            // The slow ones run beside the lane, and return at once.
             super::chat_dispatch::handle(
                 request_id,
                 request,
                 control_tx,
                 connection_id,
                 topology_baseline,
+                pending,
+                &chat_tasks,
             )
             .await;
-            pending.lock().unwrap().remove(&request_id);
             return;
         }
 

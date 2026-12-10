@@ -58,6 +58,13 @@ const DEPARTURE_MISSES_REQUIRED: u8 = 3;
 const CLAUDE_SESSION_LAG_MILLIS: i64 = 1_500;
 /// A block this old that Claude's session file no longer shows was dismissed.
 const CLAUDE_DISMISSED_BLOCK_MILLIS: i64 = 3_000;
+/// How long an agent must stay Idle after finishing a turn before its "done"
+/// is announced. A turn that ends and is followed at once by more work (a
+/// message queued behind it, the agent carrying on after compacting its
+/// context) is not done, and announcing it sent a false notification. The
+/// agent shows Idle at once; only the attention that makes clients notify
+/// waits. Maintenance runs every two seconds, so the wait is 5 to 7 seconds.
+const COMPLETION_SETTLE_MILLIS: i64 = 5_000;
 const MAX_PENDING_CODEX_PERMISSIONS: usize = 64;
 const PENDING_CODEX_PERMISSION_TTL_MILLIS: i64 = 24 * 60 * 60 * 1_000;
 pub(crate) const MAX_CODEX_CHILDREN: usize = 64;
@@ -119,6 +126,9 @@ pub(crate) struct AgentRuntime {
     codex_child_monitors: Mutex<BTreeMap<(String, String), CodexChildMonitor>>,
     /// `~/.claude/sessions`, or `None` where the hooks alone decide.
     claude_sessions_dir: Option<PathBuf>,
+    /// [`COMPLETION_SETTLE_MILLIS`] in production. Zero announces a completion
+    /// at once, which is what tests of the lifecycle itself assert.
+    completion_settle_millis: i64,
     /// Where a `Stop` hands the agent's final message: the host plugins, then
     /// voice mode, in production; a recorder in tests, so no test needs either.
     reply_sink: ReplySink,
@@ -135,6 +145,7 @@ impl AgentRuntime {
             runtime.claude_sessions_dir = crate::paths::account_home()
                 .ok()
                 .map(|home| home.join(".claude/sessions"));
+            runtime.completion_settle_millis = COMPLETION_SETTLE_MILLIS;
             Arc::new(runtime)
         }))
     }
@@ -160,6 +171,7 @@ impl AgentRuntime {
             pending_codex_permissions: Mutex::new(BTreeMap::new()),
             codex_child_monitors: Mutex::new(BTreeMap::new()),
             claude_sessions_dir: None,
+            completion_settle_millis: 0,
             reply_sink,
         }
     }
@@ -427,11 +439,10 @@ impl AgentRuntime {
             record.updated_at_unix_millis = now;
             record.state_generation = generation;
             record.subagent_evidence_observed_at_unix_millis = if has_children { now } else { 0 };
+            let announced =
+                completed && record_completion(record, now, self.completion_settle_millis);
             if completed {
                 record.lifecycle_changed_at_unix_millis = now;
-                record.attention_generation = record.attention_generation.saturating_add(1);
-                record.attention_kind = "completed".into();
-                record.attention_seen_at_unix_millis = 0;
             }
             let reason = match terminal {
                 crate::hook::codex_transcript::TurnTerminal::Completed => "child_turn_completed",
@@ -449,7 +460,7 @@ impl AgentRuntime {
             events.push(v1::AgentEvent {
                 agent: Some(snapshot::record(record)),
                 generation,
-                notify: completed,
+                notify: announced,
                 reason: reason.into(),
                 retired_agent_ids: Vec::new(),
             });
@@ -720,6 +731,74 @@ impl AgentRuntime {
             }
             _ => false,
         }
+    }
+
+    /// Announces each completion that has stayed Idle for the settle time.
+    /// One whose agent went back to work meanwhile was already withdrawn by
+    /// the event that said so; one that is no longer Idle for any other reason
+    /// is dropped here.
+    fn settle_completions(&self, now: i64) -> Vec<v1::AgentEvent> {
+        let settle_millis = self.completion_settle_millis;
+        let mut state = self.state.lock().unwrap();
+        let due: Vec<String> = state
+            .agents
+            .values()
+            .filter(|record| {
+                record.completion_pending_since_unix_millis > 0
+                    && now.saturating_sub(record.completion_pending_since_unix_millis)
+                        >= settle_millis
+            })
+            .map(|record| record.agent_id.clone())
+            .collect();
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let original = state.clone();
+        let mut events = Vec::new();
+        for agent_id in due {
+            let idle = v1::AgentLifecycleState::Idle as i32;
+            let record = state.agents.get_mut(&agent_id).expect("collected above");
+            if record.lifecycle != idle || !record.present {
+                if !quiet_wakeups::keeps_pending_completion(record.wakeup_turn) || !record.present {
+                    record.completion_pending_since_unix_millis = 0;
+                }
+                continue;
+            }
+            announce_completion(record);
+            state.generation = state.generation.saturating_add(1);
+            let generation = state.generation;
+            let record = state.agents.get_mut(&agent_id).expect("collected above");
+            record.state_generation = generation;
+            record.updated_at_unix_millis = now;
+            crate::diagnostics::record_lifecycle_decision(crate::diagnostics::LifecycleDecision {
+                input_origin: "unknown",
+                pane_id: &record.route.pane_id,
+                agent_id: &record.agent_id,
+                event: "CompletionSettled",
+                child: false,
+                has_session_id: !record.native_session_id.is_empty(),
+                has_turn_id: false,
+                session_relation: "current",
+                turn_relation: "current",
+                authority: "accepted",
+                lifecycle_before: "idle",
+                lifecycle_after: "idle",
+                reason: "completed",
+                active_children: 0,
+            });
+            events.push(v1::AgentEvent {
+                agent: Some(snapshot::record(record)),
+                generation,
+                notify: true,
+                reason: "completed".into(),
+                retired_agent_ids: Vec::new(),
+            });
+        }
+        if self.persist_locked(&state).is_err() {
+            *state = original;
+            return Vec::new();
+        }
+        events
     }
 
     /// Clear Claude blocks whose prompt is gone. Denying or cancelling a prompt
@@ -994,7 +1073,7 @@ impl AgentRuntime {
     ) -> Vec<v1::AgentEvent> {
         let detected = reconcile::detect_all(topology);
         let mut state = self.state.lock().unwrap();
-        let candidates: Vec<(String, u64)> = state
+        let candidates: Vec<(String, u64, bool)> = state
             .agents
             .values()
             .filter(|record| {
@@ -1004,22 +1083,30 @@ impl AgentRuntime {
                     && !detected
                         .contains_key(&(record.route.pane_id.clone(), record.adapter_id.clone()))
             })
-            .map(|record| (record.agent_id.clone(), record.state_generation))
+            .map(|record| {
+                (
+                    record.agent_id.clone(),
+                    record.state_generation,
+                    record.completion_pending_since_unix_millis > 0,
+                )
+            })
             .collect();
         let mut misses = self.departure_misses.lock().unwrap();
         misses.retain(|agent_id, _| {
             candidates
                 .iter()
-                .any(|(candidate, _)| candidate == agent_id)
+                .any(|(candidate, _, _)| candidate == agent_id)
         });
         let mut departed = Vec::new();
-        for (agent_id, generation) in candidates {
+        for (agent_id, generation, completion_pending) in candidates {
             let entry = misses.entry(agent_id.clone()).or_insert((generation, 0));
             if entry.0 != generation {
                 *entry = (generation, 0);
             }
             entry.1 = entry.1.saturating_add(1);
-            if entry.1 >= DEPARTURE_MISSES_REQUIRED {
+            // An agent that exits right after its last turn (a one-shot
+            // `--print` run) is retired only once that turn's "done" is out.
+            if entry.1 >= DEPARTURE_MISSES_REQUIRED && !completion_pending {
                 departed.push(agent_id);
             }
         }
@@ -1298,6 +1385,10 @@ pub(crate) fn maintain() {
         for event in runtime.sweep_claude_dismissed_blocks() {
             publish(event);
         }
+        // Last: a sweep above that ends a turn leaves it pending here.
+        for event in runtime.settle_completions(now_millis()) {
+            publish(event);
+        }
     }
     for event in runtime.retire_departed() {
         publish(event);
@@ -1305,6 +1396,25 @@ pub(crate) fn maintain() {
     for event in runtime.sweep_stale() {
         publish(event);
     }
+}
+
+/// Records that `record` finished a turn. With no settle time the "done" is
+/// announced now and this returns true; otherwise it waits for
+/// [`AgentRuntime::settle_completions`].
+fn record_completion(record: &mut StoredAgent, now: i64, settle_millis: i64) -> bool {
+    if settle_millis > 0 {
+        record.completion_pending_since_unix_millis = now;
+        return false;
+    }
+    announce_completion(record);
+    true
+}
+
+fn announce_completion(record: &mut StoredAgent) {
+    record.completion_pending_since_unix_millis = 0;
+    record.attention_generation = record.attention_generation.saturating_add(1);
+    record.attention_kind = "completed".into();
+    record.attention_seen_at_unix_millis = 0;
 }
 
 fn lifecycle_label(value: i32) -> &'static str {

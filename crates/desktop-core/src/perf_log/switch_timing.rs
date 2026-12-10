@@ -186,7 +186,8 @@ impl Default for LinkCounters {
 ///
 /// Above rather than below on purpose: the question is how many bytes of other
 /// frames the parser had to walk before it reached the answer, not how the
-/// kernel happened to chunk them.
+/// kernel happened to chunk them. On a connection the host deflates, these
+/// are the inflated frame bytes, not the smaller count on the wire.
 pub(crate) struct CountingReader<'a, R> {
     inner: R,
     counters: &'a LinkCounters,

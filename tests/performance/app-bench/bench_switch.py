@@ -24,6 +24,18 @@ shows it:
     other-tab        a1 <-> a3   the target's colour block is on screen
     other-workspace  a1 <-> b1   the target's colour block is on screen
 
+With --cold N, each run then relaunches the app N times on the same state and
+clicks a3, then b1, once each: the first switch to a pane in a launch
+(cold-other-tab, cold-other-workspace), when the app keeps no screen for it.
+Each of those launches is also timed to its first marker on screen
+(cold-launch).
+
+On the loopback SSH host every sample also keeps the bytes the link passed
+during it (wire_up, wire_down: from the click or launch until the pause after
+it ends), counted by workloads/delay-proxy.pl. --content FILE is printed into
+every pane before its marker, so a switch carries a realistic screen (and, if
+the file is long, scrollback) instead of a nearly empty one.
+
 Every switch also keeps `focused` (the target's cursor drawn filled) and `row`
 (the clicked row drawn selected). All three come from pixels only, so any
 build is measured the same way.
@@ -63,6 +75,9 @@ TARGETS = {
 }
 CASES = {"same-tab": "a2", "other-tab": "a3", "other-workspace": "b1"}
 HOME = "a1"
+# delay-proxy.pl's per-connection byte counts (loopback-ssh.sh's <dir>/wire).
+WIRE: Path | None = None
+PLACE = {"a1": ("w1", 1), "a2": ("w1", 1), "a3": ("w1", 2), "b1": ("w2", 1)}  # (workspace, tab)
 MARK_COLS, MARK_ROWS = 24, 5
 CURSOR_ROW_OFFSET = MARK_ROWS + 2  # marker-agent.pl parks the cursor two rows below the block
 # The sidebar at the bench's 1600x1000 window, in window coordinates: agent
@@ -112,7 +127,31 @@ class Pointer:
             self.proc.kill()
 
 
-def layout_script(tmux: str, cwd: str, marker: str) -> str:
+def wire_bytes() -> tuple[int, int] | None:
+    """Bytes the slow link has passed so far (up, down), over every
+    connection; None when there is no loopback link."""
+    if WIRE is None:
+        return None
+    up = down = 0
+    for path in WIRE.iterdir():
+        if not path.name.isdigit():
+            continue
+        try:
+            u, d = path.read_text().split()
+        except (OSError, ValueError):
+            continue
+        up, down = up + int(u), down + int(d)
+    return up, down
+
+
+def note_wire(sample: dict, start: tuple[int, int] | None) -> None:
+    """Adds the bytes passed since `start` to a sample, once its pause is over."""
+    now = wire_bytes()
+    if start is not None and now is not None:
+        sample["wire_up"], sample["wire_down"] = now[0] - start[0], now[1] - start[1]
+
+
+def layout_script(tmux: str, cwd: str, marker: str, content: str | None = None) -> str:
     """Builds the switch layout on the bench tmux server (`tmux` must name its
     socket) and starts the marker agents; prints `key pane_id` lines."""
     if " -L " not in f" {tmux} " and " -S " not in f" {tmux} ":
@@ -127,6 +166,8 @@ def layout_script(tmux: str, cwd: str, marker: str) -> str:
     for key, (name, rgb) in TARGETS.items():
         hex_colour = "".join(f"{c:02x}" for c in rgb)
         command = f"exec -a {name} perl {marker} {hex_colour} {MARK_COLS} {MARK_ROWS}"
+        if content:
+            command += f" {content}"
         lines.append(f"{tmux} respawn-pane -k -t \"${key}\" {shlex.quote(command)}")
         lines.append(f"echo {key} ${key}")
     return "\n".join(lines) + "\n"
@@ -271,33 +312,81 @@ def map_rows(ctx: bench.Context, screen: Screen, pointer: Pointer, settle: float
     log(f"  rows: {screen.rows}; accent {screen.accent}; term bg {screen.term_bg}; markers {screen.marker_px}")
 
 
+def switch(screen: Screen, pointer: Pointer, key: str, by_focus: bool, timeout: float) -> dict:
+    """Clicks the target's row and times it on screen."""
+    painted = (lambda im: screen.focused(im, key)) if by_focus else (lambda im: screen.visible(im, key))
+    checks = {"painted": painted, "focused": lambda im: screen.focused(im, key),
+              "row": lambda im: screen.row_selected(im, key)}
+    wire = wire_bytes()
+    t0 = pointer.click(TITLE_COLUMN[0] + 20, screen.rows[key])
+    seen, frames = wait_for(screen, checks, t0, timeout)
+    pointer.move(900, 980)
+    return {"target": key, "frames": frames, "wire_start": wire, **{f"{k}_ms": v for k, v in seen.items()}}
+
+
 def run_cases(ctx: bench.Context, screen: Screen, pointer: Pointer, switches: int, timeout: float,
               settle: float, seed: int) -> dict[str, list[dict]]:
     rng = random.Random(seed)
     results: dict[str, list[dict]] = {case: [] for case in CASES}
 
-    def go(case: str, key: str) -> dict:
-        painted = (lambda im: screen.focused(im, key)) if case == "same-tab" else (lambda im: screen.visible(im, key))
-        checks = {"painted": painted, "focused": lambda im: screen.focused(im, key),
-                  "row": lambda im: screen.row_selected(im, key)}
-        t0 = pointer.click(TITLE_COLUMN[0] + 20, screen.rows[key])
-        seen, frames = wait_for(screen, checks, t0, timeout)
-        pointer.move(900, 980)
-        return {"target": key, "frames": frames, **{f"{k}_ms": v for k, v in seen.items()}}
-
     for case, target in CASES.items():
         # Start from the home agent, settled.
-        go(case, HOME)
+        switch(screen, pointer, HOME, case == "same-tab", timeout)
         time.sleep(settle)
         for index in range(switches):
             key = target if index % 2 == 0 else HOME
-            sample = go(case, key)
+            sample = switch(screen, pointer, key, case == "same-tab", timeout)
             sample["case"] = case
             results[case].append(sample)
             log(f"    {case} -> {key}: painted {sample['painted_ms']} ms, focused {sample['focused_ms']} ms, "
                 f"row {sample['row_ms']} ms")
             time.sleep(settle + rng.uniform(0.2, 0.6))
+            note_wire(sample, sample.pop("wire_start"))
     return results
+
+
+def cold_launch(ctx: bench.Context, args, screen: Screen, vpointer: Path, results: dict[str, list[dict]]) -> None:
+    """A fresh launch on the same state: clicks each target once whose pane
+    has not been on screen in this launch, so the app keeps no screen for it.
+    The rows come from the mapping launch; they are sorted by workspace, so
+    they stay put, which the row lines and each painted target confirm."""
+    wire = wire_bytes()
+    t0 = ctx.launch("gpui")
+    seen, frames = wait_for(screen, {"painted": lambda im: any(screen.visible(im, k) for k in TARGETS)}, t0, 90)
+    time.sleep(args.settle)
+    launch = {"case": "cold-launch", "target": "any", "frames": frames, "painted_ms": seen["painted"],
+              "focused_ms": None, "row_ms": None}
+    note_wire(launch, wire)
+    results.setdefault("cold-launch", []).append(launch)
+    log(f"    cold-launch: painted {launch['painted_ms']} ms, wire down {launch.get('wire_down')} B")
+    image, _ = screen.grab()
+    shown = {key for key in TARGETS if screen.visible(image, key)}
+    split = int(image.shape[0] * 0.45)
+    lines = [y for y in Screen.agent_row_lines(image) if y > split][1:]
+    if not shown or lines != sorted(screen.rows.values()):
+        log(f"  cold launch skipped: shown {shown}, row lines {lines} vs mapped {sorted(screen.rows.values())}")
+        ctx.stop_app()
+        return
+    current = min(shown)
+    pointer = Pointer(vpointer, ctx.compositor)
+    try:
+        for key in [k for k in CASES.values() if k not in shown]:
+            here, there = PLACE[current], PLACE[key]
+            case = "cold-" + ("other-tab" if here[0] == there[0] else "other-workspace")
+            sample = switch(screen, pointer, key, False, args.timeout)
+            sample.update(case=case, shown_at_launch=sorted(shown))
+            results.setdefault(case, []).append(sample)
+            current = key
+            time.sleep(args.between + 2 * args.rtt_hint)
+            note_wire(sample, sample.pop("wire_start"))
+            log(f"    {case} -> {key}: painted {sample['painted_ms']} ms, focused {sample['focused_ms']} ms, "
+                f"row {sample['row_ms']} ms, wire down {sample.get('wire_down')} B")
+        # Leave the home agent selected, as the next launch should start on it.
+        switch(screen, pointer, HOME, False, args.timeout)
+        time.sleep(args.between)
+    finally:
+        pointer.close()
+        ctx.stop_app()
 
 
 def summarize(samples: list[dict], field: str) -> dict:
@@ -311,6 +400,16 @@ def summarize(samples: list[dict], field: str) -> dict:
     }
 
 
+def summarize_wire(samples: list[dict]) -> dict:
+    out = {}
+    for field in ("wire_up", "wire_down"):
+        values = [s[field] for s in samples if field in s]
+        if values:
+            out.update({f"{field}_median": statistics.median(values), f"{field}_min": min(values),
+                        f"{field}_max": max(values)})
+    return out
+
+
 def one_run(ctx: bench.Context, args, label: str, run: int, vpointer: Path) -> None:
     log(f"{label} run {run}: switch block")
     out = ctx.results / label
@@ -319,12 +418,14 @@ def one_run(ctx: bench.Context, args, label: str, run: int, vpointer: Path) -> N
     ctx.reset(None, seeded=True)
     if ctx.host == "ssh":
         ctx.remote.check_isolated()
-        script = layout_script(bench.RTMUX, "~", "~/bench/marker-agent.pl")
+        script = layout_script(bench.RTMUX, "~", "~/bench/marker-agent.pl",
+                               "~/bench/content.txt" if args.content else None)
         listing = ctx.remote.ssh(script)
         ctx.remote.ssh("~/.local/bin/muxflow-host hook install --yes >/dev/null")
     else:
         script = layout_script(f"tmux -L {bench.TMUX_SOCKET}", shlex.quote(str(ctx.home / "work")),
-                               shlex.quote(str(ctx.data / "marker-agent.pl")))
+                               shlex.quote(str(ctx.data / "marker-agent.pl")),
+                               shlex.quote(str(ctx.data / "content.txt")) if args.content else None)
         listing = ctx.local.run(script)
         bench.install_local_hooks(ctx)
     log(f"  panes: {' '.join(listing.split())}")
@@ -345,14 +446,29 @@ def one_run(ctx: bench.Context, args, label: str, run: int, vpointer: Path) -> N
         ctx.compositor.save_png(evidence / f"switch-run{run}-end.png")
     finally:
         pointer.close()
+    if args.cold:
+        ctx.stop_app()
+        for launch in range(args.cold):
+            log(f"  cold launch {launch + 1}")
+            cold_launch(ctx, args, screen, vpointer, results)
     grab_ms = statistics.median(screen.grab_ms) if screen.grab_ms else None
     for case, samples in results.items():
         metrics = {"switches": len(samples), "capture_interval_ms": round(grab_ms, 1) if grab_ms else None,
-                   "link_one_way_ms": args.link_delay if ctx.host == "ssh" else None}
+                   "link_one_way_ms": args.link_delay if ctx.host == "ssh" else None,
+                   "link_rate_kbps": args.link_rate if ctx.host == "ssh" else None}
         for field in ("painted", "focused", "row"):
             metrics.update(summarize(samples, field))
+        metrics.update(summarize_wire(samples))
         bench.save(ctx_for(ctx, label), f"switch-{case}", "gpui", run, {"metrics": metrics, "samples": samples})
     ctx.stop_app()
+
+
+def sshd_compression(loopback: str) -> str | None:
+    """The loopback sshd's Compression setting (loopback-ssh.sh, SSHD_COMPRESSION)."""
+    for line in (Path(loopback) / "etc" / "sshd_config").read_text().splitlines():
+        if line.startswith("Compression "):
+            return line.split()[1]
+    return None
 
 
 def ctx_for(ctx: bench.Context, label: str):
@@ -373,7 +489,10 @@ def main() -> int:
     parser.add_argument("--label", help="results subdirectory (default: the host, or ssh-rtt<2xdelay>)")
     parser.add_argument("--link-delay", type=int, default=0,
                         help="ssh only: one-way delay in ms written to <loopback dir>/delay_ms")
+    parser.add_argument("--link-rate", type=int, default=0,
+                        help="ssh only: kbit/s each way written to <loopback dir>/rate_kbps (0: no cap)")
     parser.add_argument("--loopback", help="loopback-ssh.sh dir (its ssh_config is used)")
+    parser.add_argument("--content", help="a file every pane prints before its marker (screen, scrollback)")
     parser.add_argument("--ssh-target", default="muxflow-bench")
     parser.add_argument("--ssh-control-target", default="muxflow-bench-direct")
     parser.add_argument("--runs", type=int, default=3)
@@ -381,6 +500,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--settle", type=float, default=8.0, help="after launch")
     parser.add_argument("--between", type=float, default=1.0, help="pause after each switch completes")
+    parser.add_argument("--cold", type=int, default=0,
+                        help="extra launches per run that time the first switch to each target in the launch")
     args = parser.parse_args()
 
     ssh_config = None
@@ -389,9 +510,15 @@ def main() -> int:
             raise SystemExit("--loopback <dir> is required for --host ssh (see loopback-ssh.sh)")
         loopback = Path(args.loopback).resolve()
         (loopback / "delay_ms").write_text(f"{args.link_delay}\n")
+        (loopback / "rate_kbps").write_text(f"{args.link_rate}\n")
         ssh_config = str(loopback / "ssh_config")
+        global WIRE
+        WIRE = loopback / "wire"
+        WIRE.mkdir(exist_ok=True)
     args.rtt_hint = 2 * args.link_delay / 1000
     label = args.label or (args.host if args.host == "local" or args.link_delay == 0 else f"ssh-rtt{2 * args.link_delay}")
+    if not args.label and args.host == "ssh" and args.link_rate:
+        label += f"-{args.link_rate}k"
     ns = argparse.Namespace(root=args.root, repo=args.repo, results=args.results, ssh_config=ssh_config,
                             ssh_target=args.ssh_target, ssh_control_target=args.ssh_control_target,
                             compositor="private", settle=args.settle, window=0, typing_keys=0, seq=0,
@@ -401,13 +528,18 @@ def main() -> int:
     ctx.results.mkdir(parents=True, exist_ok=True)
     ctx.data.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "workloads" / "marker-agent.pl", ctx.data / "marker-agent.pl")
+    if args.content:
+        shutil.copy(args.content, ctx.data / "content.txt")
     vpointer = ctx.data / "vpointer"
     subprocess.run(["cc", "-O2", "-o", str(vpointer), str(HERE / "workloads" / "vpointer.c"), "-lwayland-client"],
                    check=True)
     meta_path = ctx.results / f"meta-switch-{label}.json"
     meta = {
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "label": label, "host": args.host,
-        "link_one_way_ms": args.link_delay if args.host == "ssh" else None, "runs": args.runs,
+        "link_one_way_ms": args.link_delay if args.host == "ssh" else None,
+        "link_rate_kbps": args.link_rate if args.host == "ssh" else None, "runs": args.runs,
+        "content_bytes": Path(args.content).stat().st_size if args.content else None,
+        "sshd_compression": sshd_compression(args.loopback) if args.host == "ssh" else None,
         "switches": args.switches,
         "binaries": {name: subprocess.run(["sha256sum", str(ctx.target_dir / name)], capture_output=True,
                                           text=True).stdout.split()[0] for name in ("muxflow-gpui", "muxflow-host")},
@@ -425,6 +557,8 @@ def main() -> int:
         if args.host == "ssh":
             ctx.remote.prepare()
             ctx.remote.scp([HERE / "workloads" / "marker-agent.pl"], "bench/")
+            if args.content:
+                ctx.remote.scp([ctx.data / "content.txt"], "bench/")
         for run in range(1, args.runs + 1):
             one_run(ctx, args, label, run, vpointer)
     finally:

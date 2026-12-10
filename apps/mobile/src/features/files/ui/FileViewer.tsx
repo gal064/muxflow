@@ -13,7 +13,8 @@ import { colors, fonts, radii, terminalTheme, typeScale } from "../../../ui/toke
 import { externalLinkTarget, markdownNavigationStaysInApp } from "../../../ui/externalLinks";
 import { log } from "../../../session/log";
 import { MARKDOWN_HTML } from "../../../webview/markdownBundle";
-import { relativeToRoot, subtitleFor } from "../activeRoot";
+import { relativeToRoot, subtitleFor, type ResolvedRoot } from "../activeRoot";
+import { readMarkdownImage } from "../markdownImages";
 import { filesStore } from "../filesStore";
 import { FILE_VIEWER_COPY, type FilePresentation, type ViewerMode } from "../presentation";
 import { useFileBody } from "../useFileBody";
@@ -51,15 +52,23 @@ export function FileViewer({ paneId, path, name }: FileViewerProps) {
         </>
       ) : null}
       {view.status === "error" ? <ErrorState message={view.message} onRetry={reload} /> : null}
-      {view.status === "ready" ? <Body presentation={view.presentation} mode={mode} /> : null}
+      {view.status === "ready" ? <Body presentation={view.presentation} mode={mode} root={view.root} path={path} /> : null}
     </View>
   );
 }
 
-function Body({ presentation, mode }: { presentation: FilePresentation; mode: ViewerMode }) {
+function Body({ presentation, mode, root, path }: {
+  presentation: FilePresentation;
+  mode: ViewerMode;
+  root: ResolvedRoot;
+  path: string;
+}) {
+  const image = useCallback((src: string) => readMarkdownImage(root, path, src), [root, path]);
   switch (presentation.kind) {
     case "markdown":
-      return mode === "rendered" ? <MarkdownView source={presentation.text} /> : <PlainView text={presentation.text} />;
+      return mode === "rendered"
+        ? <MarkdownView source={presentation.text} image={image} />
+        : <PlainView text={presentation.text} />;
     case "plain":
       return <PlainView text={presentation.text} />;
     case "image":
@@ -205,7 +214,7 @@ function openExternal(href: string) {
   if (target) void Linking.openURL(target).catch(() => {});
 }
 
-type Inbound = { t?: unknown; href?: unknown };
+type Inbound = { t?: unknown; href?: unknown; srcs?: unknown };
 
 /**
  * The Markdown page (§10.3). The document is inlined at build time and handed
@@ -213,10 +222,19 @@ type Inbound = { t?: unknown; href?: unknown };
  * except the initial `about:blank` load is refused, and `http(s)`/`mailto`
  * links are opened by the phone instead.
  */
-function MarkdownView({ source }: { source: string }) {
+function MarkdownView({ source, image }: { source: string; image: (src: string) => Promise<string | null> }) {
   const webView = useRef<WebView<object>>(null);
   useEffect(() => log(`markdown mount chars=${source.length}`), [source]);
   const ready = useRef(false);
+  // The images read for this document. A new document, or leaving the screen,
+  // replaces it, which also stops a read loop still running for the old one.
+  const images = useRef(new Map<string, Promise<string | null>>());
+  useEffect(() => {
+    images.current = new Map();
+    return () => {
+      images.current = new Map();
+    };
+  }, [image]);
 
   // `render` is idempotent, so posting it from both `ready` and `onLoadEnd`
   // costs nothing and stops one lost message from leaving a blank page with no
@@ -259,8 +277,27 @@ function MarkdownView({ source }: { source: string }) {
         const target = externalLinkTarget(message.href);
         if (target) void Linking.openURL(target).catch(() => {});
       }
+      // The file images the page shows, read one at a time and handed back.
+      // Each page render asks again; an image already read is not read again.
+      if (message.t === "images" && Array.isArray(message.srcs)) {
+        const srcs = message.srcs.filter((src): src is string => typeof src === "string");
+        const cache = images.current;
+        void (async () => {
+          for (const src of srcs) {
+            if (cache !== images.current) return;
+            let url = cache.get(src);
+            if (!url) {
+              url = image(src);
+              cache.set(src, url);
+            }
+            const shown = await url;
+            if (cache !== images.current) return;
+            webView.current?.postMessage(JSON.stringify({ t: "image", src, url: shown }));
+          }
+        })();
+      }
     },
-    [send],
+    [image, send],
   );
 
   const allowNavigation = useCallback((url: string) => {

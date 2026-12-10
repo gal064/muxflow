@@ -208,10 +208,10 @@ impl Explorer {
         // (key, holder, token, root path, directory), the tree first and in
         // tree order.
         let mut wanted: Vec<(String, Holder, String, String, String)> = Vec::new();
-        self.watches.tree = match self.active_root() {
-            Some(root) => {
-                reachable_watch_targets(&root.path, &self.tree.listings, &self.tree.expanded)
-            }
+        // From where the tree starts, which is below the root when Settings
+        // starts it at the pane's directory.
+        self.watches.tree = match self.active_root().and(self.tree_top()) {
+            Some(top) => reachable_watch_targets(&top, &self.tree.listings, &self.tree.expanded),
             None => Vec::new(),
         };
         if let Some(root) = self.active_root() {

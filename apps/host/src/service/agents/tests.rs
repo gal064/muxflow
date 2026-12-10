@@ -2,9 +2,12 @@ use super::*;
 use prost::Message;
 use std::fs;
 
+mod compaction;
+mod completion_settle;
 #[path = "tests/fallback.rs"]
 mod fallback_tests;
 mod lifecycle;
+mod seen_on_prompt;
 
 fn runtime(name: &str) -> AgentRuntime {
     let path = std::env::current_dir()
@@ -313,6 +316,7 @@ fn persist_failure_rolls_back_runtime_mutations() {
         pending_codex_permissions: Mutex::new(BTreeMap::new()),
         codex_child_monitors: Mutex::new(BTreeMap::new()),
         claude_sessions_dir: None,
+        completion_settle_millis: 0,
         reply_sink: Box::new(|_| {}),
     };
     let agent_id = baseline_state.agents.keys().next().unwrap().clone();

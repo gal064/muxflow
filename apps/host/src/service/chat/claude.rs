@@ -209,7 +209,7 @@ impl ChatProvider for ClaudeProvider {
     }
 
     fn connect(&self, _pane_id: &str, sink: ChatSink) -> Box<dyn ChatSession> {
-        Box::new(Session::start(ADAPTER_ID, Claude::default(), sink))
+        Box::new(Session::start(ADAPTER_ID, Claude::starting(), sink))
     }
 
     fn launch(&self, arguments: &[String], resumed: Option<&str>) -> Option<Launch> {
@@ -414,6 +414,7 @@ pub(super) enum Job {
         pane_id: String,
         session: String,
         rewound_to: String,
+        resumed_at: String,
         /// A copy cut at a reply: the session it copies and the entry it
         /// was cut at, read while the copy's own record is empty. The agent
         /// writes none until something is said in it.
@@ -452,8 +453,15 @@ struct Block {
 pub(super) struct Reader {
     /// Streaming text and running tools, by item id.
     open: BTreeMap<String, v1::ChatItem>,
+    /// Bash calls that explicitly asked Claude to run in the background.
+    background_requests: BTreeSet<String>,
+    /// Tools that keep running after their tool response, by item id.
+    detached: BTreeMap<String, v1::ChatItem>,
+    /// Tool-use IDs named by Claude's background Bash task IDs.
+    background_task_rows: BTreeMap<String, String>,
     block: Option<Block>,
-    /// The item id of a thinking block that has started and has no item yet.
+    /// The id of the item a thinking block that has started and has no item
+    /// yet makes: the block's own, or its placeholder's under "updates".
     thinking: Option<String>,
     /// Thinking items that ended with no text, to be taken back.
     silent: Vec<v1::ChatItem>,
@@ -463,8 +471,10 @@ pub(super) struct Reader {
     /// notification of their end that follows it says nothing new.
     reported: BTreeSet<String>,
     /// Notices of what woke the agent, held until it answers: a report or a
-    /// notification it lets pass unanswered has no reply to set apart.
-    woken: Vec<v1::ChatItem>,
+    /// notification it lets pass unanswered has no reply to set apart. Each
+    /// with the task it tells of, if any: a task's end is told once, however
+    /// many ways the agent says it.
+    woken: Vec<(String, v1::ChatItem)>,
 }
 
 impl Reader {
@@ -511,9 +521,23 @@ impl Reader {
             let id = format!("{message_id}:{index}");
             let mut item = match string(block, "type") {
                 "text" => items::text(id, Kind::Assistant, string(block, "text")),
-                "thinking" => items::text(id, Kind::Reasoning, string(block, "thinking")),
+                "thinking" => {
+                    let text = string(block, "thinking");
+                    let kind = if writes_updates(entry) && !text.is_empty() {
+                        Kind::Assistant
+                    } else {
+                        Kind::Reasoning
+                    };
+                    items::text(id, kind, text)
+                }
                 "tool_use" => {
-                    tool_item(string(block, "id"), string(block, "name"), &block["input"])
+                    let id = string(block, "id");
+                    let name = string(block, "name");
+                    let input = &block["input"];
+                    if name == "Bash" && input["run_in_background"].as_bool() == Some(true) {
+                        self.background_requests.insert(id.to_owned());
+                    }
+                    tool_item(id, name, input)
                 }
                 _ => continue,
             };
@@ -522,6 +546,11 @@ impl Reader {
                 self.open.insert(item.id.clone(), item.clone());
             } else {
                 let streamed = self.open.remove(&item.id);
+                // The message that ends a block keeps the kind its stream
+                // gave it: it may not repeat `thinking_display`.
+                if let Some(streamed) = &streamed {
+                    item.kind = streamed.kind;
+                }
                 if self.thinking.as_deref() == Some(item.id.as_str()) {
                     self.thinking = None;
                 }
@@ -545,7 +574,7 @@ impl Reader {
         produced
     }
 
-    /// The tools a `user` entry's results finish.
+    /// The tools whose responses appear in a `user` entry.
     pub(super) fn results(&mut self, entry: &Value) -> Vec<v1::ChatItem> {
         let blocks = entry["message"]["content"]
             .as_array()
@@ -560,9 +589,12 @@ impl Reader {
                 continue;
             };
             let failed = block["is_error"].as_bool() == Some(true);
+            let asked_for_background = self.background_requests.remove(&item.id);
+            if is_background_command(&item) && !items::is_running(&item) {
+                finished.push(item);
+                continue;
+            }
             if let Some(tool) = &mut item.tool {
-                tool.status = if failed { Status::Failed } else { Status::Ok }.into();
-                tool.result_summary = if failed { "failed" } else { "done" }.to_owned();
                 tool.output_preview = match &block["content"] {
                     Value::String(text) => text.clone(),
                     Value::Array(parts) => parts
@@ -572,10 +604,96 @@ impl Reader {
                         .join("\n"),
                     _ => String::new(),
                 };
+                if !failed && tool.kind == i32::from(ToolKind::Command) {
+                    let task_id = ["toolUseResult", "tool_use_result"]
+                        .into_iter()
+                        .map(|field| string(&entry[field], "backgroundTaskId"))
+                        .find(|id| !id.is_empty())
+                        .or_else(|| {
+                            if !asked_for_background
+                                || !tool.output_preview.ends_with(
+                                    "You will be notified when it completes. To check interim output, use Read on that file path.",
+                                )
+                            {
+                                return None;
+                            }
+                            let (id, _) = tool.output_preview
+                                .strip_prefix("Command running in background with ID: ")?
+                                .split_once('.')?;
+                            (!id.is_empty()).then_some(id)
+                        });
+                    if let Some(task_id) = task_id {
+                        tool.background = true;
+                        if self.background_task_rows.len() >= MAX_TASKS {
+                            self.background_task_rows.pop_first();
+                        }
+                        self.background_task_rows
+                            .insert(task_id.to_owned(), item.id.clone());
+                    }
+                }
+                let (status, summary) = if failed {
+                    (Status::Failed, "failed")
+                } else if tool.background && tool.kind == i32::from(ToolKind::Command) {
+                    (Status::Running, "running in background")
+                } else {
+                    (Status::Ok, "done")
+                };
+                tool.status = status.into();
+                tool.result_summary = summary.to_owned();
+            }
+            if items::is_running(&item) {
+                self.detach(&item);
             }
             finished.push(item);
         }
         finished
+    }
+
+    /// Claude Code records the notification as a user message or, if it
+    /// was delivered mid-turn, as an attachment.
+    pub(super) fn recorded_command_end(&mut self, entry: &Value) -> Option<v1::ChatItem> {
+        let (origin, content) = if string(entry, "type") == "attachment" {
+            let attachment = &entry["attachment"];
+            (&attachment["origin"], string(attachment, "prompt"))
+        } else {
+            (&entry["origin"], string(&entry["message"], "content"))
+        };
+        if string(origin, "kind") != "task-notification" {
+            return None;
+        }
+        let id = between(content, "<tool-use-id>", "</tool-use-id>")
+            .or_else(|| {
+                let task = between(content, "<task-id>", "</task-id>")?;
+                self.background_task_rows.get(task).map(String::as_str)
+            })?
+            .to_owned();
+        let status = between(content, "<status>", "</status>")?;
+        if !self.detached.get(&id).is_some_and(is_command) {
+            return None;
+        }
+        let report = between(content, "<summary>", "</summary>").unwrap_or_default();
+        self.end_detached(&id, status, report)
+    }
+
+    fn detach(&mut self, item: &v1::ChatItem) {
+        if self.detached.len() >= MAX_TASKS && !self.detached.contains_key(&item.id) {
+            self.detached.pop_first();
+        }
+        self.detached.insert(item.id.clone(), item.clone());
+    }
+
+    fn end_detached(&mut self, id: &str, status: &str, report: &str) -> Option<v1::ChatItem> {
+        if let Some(mut item) = self.detached.remove(id) {
+            finish(&mut item, status, report);
+            return Some(item);
+        }
+        // A short background command can exit before its launch is echoed.
+        let item = self
+            .open
+            .get_mut(id)
+            .filter(|item| is_background_command(item))?;
+        finish(item, status, report);
+        Some(item.clone())
     }
 
     /// Learns what a subagent was asked to do from the `user` entry whose
@@ -609,7 +727,7 @@ impl Reader {
         if uuid.is_empty() {
             return;
         }
-        let text = match string(origin, "kind") {
+        let (task, text) = match string(origin, "kind") {
             "peer" if origin["handback"].as_bool() == Some(true) => {
                 let task = string(origin, "senderTaskId");
                 if !task.is_empty() {
@@ -620,16 +738,13 @@ impl Reader {
                 }
                 let name = match self.agents.get(task) {
                     Some(description) => description.as_str(),
-                    None => match string(origin, "name") {
-                        "" => "A subagent",
-                        name => name,
-                    },
+                    None => string(origin, "name"),
                 };
-                format!("{name} reported back")
+                (task, ended(name, "completed"))
             }
             "peer" => match string(origin, "name") {
-                "" => "Message from another session".to_owned(),
-                name => format!("Message from {name}"),
+                "" => ("", "Message from another session".to_owned()),
+                name => ("", format!("Message from {name}")),
             },
             "task-notification" => {
                 let content = match &entry["message"]["content"] {
@@ -640,37 +755,50 @@ impl Reader {
                 if self.reported.remove(task) {
                     return;
                 }
-                // "Agent "Audit: docs" finished", and after a colon past the
+                // `Agent "Audit: docs" finished`, and after a colon past the
                 // quoted name why it failed, when it did. Only a subagent's:
                 // a command the agent ran in the background mostly ends
                 // while it still works, and a notice would cut its turn.
                 let summary = between(content, "<summary>", "</summary>").unwrap_or_default();
-                if !self.agents.contains_key(task) && !summary.starts_with("Agent \"") {
-                    return;
-                }
-                let named = summary
-                    .match_indices('"')
-                    .nth(1)
-                    .map_or(0, |(at, _)| at + 1);
-                let summary = match summary[named..].find(": ") {
-                    Some(at) => &summary[..named + at],
-                    None => summary,
+                let quoted = summary
+                    .strip_prefix("Agent \"")
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(name, _)| name);
+                let name = match (self.agents.get(task), quoted) {
+                    (Some(description), _) => description.as_str(),
+                    (None, Some(name)) => name,
+                    (None, None) => return,
                 };
-                match summary.trim() {
-                    "" => "A subagent ended".to_owned(),
-                    summary => summary.to_owned(),
-                }
+                let status = between(content, "<status>", "</status>").unwrap_or_default();
+                (task, ended(name, status))
             }
             _ => return,
         };
         let mut item = items::text(format!("woke-{uuid}"), Kind::Notice, text);
         item.at_unix_millis = items::unix_millis(string(entry, "timestamp"));
-        self.woken.push(item);
+        self.hold(task, item);
+    }
+
+    /// Holds `notice` of what woke the agent until it answers, unless the
+    /// end of `task` it tells of is held already.
+    pub(super) fn hold(&mut self, task: &str, notice: v1::ChatItem) {
+        if !task.is_empty() && self.woken.iter().any(|(held, _)| held == task) {
+            return;
+        }
+        self.woken.push((task.to_owned(), notice));
+    }
+
+    /// The end of `task` was taken into a turn: nothing wakes for it.
+    pub(super) fn forget(&mut self, task: &str) {
+        self.woken.retain(|(held, _)| held != task);
     }
 
     /// The notices of what woke the agent, now that it answers.
     pub(super) fn take_woken(&mut self) -> Vec<v1::ChatItem> {
         std::mem::take(&mut self.woken)
+            .into_iter()
+            .map(|(_, notice)| notice)
+            .collect()
     }
 
     /// The user spoke before the agent answered what woke it.
@@ -680,30 +808,39 @@ impl Reader {
 
     /// Something is still streaming or running.
     pub(super) fn has_open(&self) -> bool {
-        !self.open.is_empty()
+        !self.open.is_empty() || !self.detached.is_empty()
     }
 
-    /// Ends everything still streaming or running: the turn was stopped, and
-    /// nothing more will be said of them.
+    /// Ends the turn's remaining tools, keeping any commands sent to the background.
     fn stop_open(&mut self) -> Vec<v1::ChatItem> {
         self.thinking = None;
-        let (silent, mut stopped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
-            .into_values()
-            .partition(is_silent_thinking);
-        self.silent.extend(silent);
-        stopped.iter_mut().for_each(items::stop);
+        self.background_requests.clear();
+        let mut stopped = Vec::new();
+        for mut item in std::mem::take(&mut self.open).into_values() {
+            if is_silent_thinking(&item) {
+                self.silent.push(item);
+            } else if is_background_command(&item) && items::is_running(&item) {
+                self.detach(&item);
+            } else {
+                items::stop(&mut item);
+                stopped.push(item);
+            }
+        }
         stopped
     }
 
-    /// Ends the thinking item `id` if it has said nothing: its block is over.
+    /// Ends the thinking item of block `id`, or its placeholder, if it has
+    /// said nothing: its block is over.
     fn end_thinking(&mut self, id: &str) {
-        if self.thinking.as_deref() == Some(id) {
-            self.thinking = None;
-        }
-        if self.open.get(id).is_some_and(is_silent_thinking)
-            && let Some(item) = self.open.remove(id)
-        {
-            self.silent.push(item);
+        for id in [id.to_owned(), thinking_placeholder(id)] {
+            if self.thinking.as_deref() == Some(id.as_str()) {
+                self.thinking = None;
+            }
+            if self.open.get(&id).is_some_and(is_silent_thinking)
+                && let Some(item) = self.open.remove(&id)
+            {
+                self.silent.push(item);
+            }
         }
     }
 }
@@ -712,6 +849,24 @@ impl Reader {
 /// thinks.
 fn is_silent_thinking(item: &v1::ChatItem) -> bool {
     item.kind == i32::from(Kind::Reasoning) && item.text.is_empty()
+}
+
+/// Whether the thinking `envelope` carries was made under the "updates"
+/// display: the API leaves the agent's reasoning out, and thinking with text
+/// is a progress update written for the user, to be shown as its reply text
+/// is. The stream says so in `thinking_display`, the session file in
+/// `thinkingDisplay` (2.1.337).
+fn writes_updates(envelope: &Value) -> bool {
+    string(envelope, "thinking_display") == "updates"
+        || string(envelope, "thinkingDisplay") == "updates"
+}
+
+/// The id of the item that says the agent thinks while the update-mode
+/// thinking block `id` streams no text. It is not the block's own id: should
+/// the block bring an update, the update is an item of another kind, and an
+/// item's kind never changes.
+fn thinking_placeholder(id: &str) -> String {
+    format!("{id}:thinking")
 }
 
 /// What a `user` entry's text is to the timeline.
@@ -842,9 +997,36 @@ fn said_in(entry: &Value, staging: Option<&std::path::Path>) -> Said {
     }
 }
 
+/// The notice of a subagent's end, by what it was asked to do and how its
+/// task ended: `completed`, `failed`, or stopped (`killed`, `stopped`). A
+/// report handed back says no status, and is its completion.
+fn ended(name: &str, status: &str) -> String {
+    let name = match name.trim() {
+        "" => "A subagent",
+        name => name,
+    };
+    match status {
+        "" | "completed" => format!("{name} reported back"),
+        "failed" => format!("{name} failed"),
+        _ => format!("{name} was stopped"),
+    }
+}
+
 fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(open)?;
     Some(rest.split_once(close)?.0.trim())
+}
+
+fn is_command(item: &v1::ChatItem) -> bool {
+    item.tool
+        .as_ref()
+        .is_some_and(|tool| tool.kind == i32::from(ToolKind::Command))
+}
+
+fn is_background_command(item: &v1::ChatItem) -> bool {
+    item.tool
+        .as_ref()
+        .is_some_and(|tool| tool.kind == i32::from(ToolKind::Command) && tool.background)
 }
 
 /// The row a tool call is drawn as.
@@ -1101,14 +1283,17 @@ pub(super) struct Claude {
     /// The tasks the agent has said started, and not yet said ended, by its
     /// id for each: a command, a subagent.
     tasks: BTreeMap<String, Task>,
-    /// The rows of subagents that run on in the background after their tool
-    /// call returned, by its id, until their task says it has ended: their
-    /// task's lines go on changing them.
-    detached: BTreeMap<String, v1::ChatItem>,
     naming: Naming,
     /// The conversation is being read for this link: until it has been, the
     /// first message the chat holds may not be the conversation's.
     history_pending: bool,
+    /// Notices of background subagents that ended while a turn ran, by task:
+    /// the agent may take the report into that turn, or wake for it once
+    /// the turn is over.
+    deferred: Vec<(String, v1::ChatItem)>,
+    /// The agent has said a turn starts (`system/init`) and not yet that it
+    /// ended: what comes before its first word is part of it.
+    turn_open: bool,
 }
 
 /// A task the agent has said started, or listed as running.
@@ -1120,11 +1305,26 @@ struct Task {
     tool_use_id: String,
     /// The list of what runs in the background has held it.
     listed: bool,
+    /// What a subagent the agent started in the background was asked to
+    /// do: its end wakes the agent, and the reply is set apart by a notice.
+    /// Empty for any other task.
+    agent: String,
 }
 
 type Output = Out<Job>;
 
 impl Claude {
+    fn starting() -> Self {
+        // A send can publish state before the pane's socket opens.
+        Self {
+            state: v1::ChatState {
+                connection: Connection::Connecting.into(),
+                ..Default::default()
+            },
+            ..Self::default()
+        }
+    }
+
     fn request(&mut self, body: Value, asked: Asked, out: &mut Output) {
         self.next_request += 1;
         let id = format!("muxflow-{}", self.next_request);
@@ -1187,6 +1387,7 @@ impl Claude {
                 pane_id: out.pane_id().to_owned(),
                 session: self.session.clone(),
                 rewound_to: String::new(),
+                resumed_at: self.launch.resume_at.clone(),
                 copied: self.copied(),
             });
         }
@@ -1544,7 +1745,11 @@ impl Claude {
                     // Thinking is shown once there is some to show, or once
                     // the agent says that it thinks (`thinking_tokens`).
                     "thinking" => {
-                        self.reader.thinking = Some(id);
+                        self.reader.thinking = Some(if writes_updates(message) {
+                            thinking_placeholder(&id)
+                        } else {
+                            id
+                        });
                         return;
                     }
                     _ => return,
@@ -1582,6 +1787,21 @@ impl Claude {
                             index,
                             claimed: false,
                         });
+                        // An update-mode thinking block with text is an
+                        // update: it takes the place of the item that said
+                        // the agent thinks, as reply text.
+                        let kind = if kind == Kind::Reasoning && writes_updates(message) {
+                            let placeholder = thinking_placeholder(&id);
+                            if self.reader.thinking.as_deref() == Some(placeholder.as_str()) {
+                                self.reader.thinking = None;
+                            }
+                            if let Some(thinks) = self.reader.open.remove(&placeholder) {
+                                out.withdraw(thinks);
+                            }
+                            Kind::Assistant
+                        } else {
+                            kind
+                        };
                         let mut item = items::text(id.clone(), kind, text);
                         item.streaming = true;
                         item.at_unix_millis = super::now_unix_millis();
@@ -1600,7 +1820,8 @@ impl Claude {
 
     /// The first `thinking_tokens` of a thinking block that streams no text
     /// makes its item, empty, so the chat can say that the agent thinks. Text
-    /// that streams later goes into the same item.
+    /// that streams later goes into the same item, or, under "updates", into
+    /// an update that takes its place.
     fn thinking(&mut self, out: &mut Output) {
         let Some(id) = self.reader.thinking.take() else {
             return;
@@ -1631,21 +1852,27 @@ impl Claude {
                 // The tool says only that it started the subagent, in words
                 // for the model.
                 tool.output_preview.clear();
-                if self.detached.len() >= MAX_TASKS {
-                    self.detached.pop_first();
-                }
-                self.detached.insert(item.id.clone(), item.clone());
+                self.reader.detach(&item);
             }
+            out.publish(Change::Item(item));
+        }
+        if let Some(item) = self.reader.recorded_command_end(message) {
             out.publish(Change::Item(item));
         }
         let uuid = string(message, "uuid");
         let at = items::unix_millis(string(message, "timestamp"));
         // Only what wakes an idle agent starts a reply of its own. One that
-        // comes while it works is taken into its turn, and the session's
-        // record keeps it as an attachment, not a message, so the history
-        // read back has no notice of it either.
-        if !self.busy {
+        // comes while it works and is taken into its turn is replayed, and
+        // the session's record keeps it as an attachment, not a message, so
+        // the history read back has no notice of it either. A subagent's end
+        // the turn does not take wakes the agent after it: see `agent_ended`.
+        if !self.busy && self.outstanding.is_empty() {
             self.reader.woke(message);
+        } else if message["isReplay"].as_bool() == Some(true)
+            && string(&message["origin"], "kind") == "task-notification"
+        {
+            // What the agent read between two steps (2.1.337).
+            self.taken_in_turn(&message["message"]["content"]);
         }
         match said(message) {
             Said::User(text, read) if message["isReplay"].as_bool() == Some(true) => {
@@ -1693,6 +1920,9 @@ impl Claude {
         let nested = !message["parent_tool_use_id"].is_null();
         match string(message, "subtype") {
             "init" => {
+                if !nested {
+                    self.turn_open = true;
+                }
                 let names = |name: &str| -> BTreeSet<String> {
                     message[name]
                         .as_array()
@@ -1738,7 +1968,9 @@ impl Claude {
             "task_notification" => {
                 self.task_figures(message, out);
                 self.task_ended(message, out);
-                self.tasks.remove(string(message, "task_id"));
+                if let Some(task) = self.tasks.remove(string(message, "task_id")) {
+                    self.agent_ended(&task, message);
+                }
             }
             "background_tasks_changed" => self.background_changed(message, out),
             // Sent while the model thinks, also when it streams no thinking.
@@ -1774,6 +2006,12 @@ impl Claude {
 
     fn result(&mut self, message: &Value, out: &mut Output) {
         self.busy = false;
+        self.turn_open = false;
+        // The subagents that ended in the turn and whose report it did not
+        // take: each wakes the agent now.
+        for (task, notice) in std::mem::take(&mut self.deferred) {
+            self.reader.hold(&task, notice);
+        }
         self.state.turns_ended += 1;
         // A compaction is over with its turn, however it ended.
         self.state.compacting = false;
@@ -1903,7 +2141,12 @@ impl Claude {
                 .as_ref()
                 .is_some_and(|tool| tool.kind == i32::from(ToolKind::Subagent))
         });
-        open.or_else(|| self.detached.get_mut(tool_use_id))
+        open.or_else(|| {
+            self.reader
+                .detached
+                .get_mut(tool_use_id)
+                .filter(|item| !is_command(item))
+        })
     }
 
     /// `item`, whose tool call has just returned, is a subagent that runs on
@@ -1920,12 +2163,30 @@ impl Claude {
     /// row. A command run in the foreground starts a task too; its row is
     /// left as it is.
     fn task_started(&mut self, message: &Value, out: &mut Output) {
-        if let Some(task) = self.task(string(message, "task_id")) {
-            string(message, "tool_use_id").clone_into(&mut task.tool_use_id);
-        }
         let kind = string(message, "subagent_type").to_owned();
         let backgrounded = message["is_backgrounded"].as_bool() == Some(true);
-        if let Some(row) = self.subagent_row(string(message, "tool_use_id")) {
+        // Only a subagent of this agent's, not one a subagent started: its
+        // end wakes the subagent (2.1.337 says `spawn_depth: 1`). One that a
+        // message started again is started anew, under the same task.
+        let woken_by = backgrounded
+            && task_kind(string(message, "task_type")) == v1::ChatTaskKind::Subagent
+            && message["spawn_depth"].as_u64().unwrap_or(1) <= 1;
+        if let Some(task) = self.task(string(message, "task_id")) {
+            string(message, "tool_use_id").clone_into(&mut task.tool_use_id);
+            task.agent = if woken_by {
+                match string(message, "description") {
+                    "" => kind.clone(),
+                    description => description.to_owned(),
+                }
+            } else {
+                String::new()
+            };
+        }
+        let id = string(message, "tool_use_id");
+        if backgrounded {
+            self.background_command(id, out);
+        }
+        if let Some(row) = self.subagent_row(id) {
             let tool = row.tool.get_or_insert_default();
             if !kind.is_empty() {
                 tool.agent_type = kind;
@@ -1934,6 +2195,22 @@ impl Claude {
             let row = row.clone();
             out.publish(Change::Item(row));
         }
+    }
+
+    fn background_command(&mut self, id: &str, out: &mut Output) {
+        let Some(row) = self
+            .reader
+            .open
+            .get_mut(id)
+            .filter(|row| is_command(row) && items::is_running(row))
+            .filter(|row| !is_background_command(row))
+        else {
+            return;
+        };
+        let tool = row.tool.get_or_insert_default();
+        tool.background = true;
+        tool.result_summary = "running in background".to_owned();
+        out.publish(Change::Item(row.clone()));
     }
 
     /// `task_progress` and `task_notification`: a subagent's figures as it
@@ -1965,58 +2242,118 @@ impl Claude {
         out.publish(Change::Item(row));
     }
 
-    /// `task_updated`: a task that has ended closes the row of a subagent
-    /// that ran on in the background. Its last figures come with its
-    /// `task_notification`.
+    /// `task_updated` can report the outcome before `task_notification`.
     fn task_updated(&mut self, message: &Value, out: &mut Output) {
         let status = string(&message["patch"], "status");
         if !matches!(status, "completed" | "failed" | "killed" | "stopped") {
             return;
         }
-        if let Some(task) = self.tasks.get(string(message, "task_id")) {
-            let row = task.tool_use_id.clone();
+        if let Some(row) = self.task_row(string(message, "task_id")).map(str::to_owned) {
             self.close_detached(&row, status, out);
         }
     }
 
-    /// `task_notification`, after its figures: a subagent that ran on in the
-    /// background is done with, and its row says how it ended and what it
-    /// reported.
+    fn task_row(&self, task_id: &str) -> Option<&str> {
+        self.tasks
+            .get(task_id)
+            .map(|task| task.tool_use_id.as_str())
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.reader
+                    .background_task_rows
+                    .get(task_id)
+                    .map(String::as_str)
+            })
+    }
+
+    /// `task_notification` gives the outcome and report of a background task.
     fn task_ended(&mut self, message: &Value, out: &mut Output) {
-        let Some(mut row) = self.detached.remove(string(message, "tool_use_id")) else {
-            return;
-        };
+        let id = match string(message, "tool_use_id") {
+            "" => self
+                .task_row(string(message, "task_id"))
+                .unwrap_or_default(),
+            id => id,
+        }
+        .to_owned();
         let report = match string(&message["handback_report"], "text") {
             "" => string(message, "summary"),
             report => report,
         };
-        if let Some(tool) = &mut row.tool {
-            report.clone_into(&mut tool.output_preview);
+        if let Some(row) = self
+            .reader
+            .end_detached(&id, string(message, "status"), report)
+        {
+            out.publish(Change::Item(row));
         }
-        finish(&mut row, string(message, "status"));
-        out.publish(Change::Item(row));
     }
 
-    /// Closes the row of the subagent that ran on after its tool call `id`
-    /// returned, if it still says it runs, as its task ended (`status`).
+    /// A subagent started in the background has ended (`message`, its
+    /// `task_notification`). Its end wakes the agent once no turn runs, and
+    /// the reply it then starts by itself follows a notice of it. Since
+    /// 2.1.337 that is all the stream says: the user message the record keeps
+    /// for it is not sent. One that ends while a turn runs waits for the turn
+    /// to be over, as the agent may take its report into it.
+    fn agent_ended(&mut self, task: &Task, message: &Value) {
+        if task.agent.is_empty() {
+            return;
+        }
+        let uuid = string(message, "uuid");
+        let id = string(message, "task_id");
+        if uuid.is_empty() {
+            return;
+        }
+        let text = ended(&task.agent, string(message, "status"));
+        let mut notice = items::text(format!("woke-{uuid}"), Kind::Notice, text);
+        notice.at_unix_millis = match items::unix_millis(string(message, "written_at")) {
+            0 => super::now_unix_millis(),
+            at => at,
+        };
+        // A turn has started when the agent says so, or when it has a
+        // message of the user's: not only once it says its first word.
+        if self.busy || self.turn_open || !self.outstanding.is_empty() {
+            if self.deferred.len() >= MAX_TASKS {
+                self.deferred.remove(0);
+            }
+            self.deferred.push((id.to_owned(), notice));
+        } else {
+            self.reader.hold(id, notice);
+        }
+    }
+
+    /// The agent took the report of the task `content` names into the turn
+    /// that runs: no reply of its own will answer it.
+    fn taken_in_turn(&mut self, content: &Value) {
+        let content = match content {
+            Value::String(text) => text.as_str(),
+            _ => "",
+        };
+        if let Some(task) = between(content, "<task-id>", "</task-id>") {
+            self.deferred.retain(|(held, _)| held != task);
+            self.reader.forget(task);
+        }
+    }
+
+    /// Updates a background tool that is still running as its task ends.
     fn close_detached(&mut self, id: &str, status: &str, out: &mut Output) {
-        let Some(row) = self.detached.get_mut(id) else {
+        let row = self.reader.detached.get_mut(id).or_else(|| {
+            self.reader
+                .open
+                .get_mut(id)
+                .filter(|row| is_background_command(row))
+        });
+        let Some(row) = row else {
             return;
         };
-        if row
-            .tool
-            .as_ref()
-            .is_some_and(|tool| tool.status == i32::from(Status::Running))
-        {
-            finish(row, status);
+        if items::is_running(row) && (!status.is_empty() || !is_command(row)) {
+            finish(row, status, "");
             out.publish(Change::Item(row.clone()));
         }
     }
 
-    /// The agent, or the link to it, is gone: no subagent's row will hear of
-    /// its end.
+    /// The agent, or the link to it, is gone: its background tools will no
+    /// longer get updates through this link.
     fn stop_detached(&mut self, out: &mut Output) {
-        for mut row in std::mem::take(&mut self.detached).into_values() {
+        for mut row in std::mem::take(&mut self.reader.detached).into_values() {
             items::stop(&mut row);
             out.publish(Change::Item(row));
         }
@@ -2033,15 +2370,21 @@ impl Claude {
             let Some(task) = self.task(id) else {
                 continue;
             };
+            let first_listed = !task.listed;
             task.listed = true;
+            let kind = task_kind(string(listed, "task_type"));
             background.push(v1::ChatBackgroundTask {
                 id: id.to_owned(),
-                kind: task_kind(string(listed, "task_type")).into(),
+                kind: kind.into(),
                 description: string(listed, "description").to_owned(),
                 started_at_unix_millis: task.started_at,
                 // Claude Code stops any task it lists (`stop_task`).
                 stoppable: true,
             });
+            if first_listed && kind == v1::ChatTaskKind::Command {
+                let row = task.tool_use_id.clone();
+                self.background_command(&row, out);
+            }
         }
         let mut left = Vec::new();
         for (id, task) in &mut self.tasks {
@@ -2079,6 +2422,7 @@ impl Claude {
     fn forget_tasks(&mut self, out: &mut Output) {
         self.stop_detached(out);
         self.tasks.clear();
+        self.deferred.clear();
         self.state.background.clear();
         self.state.compacting = false;
     }
@@ -2100,9 +2444,9 @@ impl Claude {
     }
 }
 
-/// Ends a subagent's row as its task ended: `completed`, `failed`, or
+/// Ends a background tool's row as its task ended: `completed`, `failed`, or
 /// stopped (`killed`, `stopped`, or not said).
-fn finish(row: &mut v1::ChatItem, status: &str) {
+fn finish(row: &mut v1::ChatItem, status: &str, report: &str) {
     if let Some(tool) = &mut row.tool {
         let (status, summary) = match status {
             "completed" => (Status::Ok, "done"),
@@ -2111,6 +2455,9 @@ fn finish(row: &mut v1::ChatItem, status: &str) {
         };
         tool.status = status.into();
         summary.clone_into(&mut tool.result_summary);
+        if !report.is_empty() {
+            report.clone_into(&mut tool.output_preview);
+        }
     }
 }
 
@@ -2286,10 +2633,12 @@ impl Dialect for Claude {
                 pane_id,
                 session,
                 rewound_to,
+                resumed_at,
                 copied,
             } => {
                 let configuration = configuration(&pane_id);
-                let read = history::load(&configuration, &session, &rewound_to);
+                let read =
+                    history::load_restarted(&configuration, &session, &rewound_to, &resumed_at);
                 Done::History(match copied {
                     // Nothing said in the copy yet: it holds what its source
                     // held up to the cut.
@@ -2336,7 +2685,21 @@ impl Dialect for Claude {
                 if history.items.is_empty() && self.launch.resume != Resume::Fresh {
                     history.complete = false;
                 }
-                self.reader = history.reader;
+                for item in &mut history.items {
+                    if is_command(item)
+                        && items::is_running(item)
+                        && !self.tasks.values().any(|task| task.tool_use_id == item.id)
+                        && !self.state.background.iter().any(|task| {
+                            history.reader.background_task_rows.get(&task.id) == Some(&item.id)
+                        })
+                        && let Some(tool) = &mut item.tool
+                    {
+                        // A launch in the record alone does not establish that
+                        // the original process survived a new connection.
+                        tool.result_summary = "exit unconfirmed".to_owned();
+                    }
+                }
+                self.reader = *history.reader;
                 self.state.history_complete = history.complete;
                 self.history_pending = false;
                 // The name the session's file has is the agent's own, and
@@ -2396,7 +2759,7 @@ impl Dialect for Claude {
         }
     }
 
-    fn connected(&mut self, tag: &Tag, out: &mut Output) {
+    fn connected(&mut self, tag: &Tag, out: &mut Output) -> Option<Job> {
         self.launch = tag.launch.clone();
         self.session.clone_from(&tag.session);
         self.rewound_to.clone_from(&tag.rewound_to);
@@ -2421,10 +2784,11 @@ impl Dialect for Claude {
         {
             self.rewind = None;
         }
-        self.reader = Reader::default();
-        // A subagent that ran on may have ended unheard: its row is read
-        // again with the rest.
+        // Background rows are read again from the session with the rest.
         self.stop_detached(out);
+        self.reader = Reader::default();
+        self.deferred.clear();
+        self.turn_open = false;
         self.turn_text.clear();
         // A session started under a name goes by it until it has a name of
         // its own; one it has keeps it over a new link.
@@ -2443,15 +2807,17 @@ impl Dialect for Claude {
         self.state.history_complete = true;
         self.publish_state(out);
         self.history_read = !self.session.is_empty();
-        if self.history_read {
-            out.job(Job::History {
-                pane_id: out.pane_id().to_owned(),
-                session: self.session.clone(),
-                rewound_to: self.rewound_to.clone(),
-                copied: self.copied(),
-            });
-        }
         self.request(json!({"subtype": "initialize"}), Asked::Initialize, out);
+        // chat-pipe can listen before the launcher has started Claude. Its
+        // environment locates the transcript. Load it once Claude is there,
+        // before replaying any buffered output.
+        self.history_read.then(|| Job::History {
+            pane_id: out.pane_id().to_owned(),
+            session: self.session.clone(),
+            rewound_to: self.rewound_to.clone(),
+            resumed_at: self.launch.resume_at.clone(),
+            copied: self.copied(),
+        })
     }
 
     fn message(&mut self, message: &str, out: &mut Output) {
@@ -2738,7 +3104,6 @@ impl Dialect for Claude {
         self.busy = false;
         self.outstanding.clear();
         self.pending.clear();
-        self.held.clear();
         self.rewind = None;
         // Nothing waits on an agent that has ended.
         for item in self.unconfirmed.iter_mut().filter(|item| item.queued) {
@@ -2751,13 +3116,8 @@ impl Dialect for Claude {
         self.withdraw_silent(out);
         // Its tasks went with it.
         self.forget_tasks(out);
-        self.state.connection = if failure.is_empty() {
-            Connection::Ended
-        } else {
-            Connection::Failed
-        }
-        .into();
-        self.state.failure = failure.to_owned();
+        super::session::end_state(&mut self.state, failure, self.held.len());
+        self.held.clear();
         self.publish_state(out);
     }
 }

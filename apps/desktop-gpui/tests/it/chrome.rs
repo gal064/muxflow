@@ -20,7 +20,7 @@ use muxflow_gpui::{
 use serde_json::{Value, json};
 
 const SIDEBAR: &str = "Workspaces and agents";
-const PANEL: &str = "Files, Git and Ports";
+const PANEL: &str = "Files, Git and Remote";
 
 fn boot(state: &Path, cx: &mut App) {
     gpui_kit::init(cx);
@@ -211,7 +211,7 @@ fn selecting_a_surface_opens_the_panel_on_it(cx: &mut TestAppContext) {
         value["shell"]["panelSurface"] == json!("ports")
     });
     window_cx.update(|window, _| {
-        assert_eq!(window.find_by_label("Ports").selected(), Some(true));
+        assert_eq!(window.find_by_label("Remote").selected(), Some(true));
     });
 }
 
@@ -274,7 +274,7 @@ fn every_control_is_a_named_control(cx: &mut TestAppContext) {
         }
         for (name, role) in [
             ("Workspaces and agents", Role::Navigation),
-            ("Files, Git and Ports", Role::Complementary),
+            (PANEL, Role::Complementary),
             ("Workspace", Role::Main),
             ("Files", Role::Tab),
             ("Resize the sidebar", Role::Splitter),
@@ -457,7 +457,7 @@ fn asking_for_a_surface_twice_keeps_it_open(cx: &mut TestAppContext) {
     window_cx.update(|window, cx| commands::run("view.showPorts", window, cx));
     assert!(shows(window_cx, PANEL));
     window_cx.update(|window, _| {
-        assert_eq!(window.find_by_label("Ports").selected(), Some(true));
+        assert_eq!(window.find_by_label("Remote").selected(), Some(true));
     });
     saved(window_cx, &state, |value| {
         value["shell"]["panelOpen"] == json!(true)

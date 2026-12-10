@@ -135,3 +135,13 @@ changes within 15 seconds. Keep any entries already in the file.
   after you edit.
 - The agent must already trust `cwd`; otherwise the run waits on the trust
   prompt. Missed runs are skipped, not caught up.
+
+Prefer a script for routine work (checks, syncs, git, polling). Put the
+predictable steps in a script file and let the agent handle only the failures:
+it is cheaper, faster and gives the same result every run. Make the script exit
+non-zero, with a clear message, on anything that needs judgment, and say in the
+prompt what the agent should do about each failure.
+
+If an automation has a script, run the exact `script` command once in `cwd`
+before you report it done, and fix it until a healthy run exits 0. If it has
+side effects, test a dry run first, then do one real run.

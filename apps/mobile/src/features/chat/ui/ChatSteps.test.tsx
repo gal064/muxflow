@@ -11,6 +11,8 @@ import { textOf, writeRender } from "../../../testing/renderTree";
 import { allByLabel, byLabel, isHost, press, render, rerender } from "../../../testing/render";
 import type { ChatPane } from "../chatModel";
 import { backgroundTask, FILE, paneFrom, snapshotEvent, state, stepItems, subagent, text, tool } from "../testing";
+import { ChatFileLinks } from "../chatFileLinks";
+import { ChatFilesContext } from "../markdown/ChatMarkdown";
 import { ChatView } from "./ChatView";
 
 // The replies' Copy buttons reach the clipboard, which is native.
@@ -141,9 +143,10 @@ describe("steps as one line (mobile-chat-mock.html, S2)", () => {
       ["4 steps", 0],
       ["· read 1 · ran 2 · edited 1 file", 1],
       ["· 1 failed", 0],
-      ["+3 −1", 0],
     ]);
     expect(parts.every((part) => part.props.numberOfLines === 1)).toBe(true);
+    const lines = view.root.find((node) => isHost(node, "Text") && !insideText(node) && said(node) === "+3 −1");
+    expect(styleOf(lines).flexShrink).toBe(0);
     writeRender("steps-folded", view.toJSON());
 
     press(line);
@@ -209,15 +212,105 @@ describe("steps as one line (mobile-chat-mock.html, S2)", () => {
 
   it("Thinking that streams is not a step until it ends", () => {
     const steps = stepItems().slice(0, 2);
-    const view = render(chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped", { streaming: true })])));
-    expect(textOf(view.toJSON())).not.toContain("Boxed output");
-    expect(textOf(view.toJSON())).toContain("Thinking… 0s 2 steps so far");
+    const view = render(chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped. So the join", { streaming: true })])));
+    // The status line says it, with its latest whole sentence under it, and the conversation does not.
+    expect(allByLabel(view, /^Thought/)).toHaveLength(0);
+    expect(textOf(view.toJSON())).toContain("Thinking… 0s 2 steps so far Boxed output is hard-wrapped. Send");
     rerender(view, chat(working([user("q"), ...steps, text("t", ChatItemKind.REASONING, "Boxed output is hard-wrapped by the agent.")])));
-    expect(textOf(view.toJSON())).toContain("3 steps so far Boxed output is hard-wrapped by the agent.");
+    expect(textOf(view.toJSON())).toContain("3 steps so far Thought");
+    expect(textOf(view.toJSON())).not.toContain("Boxed output");
+  });
+});
+
+// As on the desktop (apps/desktop-gpui/src/chat/view.rs, `tool_row` and the
+// group's chips): an edit opens its file's diff, and a closed line keeps the
+// files it edited in sight.
+describe("edits open their diff", () => {
+  function withFiles(pane: ChatPane) {
+    const edits: string[] = [];
+    const files = new ChatFileLinks(async () => "missing", vi.fn(), (path) => edits.push(path));
+    return { edits, element: <ChatFilesContext.Provider value={files}>{chat(pane)}</ChatFilesContext.Provider> };
+  }
+  const edit = (id: string, path: string) => tool(id, { kind: ChatToolKind.EDIT, title: "edit", detail: path, path, added: 2, removed: 1 });
+
+  it("An edit row is a button that opens its file's diff, not its full path", () => {
+    const { edits, element } = withFiles(idle([user("q"), edit("e", FILE), says("a")]));
+    const view = render(element);
+    const row = byLabel(view, `edit ${FILE}, +2 −1`);
+    expect(row.props.accessibilityRole).toBe("button");
+    expect(row.props.accessibilityState).toBeUndefined();
+    press(row);
+    expect(edits).toEqual([FILE]);
+    // It did not open under itself.
+    expect(textOf(view.toJSON()).split(FILE)).toHaveLength(1);
+  });
+
+  it("A closed line shows each edited file as a chip that opens its diff; open, it shows none", () => {
+    const { edits, element } = withFiles(idle([user("q"), ...stepItems(), edit("e2", "src/pane.rs"), says("a")]));
+    const view = render(element);
+    const chips = allByLabel(view, /^(links|pane)\.rs$/);
+    expect(chips.map((chip) => chip.props.accessibilityLabel)).toEqual(["links.rs", "pane.rs"]);
+    // Beside the line's button, not in it, so a screen reader reaches each chip.
+    expect(byLabel(view, /^5 steps/).findAll((node) => node.props.accessibilityLabel === "links.rs")).toHaveLength(0);
+    expect(textOf(view.toJSON())).toContain("· 1 failed links.rs pane.rs +5 −2");
+    press(chips[1]!);
+    expect(edits).toEqual(["src/pane.rs"]);
+    // The chip opened the diff, not the line.
+    expect(allByLabel(view, /^(run|read) /)).toHaveLength(0);
+
+    press(byLabel(view, /^5 steps/));
+    expect(allByLabel(view, /^(links|pane)\.rs$/)).toHaveLength(0);
+  });
+
+  it("Past three files the line shows two and how many more, which opens the line", () => {
+    const { element } = withFiles(idle([user("q"), edit("e1", "a/one.rs"), edit("e2", "a/two.rs"), edit("e3", "a/three.rs"), edit("e4", "a/four.rs"), says("a")]));
+    const view = render(element);
+    expect(allByLabel(view, /\.rs$/).map((chip) => chip.props.accessibilityLabel)).toEqual(["one.rs", "two.rs"]);
+    press(byLabel(view, "+2"));
+    expect(byLabel(view, /^4 steps/).props.accessibilityState).toEqual({ expanded: true });
+    expect(allByLabel(view, /^edit /)).toHaveLength(4);
+  });
+});
+
+describe("notices", () => {
+  it("A compaction's notice has its mark; any other notice is its text alone", () => {
+    const view = render(chat(idle([user("q"), text("c", ChatItemKind.NOTICE, "Context compacted (148k → 12k tokens)"), says("a"), text("n", ChatItemKind.NOTICE, "Interrupted")])));
+    // The marks drawn beside a notice's text, in the box that holds it.
+    const marks = (said: string) => {
+      let box = view.root.find((node) => isHost(node, "Text") && node.children.join("") === said).parent;
+      while (box && typeof box.type !== "string") box = box.parent;
+      return box?.findAll((node) => isHost(node, "Svg")).length;
+    };
+    expect(marks("Context compacted (148k → 12k tokens)")).toBe(1);
+    expect(marks("Interrupted")).toBe(0);
   });
 });
 
 describe("plain rows", () => {
+  it("shows a background command running after the turn ends and updates it when the command exits", () => {
+    const background = tool("bg", {
+      title: "run",
+      detail: "sleep 5",
+      status: ChatToolStatus.RUNNING,
+      resultSummary: "running in background",
+      background: true,
+    });
+    const view = render(chat(idle([user("q"), background, says("a")])));
+    expect(byLabel(view, "run sleep 5, running in background")).toBeDefined();
+    expect(textOf(view.toJSON())).not.toContain("sleep 5 done");
+
+    const finished = tool("bg", {
+      title: "run",
+      detail: "sleep 5",
+      status: ChatToolStatus.OK,
+      resultSummary: "done",
+      background: true,
+    });
+    rerender(view, chat(idle([user("q"), finished, says("a")])));
+    expect(byLabel(view, "run sleep 5, done")).toBeDefined();
+    expect(textOf(view.toJSON())).not.toContain("running in background");
+  });
+
   it("A row with nothing more to show is not a button, however long its command", () => {
     const command = "cargo test -p terminal-interactions links -- --nocapture";
     const view = render(chat(idle([user("q"), tool("c", { title: "run", detail: command, resultSummary: "denied" })])));
@@ -262,19 +355,20 @@ describe("plain rows", () => {
     expect(view.root.findAll((node) => isHost(node, "Text") && node.children.join("") === "cat <<EOF\nboxed\nEOF")).toHaveLength(1);
   });
 
-  it("Thinking is one dim line that opens on all of it", () => {
+  it("A thought is one row, timed when this phone watched it stream, that opens on all of it", () => {
     const thought = "Boxed output is hard-wrapped by the agent.\n\nSo the soft-wrap join never sees it.";
-    const view = render(chat(idle([user("q"), text("t", ChatItemKind.REASONING, thought), says("a"), text("t2", ChatItemKind.REASONING, "Short.")])));
-    const row = byLabel(view, `Thinking: ${thought}`);
-    const line = row.findAll((node) => isHost(node, "Text") && styleOf(node).opacity !== 0);
-    expect(line).toHaveLength(1);
-    expect(line[0]!.props.numberOfLines).toBe(1);
-    expect(styleOf(line[0]!).fontStyle).toBe("italic");
-    expect(line[0]!.children.join("")).toBe("Boxed output is hard-wrapped by the agent. So the soft-wrap join never sees it.");
+    const pane = idle([user("q"), text("t", ChatItemKind.REASONING, thought), says("a"), text("t2", ChatItemKind.REASONING, "Short."), says("b")]);
+    const view = render(chat({ ...pane, thoughts: { t: { took: 8_400 }, t2: { since: 1 } } }));
+    expect(textOf(view.toJSON())).not.toContain("Boxed output");
+    const row = byLabel(view, "Thought for 8s");
+    expect(row.props.accessibilityState).toEqual({ expanded: false });
+    // Seen from its start but not to its end, or not seen at all: not timed.
+    expect(byLabel(view, "Thought").props.accessibilityState).toEqual({ expanded: false });
     press(row);
+    expect(byLabel(view, "Thought for 8s").props.accessibilityState).toEqual({ expanded: true });
     expect(view.root.findAll((node) => isHost(node, "Text") && node.children.join("") === thought)).toHaveLength(1);
-    // One that fits on its line has nothing to open.
-    expect(byLabel(view, "Thinking: Short.").props.disabled).toBe(true);
+    // A thought quicker than a second is still said in whole seconds.
+    expect(allByLabel(render(chat({ ...pane, thoughts: { t: { took: 300 } } })), "Thought for 1s")).toHaveLength(1);
   });
 
   it("An assistant's text is drawn as Markdown, its code in a box that scrolls sideways", () => {

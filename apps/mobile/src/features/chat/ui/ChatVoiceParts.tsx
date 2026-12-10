@@ -8,7 +8,7 @@ import { VoiceSettingsControls } from "../../voice/VoiceSettingsControls";
 import type { VoiceMessage, VoicePhase } from "../../voice/voiceStore";
 import { KeyboardIcon } from "./HeaderIcons";
 
-/** The newest reply's audio, as a row after the conversation. Its speed is the pane's. */
+/** The newest reply's audio controls. Its speed is the pane's. */
 export function ChatReplyRow({ controller, message }: { controller: VoiceController; message: VoiceMessage }) {
   return (
     <View accessibilityLabel="Reply read aloud" style={styles.reply}>
@@ -25,6 +25,8 @@ export interface ChatVoicePaneProps {
   working: boolean;
   /** Stop was pressed and the turn has not stopped yet. */
   stopping: boolean;
+  /** A message waits behind the turn: Stop has it answered now, and says Send now. */
+  sendsNow?: boolean;
   onStop: () => void;
   /** Leaves voice mode for the reply field. */
   onKeyboard: () => void;
@@ -44,7 +46,7 @@ export const DICTATION_NOTE = "Just one message? Hold the mic in the reply field
  * gesture, a hold to dictate, is taught (mic-tip-mock.html): a card until
  * Got it or a first dictation, and a line under the hold label always.
  */
-export function ChatVoicePane({ controller, phase, hint, working, stopping, onStop, onKeyboard, tip, onTipDone }: ChatVoicePaneProps) {
+export function ChatVoicePane({ controller, phase, hint, working, stopping, sendsNow = false, onStop, onKeyboard, tip, onTipDone }: ChatVoicePaneProps) {
   const locked = phase === "recordingLocked";
   return (
     <View style={styles.pane}>
@@ -53,15 +55,15 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, onSt
         <View style={styles.spacer} />
         {working ? (
           <Pressable
-            accessibilityLabel="Stop the agent"
+            accessibilityLabel={sendsNow ? "Send now" : "Stop the agent"}
             accessibilityRole="button"
             accessibilityState={{ disabled: stopping }}
             disabled={stopping}
             hitSlop={{ top: 6, bottom: 6 }}
             onPress={onStop}
-            style={({ pressed }) => [styles.stop, stopping && styles.disabled, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.stop, sendsNow && styles.sendNow, stopping && styles.disabled, pressed && styles.pressed]}
           >
-            <Text {...fixedChromeText} numberOfLines={1} style={styles.stopLabel}>Stop</Text>
+            <Text {...fixedChromeText} numberOfLines={1} style={[styles.stopLabel, sendsNow && styles.sendNowLabel]}>{sendsNow ? "Send now" : "Stop"}</Text>
           </Pressable>
         ) : null}
         <Pressable
@@ -120,6 +122,9 @@ const styles = StyleSheet.create({
   spacer: { flex: 1 },
   stop: { alignItems: "center", borderColor: colors.danger, borderRadius: radii.card, borderWidth: 1, height: 40, justifyContent: "center", paddingHorizontal: 14 },
   stopLabel: { color: colors.dangerInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },
+  // Send now ends nothing: it is not the danger colour.
+  sendNow: { borderColor: colors.accent },
+  sendNowLabel: { color: colors.accent },
   keyboard: { alignItems: "center", backgroundColor: colors.chromeRaised, borderRadius: radii.card, height: 40, justifyContent: "center", width: 44 },
   tip: { backgroundColor: colors.chromeHairline, borderColor: colors.chromeBorder, borderRadius: radii.card, borderWidth: 1, gap: 2, marginBottom: 10, marginHorizontal: 12, paddingBottom: 8, paddingHorizontal: 12, paddingTop: 10 },
   tipTitle: { color: colors.chromeInkStrong, fontSize: typeScale.rowSecondary, fontWeight: "600" },

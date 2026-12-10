@@ -1,14 +1,19 @@
-//! A table wider than its column scrolls sideways, as Tauri's does
+//! A table is drawn as wide as its text, out past the column to the page's
+//! gutters, so a table with many columns wraps its cells no more than the
+//! page makes it. It is never narrower than the column, and is centred on it.
+//!
+//! A table wider than the page wraps its cells to fit it. One too wide for
+//! the page even at gpui-base's floors scrolls sideways, as Tauri's does
 //! (`overflow-x: auto`). gpui-base wraps a table's columns down to a floor of
 //! `min(content, 4rem)` each and clips what is left over. Live draws a table
 //! that would be clipped at the width of those floors and moves it sideways
-//! inside the column. gpui-base's own scrolling table is not used: it keeps
+//! inside the page. gpui-base's own scrolling table is not used: it keeps
 //! its scroll position to itself, so the caret's cell could not be kept in
 //! view, and it starts to scroll at 160 px columns.
 //!
-//! Its columns stay as wide as their longest word, as Tauri's do: gpui-base
-//! grows every column alike from its floor, so the table is drawn just wide
-//! enough for the column with the longest word to reach it.
+//! A scrolled table's columns stay as wide as their longest word, as Tauri's
+//! do: gpui-base grows every column alike from its floor, so the table is
+//! drawn just wide enough for the column with the longest word to reach it.
 //!
 //! Each table's scroll is kept in `LiveDoc`, by where the table starts.
 
@@ -24,7 +29,15 @@ const CELL_PAD: f32 = 24.;
 const DIVIDER: f32 = 1.;
 const BORDER: f32 = 1.;
 
-/// A table drawn wider than its column.
+/// How a table is drawn.
+pub(super) struct Measured {
+    /// Its frame's width: as wide as its text, within `column..=page`.
+    pub(super) width: Pixels,
+    /// Set when the table is too wide for the page even at its floors.
+    pub(super) wide: Option<Wide>,
+}
+
+/// A table drawn wider than its frame, which scrolls it.
 pub(super) struct Wide {
     /// Where the table is drawn: its frame's whole width.
     pub(super) track: Pixels,
@@ -33,22 +46,25 @@ pub(super) struct Wide {
     pub(super) columns: Vec<(Pixels, Pixels)>,
 }
 
-/// The table with these rows of leaves, when it is wider than `avail` at
-/// its columns' floors: their sum, as gpui-base lays them out.
+/// The table with these rows of leaves, drawn in a column `column` wide on
+/// a page `page` wide: as wide as its text within those, and scrolled when
+/// its columns' floors, as gpui-base lays them out, are wider than the page.
 pub(super) fn measure(
     p: &Projection,
     rows: &[Vec<usize>],
-    avail: Pixels,
+    column: Pixels,
+    page: Pixels,
     window: &mut Window,
     cx: &App,
-) -> Option<Wide> {
-    let count = rows.iter().map(Vec::len).max()?;
+) -> Measured {
+    let Some(count) = rows.iter().map(Vec::len).max() else {
+        return Measured {
+            width: column,
+            wide: None,
+        };
+    };
     let rem = window.rem_size();
     let floor = f32::from(rems(4.).to_pixels(rem));
-    // No floor is wider than 4rem: most tables need no measuring.
-    if count as f32 * floor + 2. * BORDER <= f32::from(avail) {
-        return None;
-    }
     let divider = |col: usize| if col + 1 < count { DIVIDER } else { 0. };
     // As gpui-base's `TableTextStyles`: the header row in the head's weight.
     let body = window.text_style();
@@ -57,20 +73,37 @@ pub(super) fn measure(
     // gpui-base draws a table a step denser than the body.
     let size = px(super::FONT_SIZE * 14. / 15.);
     let mono = base::Theme::global(cx).tokens.typography.mono;
+    let style = |row: usize| if row == 0 { &head } else { &body };
     let mut widths = vec![CELL_MIN; count];
-    let mut word = 0f32;
     for (row, leaves) in rows.iter().enumerate() {
-        let style = if row == 0 { &head } else { &body };
         for (col, &leaf) in leaves.iter().enumerate() {
-            let [text, longest] = [false, true]
-                .map(|words| text_width(&p.leaves[leaf], style, size, &mono, window, words));
+            let text = text_width(&p.leaves[leaf], style(row), size, &mono, window, false);
             widths[col] = widths[col].max(text + CELL_PAD + divider(col));
-            word = word.max(longest + CELL_PAD);
         }
     }
     // Rounded up to device pixels, as gpui-base rounds them.
     let scale = window.scale_factor();
     let ceil = |w: f32| (w * scale).ceil() / scale;
+    // Every column at its widest, where gpui-base wraps none of its text.
+    let natural = BORDER * 2.
+        + (widths.iter().enumerate())
+            .map(|(col, &w)| ceil(w - divider(col)) + divider(col))
+            .sum::<f32>();
+    let avail = px(natural).min(page).max(column);
+    // No floor is wider than 4rem: a table whose floors fit is squeezed.
+    if count as f32 * floor + 2. * BORDER <= f32::from(avail) {
+        return Measured {
+            width: avail,
+            wide: None,
+        };
+    }
+    let mut word = 0f32;
+    for (row, leaves) in rows.iter().enumerate() {
+        for &leaf in leaves {
+            let longest = text_width(&p.leaves[leaf], style(row), size, &mono, window, true);
+            word = word.max(longest + CELL_PAD);
+        }
+    }
     // And the space after the word, which would otherwise start the next
     // line rather than end this one.
     let space = window
@@ -86,7 +119,10 @@ pub(super) fn measure(
         x += cell + divider(col);
     }
     let track = px(x + BORDER);
-    (track > avail).then_some(Wide { track, columns })
+    Measured {
+        width: avail,
+        wide: (track > avail).then_some(Wide { track, columns }),
+    }
 }
 
 /// The widest line of a cell, trimmed, as gpui-base measures it: bold and

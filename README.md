@@ -36,7 +36,7 @@ Sessions stay on the host. Close the app, reboot your laptop, or switch machines
 
 ### Works across SSH
 
-Attach to a [remote host](./docs/remote-host.md), Linux or macOS, through your existing OpenSSH config. The helper talks over SSH and a private Unix socket, never a TCP port, and several hosts can be shown [side by side](./docs/multi-host.md). The Ports tab lists what is listening on the host and forwards a port to your machine with one click.
+Attach to a [remote host](./docs/remote-host.md), Linux or macOS, through your existing OpenSSH config. The helper talks over SSH and a private Unix socket, never a TCP port, and several hosts can be shown [side by side](./docs/multi-host.md). The Remote tab forwards ports and opens the desktop on supported Wayland hosts.
 
 </td>
 <td width="50%" valign="middle"><img src="docs/assets/feature-ssh.png" alt="Connection settings with an SSH host" width="100%" /></td>
@@ -54,9 +54,9 @@ Copy a screenshot or a file on your laptop and paste it into a pane on a remote 
 <tr>
 <td width="50%" valign="middle">
 
-### Files, Git, and Ports
+### Files, Git, and Remote
 
-Browse, edit, and download files on the host with a Markdown preview; diff, stage, commit, and push; see what is listening on an SSH host and forward a port with one click.
+Browse, edit, and download files on the host with a Markdown preview. Diff, stage, commit, and push. See what is listening on an SSH host, forward a port, or [open its desktop](./docs/remote-host.md#open-a-remote-desktop) in your browser.
 
 </td>
 <td width="50%" valign="middle"><img src="docs/assets/feature-files-git-ports.gif" alt="File explorer, Git panel and Ports tab on a remote host" width="100%" /></td>
@@ -207,6 +207,7 @@ Package builds: `pnpm release:linux -- x86_64`, `pnpm release:macos`, and
 - [Key bindings](./docs/keybindings.md)
 - [Agent hooks](./docs/agent-hooks.md)
 - [Automations](./docs/automations.md): scheduled agent runs
+- [Workspace restore](./docs/workspace-restore.md): sessions that come back after the tmux server dies
 - [Diagnostics, privacy, and security](./docs/diagnostics-privacy-security.md)
 - [Privacy policy](./site/privacy/README.md)
 - [Troubleshooting](./docs/troubleshooting.md)

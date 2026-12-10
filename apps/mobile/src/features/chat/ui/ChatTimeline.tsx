@@ -7,7 +7,7 @@ import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { isStep } from "../steps";
 import { latestMark, type OlderState, type TimelineRow } from "../timelineRows";
 import { AttachmentChips } from "./AttachmentChips";
-import { ArrowDownIcon } from "./ChatIcons";
+import { ArrowDownIcon, ShrinkIcon } from "./ChatIcons";
 import { StepsRow } from "./StepsRow";
 import { OpenKeys, TimelineCellContext, TimelineOpenContext, type TimelineOpen } from "./timelineOpen";
 import { StepRow } from "./ToolRow";
@@ -28,6 +28,8 @@ const AWAY_AFTER_MS = 500;
 const RESETTLE_AFTER_MS = 50;
 /** A row that reports a new height later than this after a tap on it changed for another reason. */
 const HOLD_WAIT_MS = 500;
+/** How the host words a compaction's notice (apps/desktop-gpui/src/chat/view.rs). */
+const COMPACTED = "Context compacted";
 /** A touch on a message that lasts this long is a hold: it opens the message's sheet. */
 const HOLD_MS = 350;
 /** What a screen reader offers on your message: the sheet a hold opens, and the edit. */
@@ -50,8 +52,8 @@ export interface ChatTimelineProps {
   onEdit: (item: ChatItem) => void;
   /** Holding a message, the message that is outlined, and what goes under the newest finished reply. */
   messages: TimelineMessages;
-  /** Drawn after the newest row: voice mode's reply player. */
-  tail?: ReactNode;
+  /** Drawn under the matching finished assistant message. */
+  replyAudio?: ReactNode;
 }
 
 /** The height `view` is laid out at now, where the renderer can say at once. It cannot in a test, or for a view that is gone. */
@@ -75,7 +77,7 @@ function heightNow(view: ViewInstance | null): number | undefined {
  * where it is. Earlier messages are added past the list's far end, which
  * moves nothing on screen.
  */
-export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, onEdit, messages, tail }: ChatTimelineProps) {
+export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, onEdit, messages, replyAudio }: ChatTimelineProps) {
   const list = useRef<FlatList<TimelineRow>>(null);
   // How far the reader is from the newest message, as the list last reported it.
   const offset = useRef(0);
@@ -175,9 +177,9 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
   const resettle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(resettle.current), []);
   // The row the list passes over, away from the end, when it picks the one to
-  // hold still (`minIndexForVisible` below). With a tail the tail is first.
+  // hold still (`minIndexForVisible` below).
   const passedOver = useRef("");
-  passedOver.current = tail ? "" : rows[0]?.key ?? "";
+  passedOver.current = rows[0]?.key ?? "";
 
   const keepLine = useCallback((wanted: number, listHolds: boolean) => {
     const target = Math.max(0, wanted);
@@ -250,6 +252,7 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
     return () => opened.remove();
   }, [editingId]);
 
+  const replyUnder = useMemo(() => replyAudio ? <>{replyAudio}{messages.replyActions}</> : messages.replyActions, [messages.replyActions, replyAudio]);
   const renderRow = useCallback(({ item, index }: ListRenderItemInfo<TimelineRow>) => (
     <RowView
       canEdit={canEdit}
@@ -258,16 +261,15 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
       onEdit={onEdit}
       onHold={messages.onHold}
       row={item}
-      under={item.kind === "item" && item.key === messages.replyEndId ? messages.replyActions : undefined}
+      under={item.kind === "item" && item.key === messages.replyEndId ? replyUnder : undefined}
     />
-  ), [canEdit, editingAt, messages, onEdit]);
+  ), [canEdit, editingAt, messages, onEdit, replyUnder]);
 
   return (
     <TimelineOpenContext.Provider value={timeline}>
       <View style={styles.wrap}>
         <FlatList
           ListFooterComponent={older === "none" || older === "more" ? undefined : <OlderRow older={older} onRetry={onRetryOlder} />}
-          ListHeaderComponent={tail ? <View style={styles.cell}>{tail}</View> : undefined}
           contentContainerStyle={styles.content}
           data={rows}
           inverted
@@ -385,14 +387,22 @@ const TimelineItem = memo(function TimelineItem({ item, canEdit, onEdit, onHold,
   // The same hold for what scrolls sideways inside the reply, which answers its own touches.
   const hold = useMemo(() => ({ onLongPress: () => onHold(item), delayMs: HOLD_MS }), [item, onHold]);
   switch (item.kind) {
-    case ChatItemKind.USER:
-      return (
+    case ChatItemKind.USER: {
+      const bubble = (
         <UserBubble marked={marked} onEdit={canEdit ? () => onEdit(item) : undefined} onHold={() => onHold(item)}>
           <AttachmentChips attachments={item.attachments} onLongPress={() => onHold(item)} withText={item.text !== ""} />
           {/* Not selectable in place: a hold opens the message's sheet, where Select text is. */}
           {item.text === "" && item.attachments.length > 0 ? null : <Text style={styles.userText}>{item.text}</Text>}
         </UserBubble>
       );
+      // Sent while a step runs: the agent reads it when the step ends, and until then the message says so.
+      return item.queued ? (
+        <>
+          {bubble}
+          <Text accessibilityLabel="Queued until the current step ends" style={styles.queued}>Queued · read after the current step</Text>
+        </>
+      ) : bubble;
+    }
     case ChatItemKind.ASSISTANT:
       // A hold anywhere on the reply opens its sheet. It is not one element to
       // a screen reader, which still reads the reply piece by piece and
@@ -409,7 +419,16 @@ const TimelineItem = memo(function TimelineItem({ item, canEdit, onEdit, onHold,
     case ChatItemKind.TOOL:
       return <StepRow item={item} />;
     case ChatItemKind.NOTICE:
-      return <Text style={styles.notice}>{item.text}</Text>;
+      // A notice carries no kind: a compaction's is known by what the host
+      // words it as, and has its mark, as on the desktop.
+      return item.text.startsWith(COMPACTED) ? (
+        <View style={styles.noticeRow}>
+          <ShrinkIcon color={colors.chromeFaint} size={12} />
+          <Text style={styles.noticeText}>{item.text}</Text>
+        </View>
+      ) : (
+        <Text style={styles.notice}>{item.text}</Text>
+      );
     default:
       return null;
   }
@@ -450,6 +469,8 @@ const styles = StyleSheet.create({
   cellDimmed: { opacity: 0.45, paddingHorizontal: 16, paddingVertical: 6 },
   pressed: { opacity: 0.75 },
   notice: { alignSelf: "center", color: colors.chromeDim, fontSize: chatText.meta, textAlign: "center" },
+  noticeRow: { alignItems: "center", alignSelf: "center", flexDirection: "row", gap: 6, maxWidth: "100%" },
+  noticeText: { color: colors.chromeDim, flexShrink: 1, fontSize: chatText.meta, textAlign: "center" },
   olderFailed: { alignItems: "center", flexDirection: "row", justifyContent: "center", paddingVertical: 0 },
   // A touch outside the row goes to its neighbours, so the button itself is the full target.
   retryButton: { justifyContent: "center", minHeight: 44, paddingHorizontal: 8 },
@@ -490,6 +511,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   userPending: { opacity: 0.6 },
+  queued: { alignSelf: "flex-end", color: colors.chromeFaint, fontSize: chatText.meta, marginTop: 3 },
   // The message being edited, or the one whose sheet is open.
   userMarked: { backgroundColor: colors.accentWash, borderColor: colors.accent },
   userText: { color: colors.chromeInkStrong, fontSize: chatText.body, lineHeight: chatText.bodyLine },

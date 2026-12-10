@@ -42,6 +42,33 @@ set `ADE_HOST_HELPER_<TARGET>_PATH` (for example
 `ADE_HOST_HELPER_LINUX_X86_64_PATH`) to a helper built from the same sources,
 such as one from `release/linux/build-compatible-host.sh`.
 
+## Open a remote desktop
+
+In **Remote**, choose a connected SSH host and select **Open Desktop**. The
+browser on your computer shows the host’s Wayland display, including other
+windows on the shared screen, and can send keyboard and mouse input. Select
+**Stop Sharing** or close the browser tab to end the session. The session also
+ends after 15 minutes.
+
+Install [WayVNC](https://github.com/any1/wayvnc) on the Linux host and run a
+Wayland session with a WayVNC-compatible compositor, such as Hyprland or Sway,
+under the SSH account. Install
+[noVNC](https://github.com/novnc/noVNC) and
+[websockify 0.11 or later](https://github.com/novnc/websockify) on the macOS or Linux computer
+running Muxflow. If either is missing, **Open Desktop** shows a command that
+installs it. To install both yourself:
+
+```sh
+mkdir -p ~/.local/share/novnc && curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz | tar -xz --strip-components=1 -C ~/.local/share/novnc
+uv tool install 'websockify>=0.11'
+```
+
+Muxflow looks for noVNC in `~/.local/share/novnc`, then `/usr/share/novnc`
+(Linux packages). For another location, set `MUXFLOW_NOVNC_DIR` in Muxflow’s
+environment to the directory containing `vnc.html` and `core/`.
+The viewer uses a temporary loopback address and the host’s private VNC socket
+over SSH.
+
 ## Remote requirements
 
 - Linux (x86-64 or ARM64), or macOS on Apple Silicon. Intel Macs are not

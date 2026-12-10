@@ -1386,6 +1386,87 @@ fn lists_the_root_through_its_watch_and_nothing_else(cx: &mut TestAppContext) {
         .is_empty()));
 }
 
+fn prefs(
+    root: desktop_core::app_state::ExplorerRoot,
+    show_ignored: bool,
+) -> crate::settings::Prefs {
+    let mut prefs =
+        crate::settings::Prefs::from_state(&desktop_core::app_state::PersistedAppState::default());
+    prefs.explorer_root = root;
+    prefs.explorer_show_ignored = show_ignored;
+    prefs
+}
+
+#[gpui_kit::test]
+fn starts_the_tree_at_the_panes_directory_when_settings_ask(cx: &mut TestAppContext) {
+    use desktop_core::app_state::ExplorerRoot;
+    let (host, explorer) = opened(cx);
+    // At the root the cwd is the root: nothing moves.
+    update(&explorer, cx, |explorer, cx| {
+        explorer.apply_settings(&prefs(ExplorerRoot::WorkingDirectory, false), cx)
+    });
+    assert_eq!(rows(&explorer, cx), ["/repo/src", "/repo/a.txt"]);
+    // A `cd` below the root moves the top, under the same root capability.
+    set(&explorer, inputs("%1", "/repo/src", "client"), cx);
+    assert_eq!(
+        read(&explorer, cx, |explorer| explorer.tree_top()),
+        Some("/repo/src".to_owned())
+    );
+    assert_eq!(
+        read(&explorer, cx, |explorer| explorer
+            .tree
+            .root
+            .clone()
+            .unwrap()
+            .path),
+        "/repo"
+    );
+    host.answer(
+        "watchDirectory",
+        "/repo/src",
+        Ok(directory("/repo/src", &[("/repo/src/main.rs", false)])),
+    );
+    cx.run_until_parked();
+    assert_eq!(rows(&explorer, cx), ["/repo/src/main.rs"]);
+    // Back to the repository root, from Settings alone.
+    update(&explorer, cx, |explorer, cx| {
+        explorer.apply_settings(&prefs(ExplorerRoot::Repository, false), cx)
+    });
+    assert_eq!(
+        rows(&explorer, cx),
+        ["/repo/src", "/repo/src/main.rs", "/repo/a.txt"]
+    );
+    // A cwd outside the root (a symlinked spelling, say) keeps the root.
+    update(&explorer, cx, |explorer, cx| {
+        explorer.apply_settings(&prefs(ExplorerRoot::WorkingDirectory, false), cx)
+    });
+    set(
+        &explorer,
+        inputs("%1", "/repository-elsewhere", "client"),
+        cx,
+    );
+    assert_eq!(
+        read(&explorer, cx, |explorer| explorer.tree_top()),
+        Some("/repo".to_owned())
+    );
+}
+
+#[gpui_kit::test]
+fn shows_ignored_files_by_the_settings_default_on_every_new_root(cx: &mut TestAppContext) {
+    use desktop_core::app_state::ExplorerRoot;
+    let (_host, explorer) = opened(cx);
+    assert!(!read(&explorer, cx, |explorer| explorer.view.show_ignored));
+    update(&explorer, cx, |explorer, cx| {
+        explorer.apply_settings(&prefs(ExplorerRoot::Repository, true), cx)
+    });
+    assert!(read(&explorer, cx, |explorer| explorer.view.show_ignored));
+    update(&explorer, cx, |explorer, _| {
+        explorer.view.show_ignored = false;
+        explorer.view.reset_for_root();
+    });
+    assert!(read(&explorer, cx, |explorer| explorer.view.show_ignored));
+}
+
 #[gpui_kit::test]
 fn expands_and_collapses_through_watches_alone(cx: &mut TestAppContext) {
     let (host, explorer) = opened(cx);

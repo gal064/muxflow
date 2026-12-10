@@ -1,16 +1,29 @@
-import { memo, useCallback, useState } from "react";
+import { createContext, memo, useCallback, useContext, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextLayoutEvent, type TextStyle } from "react-native";
 
 import { ChatItemKind, ChatToolKind, ChatToolStatus, type ChatItem, type ChatTool } from "../../../protocol/gen/chat_pb";
 import { chatText, colors, fonts } from "../../../ui/tokens";
-import { figures, startedAt, subagentLine, toolRowText, type ToolRowText } from "../steps";
+import { ChatFilesContext } from "../markdown/ChatMarkdown";
+import type { ThoughtTime } from "../chatModel";
+import { figures, startedAt, subagentLine, thoughtLabel, toolRowText, type ToolRowText } from "../steps";
+import { ChevronDownIcon, ChevronRightIcon } from "./ChatIcons";
 import { useHeldOpen } from "./timelineOpen";
 import { useRan } from "./useRan";
 
+/** The thoughts this phone watched stream, by item id: how long each took. */
+export const ThoughtTimesContext = createContext<Readonly<Record<string, ThoughtTime>>>({});
+
+/** How long the thought `id` took in milliseconds, when this phone watched it stream to its end. */
+export function thoughtTook(times: Readonly<Record<string, ThoughtTime>>, id: string): number | undefined {
+  const time = times[id];
+  return time && "took" in time ? time.took : undefined;
+}
+
 /**
- * One step as a plain row (mobile-chat-mock.html, S2 and S4): a thought on
- * one dim line, or a tool call as verb, subject and outcome, a subagent with
- * a second line under it. A row is a button only when it has more to show.
+ * One step as a plain row (mobile-chat-mock.html, S2 and S4): a thought as
+ * "Thought for 8s", or a tool call as verb, subject and outcome, a subagent with
+ * a second line under it. An edit opens its file's diff, as on the desktop;
+ * any other row is a button only when it has more to show.
  */
 export const StepRow = memo(function StepRow({ item }: { item: ChatItem }) {
   if (item.kind === ChatItemKind.REASONING) return <ThoughtRow id={item.id} text={item.text} />;
@@ -45,7 +58,9 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   const shortened = row.full !== row.subject;
   const [cut, onCut] = useState(false);
   const showFull = shortened || cut;
-  const expandable = tool.outputPreview !== "" || showFull;
+  const files = useContext(ChatFilesContext);
+  const edit = files !== undefined && tool.kind === ChatToolKind.EDIT && tool.path !== "";
+  const expandable = !edit && (tool.outputPreview !== "" || showFull);
   const [held, toggle] = useHeldOpen("rows", item.id);
   const open = held && expandable;
   // A subagent's time runs from when its row appeared. Nothing says when one ended, so a finished one shows no time.
@@ -54,13 +69,13 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   return (
     <View>
       <Pressable
-        accessibilityHint={expandable ? (open ? "Hides the rest" : "Shows the rest") : undefined}
-        accessibilityLabel={`${row.verb} ${row.subject}, ${row.outcome}`}
-        accessibilityRole={expandable ? "button" : "text"}
+        accessibilityHint={edit ? "Opens its changes" : expandable ? (open ? "Hides the rest" : "Shows the rest") : undefined}
+        accessibilityLabel={`${row.verb} ${edit ? row.full : row.subject}, ${row.outcome}`}
+        accessibilityRole={edit || expandable ? "button" : "text"}
         accessibilityState={expandable ? { expanded: open } : undefined}
-        disabled={!expandable}
+        disabled={!edit && !expandable}
         hitSlop={ROW_SLOP}
-        onPress={toggle}
+        onPress={edit ? () => files?.edit(tool.path) : toggle}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <View style={styles.line}>
@@ -91,29 +106,34 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   );
 }
 
-/** The agent's thinking: one dim line, tap for all of it when there is more. */
+/**
+ * A finished thought: one row, "Thought for 8s" when this phone watched it
+ * stream, else "Thought", that opens on its text, as the desktop's does.
+ */
 function ThoughtRow({ id, text }: { id: string; text: string }) {
-  const whole = text.trim();
-  // Folded, its lines run on as one, so the line is full before it is cut.
-  const line = whole.replace(/\s+/g, " ");
-  const [cut, onCut] = useState(false);
-  const expandable = cut || whole.includes("\n");
-  const [held, toggle] = useHeldOpen("rows", id);
-  const open = held && expandable;
+  const label = thoughtLabel(thoughtTook(useContext(ThoughtTimesContext), id));
+  const [open, toggle] = useHeldOpen("rows", id);
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   return (
-    <Pressable
-      accessibilityHint={expandable ? (open ? "Collapses it" : "Shows all of it") : undefined}
-      accessibilityLabel={`Thinking: ${whole}`}
-      accessibilityRole={expandable ? "button" : "text"}
-      accessibilityState={expandable ? { expanded: open } : undefined}
-      disabled={!expandable}
-      hitSlop={ROW_SLOP}
-      onPress={toggle}
-      style={({ pressed }) => [styles.row, styles.thoughtRow, pressed && styles.pressed]}
-    >
-      <Text numberOfLines={open ? undefined : 1} style={styles.thought}>{open ? whole : line}</Text>
-      {open ? null : <CutProbe onCut={onCut} style={styles.thought}>{line}</CutProbe>}
-    </Pressable>
+    <View>
+      <Pressable
+        accessibilityHint={open ? "Collapses it" : "Shows all of it"}
+        accessibilityLabel={label}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={ROW_SLOP}
+        onPress={toggle}
+        style={({ pressed }) => [styles.row, styles.line, pressed && styles.pressed]}
+      >
+        <Text numberOfLines={1} style={styles.thought}>{label}</Text>
+        <Chevron color={colors.chromeFaint} size={13} />
+      </Pressable>
+      {open ? (
+        <View style={styles.detail}>
+          <Text selectable style={styles.thoughtText}>{text.trim()}</Text>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -135,6 +155,6 @@ const styles = StyleSheet.create({
   full: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 13, lineHeight: 18 },
   output: { backgroundColor: colors.chromeRaised, borderRadius: 5, color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 11, lineHeight: 16, padding: 8 },
   note: { color: colors.chromeDim, fontSize: chatText.meta, fontStyle: "italic" },
-  thoughtRow: { paddingVertical: 6 },
-  thought: { color: colors.chromeDim, fontSize: chatText.secondary, fontStyle: "italic", lineHeight: 20 },
+  thought: { color: colors.chromeInk, flexShrink: 1, fontSize: chatText.secondary, lineHeight: 20 },
+  thoughtText: { backgroundColor: colors.chromeRaised, borderRadius: 5, color: colors.chromeDim, fontSize: chatText.secondary, lineHeight: 20, paddingHorizontal: 8, paddingVertical: 6 },
 });

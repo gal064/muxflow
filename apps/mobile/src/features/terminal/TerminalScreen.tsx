@@ -412,6 +412,7 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
               sending={false}
               sideQuestion={false}
               waiting={false}
+              stoppable={working}
               working={working}
             />
           )}

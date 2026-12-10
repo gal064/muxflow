@@ -4,11 +4,15 @@ Historical plan for the mobile voice feature. Branch `mobile/voice`
 (from `mobile/integration`). Mobile only; the desktop is untouched apart from
 the shared proto crate and the hook binary it already ships.
 
+Since 2026-12 replies are spoken with Piper on the host, not Edge TTS, and a
+take runs to five minutes; see "Voice speaks with Piper on the host" in
+`docs/mobile/decisions.md`. The Edge details below are history.
+
 ## 1. Context and decisions
 
 Talk to a coding agent from the phone like a walkie-talkie: pick an agent,
 enter voice mode, hold a button and speak. The utterance goes to the host, is
-transcribed locally with NVIDIA Parakeet Unified EN 0.6B (Q8), and is typed into
+transcribed locally with Cohere Transcribe 2 Nano (Q8), and is typed into
 the agent's tmux pane with Enter. When the agent's turn ends, its final message
 is synthesized with Microsoft Edge TTS and auto-played on the phone.
 
@@ -108,16 +112,16 @@ Decisions made during planning:
 - expo-audio on Android records AAC in `.m4a` only (no PCM/WAV/Opus).
   expo-file-system `new File(uri).bytes()` reads the recording;
   `new File(Paths.cache, name).write(Uint8Array)` stores the returned MP3.
-- Model: `parakeet-unified-en-0.6b-Q8_0.gguf` (731,357,568 bytes) from the
-  revision-pinned Handy conversion of `nvidia/parakeet-unified-en-0.6b`.
+- Model: `cohere-transcribe-2.0-nano-Q8_0.gguf` (527,797,280 bytes) from the
+  revision-pinned Handy conversion of `CohereLabs/cohere-transcribe-2.0-nano`.
+  Long clips rely on the model's built-in long-form chunking in
+  `transcribe-cpp`.
   Python: `transcribe_cpp.Model(path, backend="auto")`, a persistent session,
   then `session.run(pcm, language="en", timestamps="none")`. The Rust audio
   layer supplies mono 16 kHz f32 PCM. `edge_tts.
   Communicate(text, voice).stream()` yields MP3 chunks.
-- Release gate: Handy's pinned catalog labels the conversion CC-BY-4.0, while
-  NVIDIA's current base-model card names the NVIDIA Open Model License. Resolve
-  that metadata mismatch and ship the governing license/attribution before
-  releasing this downloader; the implementation pin alone does not settle it.
+- License: the conversion and the upstream Cohere card are both Apache 2.0
+  (`docs/third-party.md`).
 
 ## 2b. Performance budgets (we care; the app must stay fast and lean)
 
@@ -127,7 +131,7 @@ in wave 3 and recorded in `docs/mobile/qa.md`.
 | Path | Budget | How the design meets it |
 | --- | --- | --- |
 | Press-in → recording indicator | < 100 ms | `prepareToRecordAsync()` runs when the Voice screen opens, not on press. Press only calls `record()`. |
-| Release → transcript on screen (warm, ≤ 10 s speech) | ≤ 1.5 s | 16 kHz mono AAC at 48 kbps is ~6 KB/s (60 KB per 10 s: ~2 SSH write chunks); symphonia decode and PCM transfer stay small; Unified Q8 runs with `num_threads = min(4, cpus)`. |
+| Release → transcript on screen (warm, ≤ 10 s speech) | ≤ 1.5 s | 16 kHz mono AAC at 48 kbps is ~6 KB/s (60 KB per 10 s: ~2 SSH write chunks); symphonia decode and PCM transfer stay small; Nano Q8 runs with `num_threads = min(4, cpus)`. |
 | Release → text lands in the pane | ≤ 2.5 s | Phone chains `TERMINAL_INPUT` immediately after the transcript; no host-side typing hop. |
 | Cold sidecar (first use after 5 min idle) | hidden behind screen open; worst case ≤ 12 s with a visible "warming up" state | STATUS `warm` on screen open loads the model while the user reads the screen and presses; a session is back-and-forth, so it stays hot afterwards. |
 | Agent `Stop` → reply audio starts | ≤ 2.5 s | The host synthesizes on `Stop` and pushes text + MP3 to the voice-active connection; the phone does one file write and plays. No request round trip. |
@@ -187,7 +191,7 @@ in the same session.
 enum Operation {
   // ...existing, last real value OPERATION_REQUEST_TERMINAL_HISTORY = 48
   OPERATION_VOICE_STATUS = 49;      // readiness probe; never spawns anything
-  OPERATION_VOICE_PROVISION = 50;   // consent-gated 697 MiB download; progress by event
+  OPERATION_VOICE_PROVISION = 50;   // consent-gated 564 MiB download; progress by event
   OPERATION_VOICE_TRANSCRIBE = 51;  // audio bytes -> one-line transcript
   OPERATION_VOICE_SPEAK = 52;       // text -> mp3 bytes (replay, arbitrary text)
   OPERATION_VOICE_SESSION = 53;     // register/clear the agent whose replies this connection wants pushed
@@ -233,7 +237,7 @@ message VoiceStatus {
   VoiceReadiness readiness = 1;
   string uv_path = 2;
   string model_dir = 3;
-  uint64 model_download_bytes = 4;      // for the consent copy (697 MiB)
+  uint64 model_download_bytes = 4;      // for the consent copy (564 MiB)
   string detail = 5;                    // install hint when UV_MISSING; last sidecar error otherwise
   bool sidecar_running = 6;             // model currently hot
   VoiceProvisionProgress provision = 7; // set while PROVISIONING so a reconnecting phone resumes the bar
@@ -600,7 +604,7 @@ Follow the terminal feature's split: route file is param plumbing, screen in
   the voice-message player in the Telegram shape — play/pause button, a
   thin position bar that is also a seek target, duration, an unplayed dot;
   status area: "uv not found on this host" card showing the
-  host's `detail`, or "Set up voice · downloads ~697 MB" button with a
+  host's `detail`, or "Set up voice · downloads ~564 MB" button with a
   progress bar, or a speaking indicator with Stop and Replay; a large
   press-and-hold mic button (pulsing ring while recording, spinner while
   transcribing, label "Hold to talk"). Disabled when not connected, agent

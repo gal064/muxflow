@@ -381,7 +381,16 @@ fn a_remounted_pane_paints_its_retained_screen_without_new_output(cx: &mut TestA
     let first_paint = gate_opened(visual);
     visual.run_until_parked();
     link.read_with(visual, |link, _| link.forward_frame(epoch_frame(7)));
-    wait_until(visual, |_| !fake.0.lock().unwrap().seeds.is_empty());
+    // A host answers the reveal with the screen; waiting for a seed request
+    // instead sat out the pane's 4 s "produced nothing after its reveal" timer.
+    wait_until(visual, |_| {
+        fake.0
+            .lock()
+            .unwrap()
+            .visibility
+            .iter()
+            .any(|(_, visible)| *visible)
+    });
     link.read_with(visual, |link, _| {
         link.forward_frame(seed_frame("%1", 1, 1, b"\x1b[2J\x1b[Hkept"));
     });

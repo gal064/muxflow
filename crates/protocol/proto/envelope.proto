@@ -5,6 +5,7 @@ package tmux_agent.protocol.v1;
 import "automation.proto";
 import "chat.proto";
 import "history.proto";
+import "workspace_restore.proto";
 
 message Envelope {
   uint32 protocol_major = 1;
@@ -44,6 +45,21 @@ message ClientHello {
   // echoes the caller's opaque connection epoch.
   string expected_server_identity = 5;
   uint64 connection_epoch = 6;
+  // The compression this client can read the host's side of the connection
+  // in. A host that does not know the field writes plainly, and says so by
+  // leaving ServerHello.stream_compression unset.
+  StreamCompression accept_stream_compression = 7;
+}
+
+// How the host writes everything after its ServerHello on one connection.
+// Only the host's side is ever compressed: the client's is keystrokes and
+// small requests.
+enum StreamCompression {
+  STREAM_COMPRESSION_NONE = 0;
+  // One raw deflate stream (RFC 1951) of the usual length-prefixed frames,
+  // sync-flushed whenever the host has nothing more queued, so every frame
+  // written is readable without waiting for the next.
+  STREAM_COMPRESSION_DEFLATE = 1;
 }
 
 message ServerHello {
@@ -60,6 +76,9 @@ message ServerHello {
   // this with its own executable so a same-version daemon from an older build
   // is retired instead of silently reused.
   string helper_build_digest = 13;
+  // What the host chose of ClientHello.accept_stream_compression. Everything
+  // after this frame is written that way.
+  StreamCompression stream_compression = 14;
 }
 
 // Reverse-direction, one-way credit release. It is deliberately not a
@@ -159,7 +178,7 @@ enum Operation {
   // caller today.
   // Readiness probe; never spawns anything. `warm` may pre-load the sidecar.
   OPERATION_VOICE_STATUS = 49;
-  // Consent-gated 697 MiB model download; progress arrives by VOICE_PROVISION
+  // Consent-gated 564 MiB model download; progress arrives by VOICE_PROVISION
   // events, and the response is the READY status.
   OPERATION_VOICE_PROVISION = 50;
   // Audio bytes -> one-line transcript. The phone types it into the pane.
@@ -206,6 +225,11 @@ enum Operation {
   // Switches to the local branch `GitRequest.branch`, as `git switch` does: a
   // switch Git refuses changes nothing. Answers with `GitResponse.command`.
   OPERATION_GIT_CHECKOUT = 64;
+  // Workspace restore (workspace_restore.proto): read the switch and the
+  // remembered session layout, and switch the remembering on or off, with
+  // `Request.workspace_restore` / `Response.workspace_restore`. The desktop
+  // Settings is the caller; the host owns the record.
+  OPERATION_WORKSPACE_RESTORE = 65;
   OPERATION_TEST_DELAY = 100;
   OPERATION_TEST_INJECT_GAP = 101;
   OPERATION_TEST_OVERFLOW = 102;
@@ -274,7 +298,9 @@ message Request {
   ChatRequest chat = 27;
   // OPERATION_SESSION_HISTORY only.
   HistoryRequest history = 28;
-  // NEXT FREE FIELD = 29.
+  // OPERATION_WORKSPACE_RESTORE only.
+  WorkspaceRestoreRequest workspace_restore = 29;
+  // NEXT FREE FIELD = 30.
 }
 
 message Response {
@@ -301,6 +327,9 @@ message Response {
   ChatResponse chat = 16;
   // OPERATION_SESSION_HISTORY only.
   HistoryResponse history = 17;
+  // OPERATION_WORKSPACE_RESTORE only.
+  WorkspaceRestoreResponse workspace_restore = 18;
+  // NEXT FREE FIELD = 19.
 }
 
 enum HookIngestDisposition {
@@ -362,16 +391,14 @@ enum EventKind {
   // One progress tick of an OPERATION_VOICE_PROVISION download, in
   // `voice.provision`, scoped "voice", to every subscribed connection.
   EVENT_KIND_VOICE_PROVISION = 20;
-  // A spoken agent reply, in `voice.reply`, pushed only to the connection that
-  // registered a VOICE_SESSION for that agent. Nothing is kept on the host.
+  // A spoken agent reply, its text and audio together, in `voice.reply`,
+  // pushed only to the connection that registered a VOICE_SESSION for that
+  // agent. Nothing is kept on the host.
   EVENT_KIND_VOICE_REPLY = 21;
   // Automations changed; sent only to connections that listed them.
   EVENT_KIND_AUTOMATION = 22;
-  // An agent reply's text in `voice.reply`, audio empty, sent the moment the turn
-  // ends. EVENT_KIND_VOICE_REPLY with the same `reply_at_unix_millis` follows
-  // once synthesis settles, and is complete on its own for a phone that ignores
-  // this kind. Goes only to the connection holding the session.
-  EVENT_KIND_VOICE_REPLY_TEXT = 23;
+  reserved 23;
+  reserved "EVENT_KIND_VOICE_REPLY_TEXT";
   // One change to one chat, in `chat`, scoped to its pane. Sent only to the
   // connections that opened that pane with CHAT_ACTION_OPEN.
   EVENT_KIND_CHAT = 24;
@@ -524,6 +551,8 @@ enum TmuxActionKind {
   TMUX_ACTION_KIND_JOIN_PANE = 22;
   // Moves pane_id out of its window into a new window in target_session_id.
   TMUX_ACTION_KIND_BREAK_PANE = 23;
+  // A split took keyboard focus. Select its pane without switching windows or clients.
+  TMUX_ACTION_KIND_FOCUS_PANE_IN_PLACE = 24;
 }
 
 message TmuxAction {
@@ -1381,17 +1410,10 @@ message AgentEvent {
   repeated string retired_agent_ids = 5;
 }
 
-// Voice mode: speech-to-text and text-to-speech run on the host (a Python
-// sidecar the host spawns with uv); the phone only records and plays. Audio
-// crosses the wire as one payload, never chunked. See
-// docs/mobile/voice-mode-plan.md.
-enum VoiceProvider {
-  VOICE_PROVIDER_UNSPECIFIED = 0;
-  // Microsoft Edge TTS, the only provider in v1. The field exists so a keyed
-  // provider (ElevenLabs) can be added later without protocol churn.
-  VOICE_PROVIDER_EDGE_TTS = 1;
-}
-
+// Voice mode: speech-to-text (Cohere Transcribe) and text-to-speech (Piper) run
+// locally on the host, in a Python sidecar the host spawns with uv; the phone
+// only records and plays. Audio crosses the wire as one payload, never
+// chunked. See docs/mobile/voice-mode-plan.md.
 enum VoiceReadiness {
   VOICE_READINESS_UNSPECIFIED = 0;
   // uv is not on the host; VoiceStatus.detail carries the install hint.
@@ -1410,17 +1432,12 @@ message VoiceRequest {
   bytes audio = 2;
   // TRANSCRIBE: audio/mp4 (expo-audio); also audio/x-m4a, audio/aac.
   string audio_mime = 3;
-  reserved 4;
+  reserved 4, 7, 8, 9;
+  reserved "provider", "voice";
   // SPEAK: text to synthesize (replay, or arbitrary text).
   string text = 5;
   // SESSION: tmux pane whose root replies this connection wants spoken; "" clears.
   string pane_id = 6;
-  reserved 7;
-  // SPEAK: unspecified means EDGE_TTS.
-  VoiceProvider provider = 8;
-  // SPEAK: validated voice identifier; "" means the host default
-  // ("en-US-AvaNeural").
-  string voice = 9;
   // PROVISION: consent to the download; refused without it.
   bool confirmed = 10;
   // STATUS: if READY, spawn and load the sidecar in a detached task.
@@ -1443,7 +1460,8 @@ message VoiceStatus {
   VoiceReadiness readiness = 1;
   string uv_path = 2;
   string model_dir = 3;
-  // For the consent copy (697 MiB).
+  // What a provision would download now, for the consent copy: both models
+  // on a new host, only what is missing on one set up before.
   uint64 model_download_bytes = 4;
   // Install hint when UV_MISSING; the last sidecar error otherwise.
   string detail = 5;
@@ -1468,8 +1486,8 @@ message VoiceSpeech {
   // Original Markdown shown by the phone. For SPEAK, this is the request text.
   string display_markdown = 3;
   bool truncated = 4;
-  string voice = 5;
-  VoiceProvider provider = 6;
+  reserved 5, 6;
+  reserved "voice", "provider";
   // VOICE_REPLY: the pane whose root turn ended; empty for a SPEAK answer.
   string pane_id = 7;
   // VOICE_REPLY: the AgentRecord.state_generation the reply belongs to.
@@ -1498,7 +1516,7 @@ message VoiceEvent {
   VoiceProvisionProgress provision = 1;
   // Readiness at the time of the event, when the host has it to hand.
   VoiceStatus status = 2;
-  // EVENT_KIND_VOICE_REPLY and EVENT_KIND_VOICE_REPLY_TEXT.
+  // EVENT_KIND_VOICE_REPLY.
   VoiceSpeech reply = 3;
 }
 

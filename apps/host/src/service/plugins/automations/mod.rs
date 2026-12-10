@@ -24,6 +24,7 @@ mod test_support;
 mod track;
 
 pub(super) use dispatch::handle as handle_request;
+pub(super) use launch::WORKSPACE_TAG;
 use scheduler::{Env, State};
 
 const TICK: Duration = Duration::from_secs(15);

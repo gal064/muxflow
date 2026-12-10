@@ -271,6 +271,7 @@ fn handshake(
                 bulk_connection: config.bulk_connection,
                 expected_server_identity: config.expected_server_identity.into(),
                 connection_epoch: config.connection_epoch,
+                ..Default::default()
             }),
         ),
     )

@@ -47,3 +47,8 @@ export function BotIcon({ size = 16, color }: IconProps) {
     </Svg>
   );
 }
+
+/** Four corners drawn in: the context was compacted. */
+export function ShrinkIcon({ size = 16, color }: IconProps) {
+  return <Stroke color={color} d="M15 15l6 6M15 15v4.8M15 15h4.8M9 19.8V15M9 15H4.2M9 15l-6 6M15 4.2V9M15 9h4.8M15 9l6-6M9 4.2V9M9 9H4.2M9 9L3 3" size={size} />;
+}

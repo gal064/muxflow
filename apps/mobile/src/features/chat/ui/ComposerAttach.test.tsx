@@ -32,6 +32,8 @@ function composer(files: FilesState | undefined, fields: Partial<ComposerProps> 
       sending={false}
       sideQuestion={false}
       waiting={false}
+      // A working agent can be told to stop, unless a test says otherwise.
+      stoppable={fields.working ?? false}
       working={false}
       {...fields}
     />,

@@ -60,7 +60,7 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  # Every check here holds back the release: a check nothing waits for is one
+  # Every check here holds back what it tests: a check nothing waits for is one
   # nobody reads. The macOS tests the merge gate leaves out start after the
   # macOS package, so they never take the macOS runner it needs; hosted macOS
   # capacity is what stalls releases.
@@ -69,8 +69,14 @@ jobs:
     uses: ./.github/workflows/ci-full.yml
 
   # The unsigned simulator UI flows: the phone app against a real host over SSH.
+  # They hold back the TestFlight upload they test, and run only when the tag
+  # ships iOS. The desktop draft does not wait for them: the phone app ships on
+  # its own, these flows test this commit's phone app rather than the released
+  # one a new host meets, and at 50 to 70 minutes they were the longest and
+  # least reliable part of every release.
   ios-simulator:
     needs: version
+    if: needs.version.outputs.ios_audience != 'none'
     uses: ./.github/workflows/ios.yml
     with:
       testflight: false
@@ -163,12 +169,31 @@ jobs:
       MUXFLOW_NOTARY_KEY_ID: ${{ secrets.MUXFLOW_NOTARY_KEY_ID }}
       MUXFLOW_NOTARY_ISSUER: ${{ secrets.MUXFLOW_NOTARY_ISSUER }}
       MUXFLOW_RELEASE_TAG: ${{ github.ref_name }}
+      # The package's Rust build, cached: see the macos-package job in
+      # ci-full.yml, which keeps this cache warm from main. Its env must match
+      # this job's (Swatinem/rust-cache hashes every CARGO_* and RUST* variable
+      # into the key), or a release misses the cache and builds cold.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/work/cache/release-target/macos
+      VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
+      VENDOR_BUILD_PROFILE: release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: rustup show active-toolchain || rustup toolchain install
+      # Only main writes this cache (its nightly ci-full run); a tag reads it.
+      # Pinned to a commit (what v2 pointed at): it runs in the signing job.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: v1-rust
+          # shared-key replaces the job id and `key`, so it carries the vendor/ hash.
+          shared-key: macos-package-vendor-${{ hashFiles('vendor/**') }}
+          workspaces: ". -> tmp/work/cache/release-target/macos"
+          cache-directories: ${{ env.VENDOR_BUILD_STORE }}
+          save-if: false
+      - name: Restore the vendor crates' build output
+        run: .github/scripts/vendor-build-cache.sh restore
       # The packages' licence notices (release/third-party-licenses.mjs). Same pin
       # there. The action is pinned to a commit (v2.88.0): it runs in the signing job.
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
@@ -318,7 +343,7 @@ jobs:
   publish:
     # Apple upload/processing is independent. Recover post-upload failures with
     # the retained IPA or distribution action without blocking the desktop draft.
-    needs: [version, ci, ci-full, ios-simulator, linux, macos, android]
+    needs: [version, ci, ci-full, linux, macos, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

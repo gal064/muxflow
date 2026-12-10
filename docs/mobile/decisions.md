@@ -1499,3 +1499,32 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   1.1.1, MIT), both from a per-open cache file. Chosen as the least code to
   own; it needs a native rebuild. No config plugin is needed under CNG.
 - Desktop rasterizes PDFs with `hayro` (MIT OR Apache-2.0, pure Rust).
+
+## Voice speaks with Piper on the host; takes run to five minutes (2026-12-07)
+
+- **Piper replaces Edge TTS.** Edge took 1 to 42 s for the same reply on the
+  same host, and the voice reached the phone long after the text. Piper
+  (`piper-tts` 1.9.0, the `en_US-hfc_male-medium` voice) renders the capped
+  reply (`SPEECH_CAP_CHARS`, 1,500) in about 2 s on a laptop CPU, offline. The
+  whole clip still crosses the wire as one MP3 (48 kbps mono, `lameenc`); no
+  streaming. Nothing about speech is sent to a third party any more.
+- **One provision, two models.** The voice is a second pinned model beside
+  the recognizer (`provision.rs` `MODELS`), downloaded, hash-verified and
+  loaded the same way, by the same consented "Set up voice". The recognizer's
+  marker is unchanged, so a host set up before this downloads only the 63 MB
+  voice. Voice is ready only when both models are.
+- **One reply event.** With speech this fast the host pushes text and audio
+  together in `EVENT_KIND_VOICE_REPLY`; `EVENT_KIND_VOICE_REPLY_TEXT` and the
+  phone's "audio pending" state are gone. The Edge-only `VoiceProvider` enum
+  and the `provider` / `voice` fields are removed.
+- **Five-minute takes.** The host accepts 300 s (`MAX_AUDIO_MILLIS`); the
+  recognizer takes it in one pass (~6 s, ~320 MB peak), and a 48 kbps take is
+  ~1.8 MB, inside `MAX_AUDIO_BYTES`. The phone sends at 295 s and waits up to
+  120 s for the transcript.
+- **Protocol major 6.** A new phone with a released host would record five
+  minutes and have anything past two refused, so the pairing misbehaves and
+  the major is bumped. The released phone with the new host still works.
+- **Licenses.** `piper-tts` is GPL-3.0 and `lameenc` is LGPL-3.0; like the
+  recognizer runtime they are installed on the host by uv at run time and
+  never linked into or shipped with Muxflow. The voice is CC-BY-NC-SA-4.0,
+  credited in `docs/third-party.md`.

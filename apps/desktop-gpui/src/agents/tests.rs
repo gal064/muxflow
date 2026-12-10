@@ -59,6 +59,8 @@ impl AgentTransport for Transport {
 #[derive(Default)]
 pub(crate) struct Effects {
     shown: RefCell<Vec<AgentNativeNotification>>,
+    tags: RefCell<Vec<String>>,
+    withdrawn: RefCell<Vec<String>>,
     played: RefCell<Vec<AttentionKind>>,
     decisions: RefCell<Vec<(String, HostSetupDecision)>>,
     pub(crate) now: Cell<u64>,
@@ -69,10 +71,16 @@ pub(crate) struct Recorded(pub(crate) Rc<Effects>);
 impl AgentEffects for Recorded {
     fn notify(
         &self,
+        tag: &str,
         notification: &AgentNativeNotification,
     ) -> BoxFuture<'static, Result<bool, String>> {
         self.0.shown.borrow_mut().push(notification.clone());
+        self.0.tags.borrow_mut().push(tag.to_owned());
         futures::future::ready(Ok(true)).boxed()
+    }
+
+    fn withdraw(&self, tag: &str) {
+        self.0.withdrawn.borrow_mut().push(tag.to_owned());
     }
 
     fn play(&self, event: AttentionKind, _: AgentSoundPreferences) {
@@ -302,6 +310,54 @@ fn a_new_blocked_turn_notifies_and_plays_once_and_a_replay_does_neither(cx: &mut
     harness.push(cx, 4, json!({ "agent": wire_agent("blocked", 9, Some("blocked"), 0), "generation": "9", "connectionEpoch": "4", "notify": false }));
     assert_eq!(harness.effects.shown.borrow().len(), 1);
     assert_eq!(harness.effects.played.borrow().len(), 1);
+}
+
+/// The user carried on with the agent (a new turn marks its done seen): the
+/// notification goes, as it does on the phone. An agent still waiting keeps
+/// its notification.
+#[gpui_kit::test]
+fn a_notification_is_withdrawn_once_it_is_seen_and_kept_while_it_is_not(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx, snapshot_host(vec![wire_agent("working", 0, None, 0)]));
+    harness.sync(cx, inputs(vec![scope(4, 1)]));
+    harness.push(cx, 4, json!({ "agent": wire_agent("idle", 7, Some("completed"), 0), "generation": "7", "connectionEpoch": "4" }));
+    assert_eq!(harness.effects.shown.borrow().len(), 1);
+    let tag = harness.effects.tags.borrow()[0].clone();
+
+    harness.push(cx, 4, json!({ "agent": wire_agent("idle", 7, Some("completed"), 0), "generation": "8", "connectionEpoch": "4" }));
+    assert!(
+        harness.effects.withdrawn.borrow().is_empty(),
+        "still unread"
+    );
+
+    harness.push(cx, 4, json!({ "agent": wire_agent("working", 7, None, 7), "generation": "9", "connectionEpoch": "4" }));
+    assert_eq!(*harness.effects.withdrawn.borrow(), [tag]);
+
+    harness.push(cx, 4, json!({ "agent": wire_agent("working", 7, None, 7), "generation": "10", "connectionEpoch": "4" }));
+    assert_eq!(
+        harness.effects.withdrawn.borrow().len(),
+        1,
+        "withdrawn once"
+    );
+}
+
+/// A block that is answered, or an agent that is gone, takes its
+/// notification with it.
+#[gpui_kit::test]
+fn an_answered_block_and_a_retired_agent_withdraw_their_notification(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx, snapshot_host(vec![wire_agent("working", 0, None, 0)]));
+    harness.sync(cx, inputs(vec![scope(4, 1)]));
+    harness.push(cx, 4, json!({ "agent": wire_agent("blocked", 7, Some("blocked"), 0), "generation": "7", "connectionEpoch": "4" }));
+    harness.push(cx, 4, json!({ "agent": wire_agent("working", 7, Some("blocked"), 0), "generation": "8", "connectionEpoch": "4" }));
+    assert_eq!(harness.effects.withdrawn.borrow().len(), 1);
+
+    harness.push(cx, 4, json!({ "agent": wire_agent("idle", 8, Some("completed"), 0), "generation": "9", "connectionEpoch": "4" }));
+    assert_eq!(harness.effects.shown.borrow().len(), 2);
+    harness.push(
+        cx,
+        4,
+        json!({ "retiredAgentIds": ["agent-1"], "generation": "10", "connectionEpoch": "4" }),
+    );
+    assert_eq!(harness.effects.withdrawn.borrow().len(), 2);
 }
 
 #[gpui_kit::test]

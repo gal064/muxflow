@@ -42,6 +42,7 @@ export interface VoiceModeParts {
   status: ReactNode;
   /** Voice mode: the newest reply's player. */
   reply: ReactNode;
+  replyItemId?: string | undefined;
   /** Voice mode: the talk pane, in the reply field's place once `ready`. */
   pane: ReactNode;
   /** Voice is set up on the host. */
@@ -83,7 +84,7 @@ const TAKE_WAKE_TAG = "muxflow-voice-take";
  */
 const dictationSends = new Map<string, (text: string, typeIntoPane: TypeIntoPane) => Promise<boolean | void>>();
 
-export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, connected, gone, screenHint, working, stopping, onStop, onKeyboard, dictate, routing }: {
+export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, connected, gone, screenHint, working, stopping, sendsNow = false, onStop, onKeyboard, dictate, routing }: {
   paneId: string;
   sessionId: string;
   serverIdentity: string;
@@ -96,6 +97,8 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   working: boolean;
   /** Stop was pressed and the turn has not stopped yet. */
   stopping: boolean;
+  /** A message waits behind the turn: Stop is Send now. */
+  sendsNow?: boolean;
   onStop: () => void;
   /** Leaves voice mode for the reply field. */
   onKeyboard: () => void;
@@ -213,11 +216,12 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
     controller,
     parts: {
       status: <VoiceStatusCard connected={connected} controller={controller} />,
+      replyItemId: reply?.chatItemId,
       reply: reply ? <ChatReplyRow controller={controller} message={reply} /> : null,
       pane: (
         <>
           {keepAwake && focused ? <VoiceWakeLock /> : null}
-          <ChatVoicePane controller={controller} hint={hint} onKeyboard={onKeyboard} onStop={onStop} onTipDone={() => prefsStore.getState().setChatMicTipDone()} phase={phase} stopping={stopping} tip={!tipDone} working={working} />
+          <ChatVoicePane controller={controller} hint={hint} onKeyboard={onKeyboard} onStop={onStop} onTipDone={() => prefsStore.getState().setChatMicTipDone()} phase={phase} sendsNow={sendsNow} stopping={stopping} tip={!tipDone} working={working} />
         </>
       ),
       ready: readiness === "ready",

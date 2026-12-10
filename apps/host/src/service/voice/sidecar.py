@@ -7,7 +7,6 @@ it; on Linux the parent-death signal covers the case where the pipe outlives
 the daemon.
 """
 
-import asyncio
 import ctypes
 import fcntl
 import hashlib
@@ -72,10 +71,9 @@ class Recognizer:
         self.session = None
         self.key = None
 
-    def load(self, request):
+    def load(self, key):
         import transcribe_cpp
 
-        key = request["model"]
         if not os.path.isfile(key) or os.path.getsize(key) == 0:
             raise Refusal("model", f"model file missing or empty: {os.path.basename(key)}")
         if self.session is not None and self.key == key:
@@ -121,9 +119,16 @@ class Recognizer:
         samples.frombytes(body)
         if sys.byteorder != "little":
             samples.byteswap()
+        import transcribe_cpp
+
         started = time.monotonic()
         try:
             text = self.session.run(samples, language="en", timestamps="none").text.strip()
+        except transcribe_cpp.OutputTruncated as error:
+            # A stretch that loops to the decode budget keeps the words before it.
+            if error.partial_result is None:
+                raise Refusal("internal", f"transcription failed: {error}") from error
+            text = error.partial_result.text.strip()
         except Exception as error:  # noqa: BLE001 - reported to the host
             raise Refusal("internal", f"transcription failed: {error}") from error
         return text, int((time.monotonic() - started) * 1000)
@@ -138,29 +143,49 @@ class Recognizer:
         self.key = None
 
 
-def speak(text, voice):
-    import edge_tts
+class Speaker:
+    """The Piper voice, loaded once and kept warm like the recognizer."""
 
-    async def collect():
-        chunks = []
-        communicate = edge_tts.Communicate(text, voice)
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                chunks.append(chunk["data"])
-        return b"".join(chunks)
+    def __init__(self):
+        self.voice = None
+        self.key = None
 
-    try:
-        audio = asyncio.run(collect())
-    except Exception as error:  # noqa: BLE001 - classified below
-        name = type(error).__name__
-        if "NoAudioReceived" in name or "UnknownResponse" in name:
-            raise Refusal("network", f"edge-tts returned no audio: {error}") from error
-        if "Voice" in name or isinstance(error, ValueError):
-            raise Refusal("input", f"edge-tts rejected the request: {error}") from error
-        raise Refusal("network", f"edge-tts failed: {error}") from error
-    if not audio:
-        raise Refusal("network", "edge-tts returned no audio")
-    return audio
+    def load(self, key):
+        from piper_tts import PiperVoice
+
+        if not os.path.isfile(key) or os.path.getsize(key) == 0:
+            raise Refusal("model", f"voice file missing or empty: {os.path.basename(key)}")
+        if self.voice is not None and self.key == key:
+            return 0
+        started = time.monotonic()
+        try:
+            voice = PiperVoice.load(key)
+        except Exception as error:  # noqa: BLE001 - reported to the host
+            # The files were hash-verified just before this load, so a failure
+            # here is the runtime's, not the download's: keep the voice.
+            raise Refusal("internal", f"voice failed to load: {error}") from error
+        self.voice = voice
+        self.key = key
+        return int((time.monotonic() - started) * 1000)
+
+    def speak(self, text):
+        """Text to one MP3 clip: Piper's 16-bit PCM, encoded at 48 kbps mono."""
+        if self.voice is None:
+            raise Refusal("model", "voice is not loaded")
+        import lameenc
+
+        try:
+            pcm = b"".join(chunk.audio_int16_bytes for chunk in self.voice.synthesize(text))
+        except Exception as error:  # noqa: BLE001 - reported to the host
+            raise Refusal("internal", f"speech synthesis failed: {error}") from error
+        if not pcm:
+            raise Refusal("input", "the text has nothing speakable in it")
+        encoder = lameenc.Encoder()
+        encoder.set_bit_rate(48)
+        encoder.set_in_sample_rate(self.voice.config.sample_rate)
+        encoder.set_channels(1)
+        encoder.set_quality(5)
+        return bytes(encoder.encode(pcm) + encoder.flush())
 
 
 class Provisioner:
@@ -168,37 +193,47 @@ class Provisioner:
         self.cancel = threading.Event()
 
     def run(self, request, request_id):
+        """Downloads every file of every listed model into `root`, then
+        installs each model: its files moved into its directory and its
+        `.complete` marker written last, so a model is either whole or absent."""
         self.cancel.clear()
-        model_dir = request["model_dir"]
-        url = request["url"]
-        filename = request["filename"]
-        expected_size = int(request["size"])
-        expected_sha256 = request["sha256"]
-        marker_contents = request["marker"]
-        parent = os.path.dirname(model_dir)
-        os.makedirs(parent, exist_ok=True)
-        partial = os.path.join(parent, f".partial-{os.getpid()}.gguf")
-        marker_tmp = os.path.join(model_dir, f".complete.{os.getpid()}")
-        lock = self.acquire_lock(parent)
+        root = request["root"]
+        models = request["models"]
+        total = sum(int(file["size"]) for model in models for file in model["files"])
+        os.makedirs(root, exist_ok=True)
+        lock = self.acquire_lock(root)
+        staged = []
         try:
-            self.sweep_partials(parent)
-            self.download(url, partial, request_id, expected_size, expected_sha256)
-            os.makedirs(model_dir, exist_ok=True)
-            final_path = os.path.join(model_dir, filename)
-            os.replace(partial, final_path)
-
-            with open(marker_tmp, "w", encoding="utf-8") as marker:
-                marker.write(marker_contents)
-                marker.flush()
-                os.fsync(marker.fileno())
-            os.replace(marker_tmp, os.path.join(model_dir, ".complete"))
-            fsync_dir(model_dir)
-            fsync_dir(parent)
+            self.sweep_partials(root)
+            done = 0
+            for model in models:
+                for file in model["files"]:
+                    partial = os.path.join(root, f".partial-{os.getpid()}-{len(staged)}")
+                    staged.append(partial)
+                    size = int(file["size"])
+                    self.download(file["url"], partial, request_id, size, file["sha256"], done, total)
+                    done += size
+            self.progress(request_id, "verifying", done, total)
+            index = 0
+            for model in models:
+                model_dir = model["dir"]
+                os.makedirs(model_dir, exist_ok=True)
+                for file in model["files"]:
+                    os.replace(staged[index], os.path.join(model_dir, file["filename"]))
+                    index += 1
+                marker_tmp = os.path.join(model_dir, f".complete.{os.getpid()}")
+                staged.append(marker_tmp)
+                with open(marker_tmp, "w", encoding="utf-8") as marker:
+                    marker.write(model["marker"])
+                    marker.flush()
+                    os.fsync(marker.fileno())
+                os.replace(marker_tmp, os.path.join(model_dir, ".complete"))
+                fsync_dir(model_dir)
+            fsync_dir(root)
         finally:
-            if os.path.exists(partial):
-                os.remove(partial)
-            if os.path.exists(marker_tmp):
-                os.remove(marker_tmp)
+            for path in staged:
+                if os.path.exists(path):
+                    os.remove(path)
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
             lock.close()
 
@@ -232,7 +267,7 @@ class Provisioner:
             }
         )
 
-    def download(self, url, partial, request_id, expected_size, expected_sha256):
+    def download(self, url, partial, request_id, expected_size, expected_sha256, done, total):
         try:
             response = urllib.request.urlopen(url, timeout=60)
         except (urllib.error.URLError, OSError) as error:
@@ -247,7 +282,7 @@ class Provisioner:
         transferred = 0
         digest = hashlib.sha256()
         last = 0.0
-        self.progress(request_id, "downloading", 0, expected_size)
+        self.progress(request_id, "downloading", done, total)
         with response, open(partial, "wb") as out:
             while True:
                 if self.cancel.is_set():
@@ -264,12 +299,11 @@ class Provisioner:
                 now = time.monotonic()
                 if now - last >= PROGRESS_INTERVAL:
                     last = now
-                    self.progress(request_id, "downloading", transferred, expected_size)
+                    self.progress(request_id, "downloading", done + transferred, total)
             out.flush()
             os.fsync(out.fileno())
 
-        self.progress(request_id, "downloading", transferred, expected_size)
-        self.progress(request_id, "verifying", transferred, expected_size)
+        self.progress(request_id, "downloading", done + transferred, total)
         if transferred != expected_size:
             raise Refusal(
                 "model", f"download incomplete: {transferred} of {expected_size} bytes"
@@ -308,7 +342,7 @@ def read_requests(stdin, requests, provisioner):
 
 def serve():
     set_parent_death_signal()
-    recognizer = Recognizer()
+    engines = {"recognizer": Recognizer(), "voice": Speaker()}
     provisioner = Provisioner()
     requests = queue.Queue()
     threading.Thread(
@@ -323,13 +357,13 @@ def serve():
         request_id = header.get("id")
         try:
             if op == "load":
-                millis = recognizer.load(header)
+                millis = engines[header["model"]].load(header["path"])
                 write_frame({"id": request_id, "ok": True, "load_millis": millis})
             elif op == "transcribe":
-                text, millis = recognizer.transcribe(int(header["sample_rate"]), body)
+                text, millis = engines["recognizer"].transcribe(int(header["sample_rate"]), body)
                 write_frame({"id": request_id, "ok": True, "text": text, "decode_millis": millis})
             elif op == "speak":
-                audio = speak(header["text"], header["voice"])
+                audio = engines["voice"].speak(header["text"])
                 write_frame({"id": request_id, "ok": True, "mime": "audio/mpeg"}, audio)
             elif op == "provision":
                 provisioner.run(header, request_id)

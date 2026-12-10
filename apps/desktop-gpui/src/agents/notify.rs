@@ -71,6 +71,31 @@ impl AgentNativeNotification {
     }
 }
 
+/// A notification on screen, and what it was about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedNotification {
+    pub host_profile_id: String,
+    pub agent_id: String,
+    pub event: AttentionKind,
+    /// Whether its agent's attention was unread when it was posted. Only then
+    /// does reading it make the notification stale: a block can be posted
+    /// for attention already read, and must not take itself down at once.
+    pub unseen_when_posted: bool,
+}
+
+/// Whether a posted notification no longer says anything true about its
+/// agent: the agent is gone, the attention it reported has been read (by a
+/// click, typing in its pane, or the user starting another turn anywhere),
+/// or the block it reported is over. The phone takes its notifications off by
+/// the same rule: `stale` in `apps/mobile/src/features/notifications/notifier.ts`.
+pub fn notification_stale(posted: &PostedNotification, agent: Option<&AgentRecord>) -> bool {
+    let Some(agent) = agent.filter(|agent| agent.present) else {
+        return true;
+    };
+    posted.unseen_when_posted && agent.seen_generation >= agent.attention_generation
+        || posted.event == AttentionKind::Blocked && agent.lifecycle != Lifecycle::Blocked
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Emitted,
@@ -124,6 +149,13 @@ pub fn decide_agent_notification(
     let Some(event) = event else {
         return NotificationDecision::Ignore;
     };
+    // Already read elsewhere (on the phone, while this app was away), the
+    // turn's end is no news; a block already answered asks nothing.
+    if event == AttentionKind::Completed && next.seen_generation >= next.attention_generation
+        || event == AttentionKind::Blocked && next.lifecycle != Lifecycle::Blocked
+    {
+        return NotificationDecision::Ignore;
+    }
     let generation = next.attention_generation;
     if context.replayed {
         return NotificationDecision::Suppress(Outcome::SuppressedReplay);
@@ -414,5 +446,101 @@ mod tests {
         let label = safe_label(&long, "Agent");
         assert_eq!(label.len(), 96);
         assert_eq!(safe_label(" \n\t", "Agent"), "Agent");
+    }
+
+    #[test]
+    fn a_notification_is_stale_once_seen_answered_or_gone() {
+        let unread = AgentRecord {
+            lifecycle: Lifecycle::Idle,
+            attention_generation: 4,
+            attention_kind: Some(AttentionKind::Completed),
+            seen_generation: 3,
+            ..agent()
+        };
+        let done = PostedNotification {
+            host_profile_id: unread.host_profile_id.clone(),
+            agent_id: unread.id.clone(),
+            event: AttentionKind::Completed,
+            unseen_when_posted: true,
+        };
+        assert!(!notification_stale(&done, Some(&unread)));
+        let seen = AgentRecord {
+            seen_generation: 4,
+            ..unread.clone()
+        };
+        assert!(notification_stale(&done, Some(&seen)));
+        let gone = AgentRecord {
+            present: false,
+            ..unread.clone()
+        };
+        assert!(notification_stale(&done, Some(&gone)));
+        assert!(notification_stale(&done, None));
+
+        let waiting = AgentRecord {
+            lifecycle: Lifecycle::Blocked,
+            attention_kind: Some(AttentionKind::Blocked),
+            ..unread.clone()
+        };
+        let block = PostedNotification {
+            event: AttentionKind::Blocked,
+            ..done.clone()
+        };
+        assert!(!notification_stale(&block, Some(&waiting)));
+        let answered = AgentRecord {
+            lifecycle: Lifecycle::Working,
+            ..waiting.clone()
+        };
+        assert!(notification_stale(&block, Some(&answered)));
+
+        // A block posted for attention already read stays until it is over.
+        let read_block = PostedNotification {
+            unseen_when_posted: false,
+            ..block
+        };
+        let read_waiting = AgentRecord {
+            seen_generation: 4,
+            ..waiting
+        };
+        assert!(!notification_stale(&read_block, Some(&read_waiting)));
+    }
+
+    #[test]
+    fn a_block_already_answered_is_not_announced() {
+        let before = AgentRecord {
+            lifecycle: Lifecycle::Working,
+            attention_generation: 3,
+            ..agent()
+        };
+        let answered = AgentRecord {
+            lifecycle: Lifecycle::Working,
+            attention_generation: 4,
+            attention_kind: Some(AttentionKind::Blocked),
+            ..agent()
+        };
+        assert_eq!(
+            decide_agent_notification(Some(&before), &answered, &TransitionContext::default()),
+            NotificationDecision::Ignore
+        );
+    }
+
+    #[test]
+    fn a_done_already_read_elsewhere_is_not_announced() {
+        let before = AgentRecord {
+            lifecycle: Lifecycle::Working,
+            attention_generation: 3,
+            seen_generation: 3,
+            ..agent()
+        };
+        let read = AgentRecord {
+            lifecycle: Lifecycle::Idle,
+            attention_generation: 4,
+            attention_kind: Some(AttentionKind::Completed),
+            seen_generation: 4,
+            ..agent()
+        };
+        assert_eq!(
+            decide_agent_notification(Some(&before), &read, &TransitionContext::default()),
+            NotificationDecision::Ignore
+        );
     }
 }

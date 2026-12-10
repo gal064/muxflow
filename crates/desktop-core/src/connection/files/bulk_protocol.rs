@@ -127,6 +127,8 @@ impl<'a> BulkProtocolClient<'a> {
                         bulk_connection: true,
                         expected_server_identity: binding.expected_server_identity.clone(),
                         connection_epoch: binding.connection_epoch,
+                        // Files and git content, much of it compressed already.
+                        accept_stream_compression: v1::StreamCompression::None.into(),
                     }),
                 ),
                 None,

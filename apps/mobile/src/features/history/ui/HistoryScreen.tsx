@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
 import type { HistoryEntry } from "../../../protocol/gen/history_pb";
-import { toRouteParam } from "../../../navigation/routeParams";
+import { paneRoute } from "../../../navigation/paneRoute";
 import { toast } from "../../../session/connectionManager";
 import { sessionStore } from "../../../store/sessionStore";
 import { useSession } from "../../../ui/hooks";
@@ -39,7 +39,7 @@ export function HistoryScreen() {
   const rows = useMemo(() => historyRows(entries, filter, query, providerName), [entries, filter, providerName, query]);
 
   const openPane = useCallback((paneId: string, sessionId: string) => {
-    router.push({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId) } });
+    router.push(paneRoute(sessionStore.getState(), paneId, sessionId));
   }, [router]);
 
   const open = useCallback(async (entry: HistoryEntry) => {

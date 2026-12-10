@@ -28,6 +28,7 @@ use terminal_engine::{EngineOutput, GridSize, HubLimits, TerminalReadingState};
 #[derive(Default)]
 struct Calls {
     seeds: usize,
+    reveals: usize,
     history: Vec<(u32, u32)>,
     input: Vec<Vec<u8>>,
 }
@@ -63,11 +64,14 @@ impl muxflow_gpui::connection_ui::backend::TerminalBackend for Fake {
         &self,
         _: String,
         _: String,
-        _: bool,
+        visible: bool,
         _: bool,
         _: u64,
         _: u64,
     ) -> BoxFuture<'static, Result<(), String>> {
+        if visible {
+            self.0.lock().unwrap().reveals += 1;
+        }
         async { Ok(()) }.boxed()
     }
 
@@ -242,7 +246,9 @@ fn mounted_with<'a>(
     link.read_with(visual, |link, _| {
         link.forward_frame(frame(10, "terminal", 0, &7_u64.to_be_bytes()))
     });
-    wait_until(visual, |_| fake.0.lock().unwrap().seeds > 0);
+    // A host answers the reveal with the screen. Waiting for the seed request
+    // instead sat out the pane's 4 s "produced nothing after its reveal" timer.
+    wait_until(visual, |_| fake.0.lock().unwrap().reveals > 0);
     link.read_with(visual, |link, _| link.forward_frame(seed_frame(1, screen)));
     // The first paint can come before the seed, whose reset would drop a
     // selection made in between. Every screen here ends in text, so the
@@ -253,6 +259,11 @@ fn mounted_with<'a>(
                 && pane.terminal().unwrap().lock().grid().cursor.point.column.0 > 0
         })
     });
+    // That paint can still be one from before the seed: a row read now could be
+    // the empty one, and a test comparing against it would wait forever (about
+    // 1 in 500 runs). Paint the seeded grid before handing the pane over.
+    pane.update(visual, |pane, cx| pane.repaint_all(cx));
+    visual.run_until_parked();
     (Mounted { fake, link, pane }, visual)
 }
 

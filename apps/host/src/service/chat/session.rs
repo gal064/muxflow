@@ -41,12 +41,18 @@ use super::{
 /// per token for every connection that has the chat open.
 const FLUSH: Duration = Duration::from_millis(50);
 const RETRY: Duration = Duration::from_millis(200);
+/// How often a chat that is starting looks for its socket between tries.
+/// Its agent was started just before, so the first try mostly comes before
+/// the socket is there. A try asks tmux; a look at the file costs next to
+/// nothing.
+const SOCKET_LOOK: Duration = Duration::from_millis(25);
 /// How long an agent that was just started has to listen.
 const START_WAIT: Duration = Duration::from_secs(45);
 /// How long an agent that stopped answering has to be back. Its socket goes
 /// with it, so this is only as long as a restart of the pipe would take.
 const RECONNECT_WAIT: Duration = Duration::from_secs(4);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The longest line read from an agent. A longer one is skipped.
 pub(super) const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// The longest WebSocket message read from an agent: one may carry a whole
@@ -66,6 +72,29 @@ pub(super) enum Framing {
     WebSocket,
 }
 
+/// The agent exited. Only the provider knows which messages never left its queue.
+pub(super) fn end_state(state: &mut v1::ChatState, failure: &str, held: usize) {
+    // The desktop notice shows the first sentence, with the rest in Details.
+    state.failure = match held {
+        0 => "",
+        1 => "Your queued message could not be delivered.",
+        _ => "Your queued messages could not be delivered.",
+    }
+    .to_owned();
+    if !failure.is_empty() {
+        if held > 0 {
+            state.failure.push(' ');
+        }
+        state.failure.push_str(failure);
+    }
+    state.connection = if state.failure.is_empty() {
+        v1::ChatConnection::Ended
+    } else {
+        v1::ChatConnection::Failed
+    }
+    .into();
+}
+
 /// What one agent's messages mean. Every method runs under the session's
 /// lock and must not block: slow work is a [`Dialect::Job`].
 pub(super) trait Dialect: Sized + Send + 'static {
@@ -78,8 +107,9 @@ pub(super) trait Dialect: Sized + Send + 'static {
     fn run(job: Self::Job) -> Self::Done;
     fn done(&mut self, done: Self::Done, out: &mut Out<Self::Job>);
 
-    /// The agent is listening. `tag` is the pane's as it was just read.
-    fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>);
+    /// The socket is connected. An optional job needs the agent process:
+    /// run it when that process is visible, or before applying its first message.
+    fn connected(&mut self, tag: &Tag, out: &mut Out<Self::Job>) -> Option<Self::Job>;
     fn message(&mut self, message: &str, out: &mut Out<Self::Job>);
     fn command(
         &mut self,
@@ -379,6 +409,9 @@ async fn read_lines(mut read: OwnedReadHalf, sender: mpsc::Sender<Inbound>) {
             if !std::mem::take(&mut skipping) {
                 let message = String::from_utf8_lossy(&line).trim_end().to_owned();
                 line.clear();
+                if line.capacity() > websocket::MAX_KEPT_READ_BYTES {
+                    line = Vec::new();
+                }
                 if !message.is_empty() && sender.send(Inbound::Message(message)).await.is_err() {
                     return;
                 }
@@ -484,6 +517,24 @@ fn beside<D: Dialect>(shared: &Arc<Mutex<Shared<D>>>, job: D::Job) {
     });
 }
 
+/// Waits out the pause before the next try to reach the agent. A chat that
+/// is `starting`, with no socket yet, is tried again as soon as its socket is
+/// there.
+async fn until_retry(socket: &std::path::Path, starting: bool) {
+    let retry = tokio::time::sleep(RETRY);
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            () = &mut retry => return,
+            () = tokio::time::sleep(SOCKET_LOOK), if starting => {
+                if std::fs::symlink_metadata(socket).is_ok() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Titles the pane, and has every connection look at tmux again: a title
 /// alone is a change tmux tells nobody of.
 async fn retitle(key: &PaneKey, title: String) {
@@ -527,7 +578,7 @@ async fn drive<D: Dialect>(
                 break None;
             }
             listened |= listens;
-            let retry = tokio::time::sleep(RETRY);
+            let retry = until_retry(&socket, matches!(wait, Wait::Start) && !listens);
             tokio::pin!(retry);
             loop {
                 tokio::select! {
@@ -583,8 +634,27 @@ async fn drive<D: Dialect>(
                 return;
             }
         }
-        if with(&shared, |dialect, out| dialect.connected(&tag, out)).is_none() {
+        let Some((mut first_message_job, _)) =
+            with(&shared, |dialect, out| dialect.connected(&tag, out))
+        else {
             return;
+        };
+        // On a daemon restart the agent is usually already there. Its
+        // transcript can be read even if it never answers initialize.
+        if let Some(job) = first_message_job.take() {
+            let pid = tag.pid;
+            let running = blocking(move || {
+                super::convert::find_any_agent(&super::processes::system(), pid)
+                    .is_some_and(|(kind, _)| kind == adapter_id)
+            })
+            .await;
+            if running == Some(true) {
+                if with(&shared, |_, out| out.job(job)).is_none() {
+                    return;
+                }
+            } else {
+                first_message_job = Some(job);
+            }
         }
         let linked = Instant::now();
 
@@ -625,7 +695,16 @@ async fn drive<D: Dialect>(
                 },
                 inbound = link.inbound.recv() => match inbound {
                     Some(Inbound::Message(message)) => {
-                        with(&shared, |dialect, out| dialect.message(&message, out))
+                        let done = match first_message_job.take() {
+                            Some(job) => blocking(move || D::run(job)).await,
+                            None => None,
+                        };
+                        with(&shared, |dialect, out| {
+                            if let Some(done) = done {
+                                dialect.done(done, out);
+                            }
+                            dialect.message(&message, out);
+                        })
                     }
                     Some(Inbound::Ping(payload)) => {
                         if !link.write(&websocket::pong(&payload)).await {
@@ -690,6 +769,10 @@ mod tests {
         tokio::spawn(async move {
             server.write_all(b"{\"a\":1}\n\n{\"b\":").await.unwrap();
             server.write_all(b"2}\r\n").await.unwrap();
+            // Past the room a line keeps, and still read whole.
+            let large = vec![b'w'; 2 * websocket::MAX_KEPT_READ_BYTES];
+            server.write_all(&large).await.unwrap();
+            server.write_all(b"\n").await.unwrap();
             let long = vec![b'x'; MAX_MESSAGE_BYTES + 10];
             server.write_all(&long).await.unwrap();
             server.write_all(b"\n{\"c\":3}\n").await.unwrap();
@@ -698,6 +781,30 @@ mod tests {
         while let Some(Inbound::Message(message)) = inbound.recv().await {
             messages.push(message);
         }
-        assert_eq!(messages, ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"]);
+        let large = "w".repeat(2 * websocket::MAX_KEPT_READ_BYTES);
+        assert_eq!(
+            messages,
+            ["{\"a\":1}", "{\"b\":2}", large.as_str(), "{\"c\":3}"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_starting_chat_is_tried_again_as_soon_as_its_socket_is_there() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("s.sock");
+        // There by the first look.
+        std::fs::write(&path, "").unwrap();
+        let started = Instant::now();
+        until_retry(&path, true).await;
+        assert!(started.elapsed() < RETRY, "{:?}", started.elapsed());
+
+        // A link that was lost is looked for again at the usual pace.
+        let started = Instant::now();
+        until_retry(&path, false).await;
+        assert!(started.elapsed() >= RETRY);
+        // So is a chat whose socket never comes.
+        let started = Instant::now();
+        until_retry(&directory.path().join("none.sock"), true).await;
+        assert!(started.elapsed() >= RETRY);
     }
 }

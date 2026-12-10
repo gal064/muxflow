@@ -13,6 +13,7 @@
 
 mod link;
 mod live;
+mod media;
 mod view;
 
 use std::rc::Rc;

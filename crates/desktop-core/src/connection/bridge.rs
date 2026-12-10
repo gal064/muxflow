@@ -1,11 +1,12 @@
 use std::{
-    io::{BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
+    os::fd::AsRawFd,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use tmux_agent_protocol::{
-    envelope, read_frame_sync,
+    HostStream, envelope, read_frame_sync,
     v1::{self, envelope::Payload},
     validate_host_contract, write_frame_sync,
 };
@@ -137,16 +138,21 @@ fn next_reconnect_attempt(previous: u32, connected_for: Option<Duration>) -> u32
     }
 }
 
-/// Backs off from 400 ms to a one-minute ceiling.
+/// Retries at once, then backs off from 800 ms to a one-minute ceiling.
 ///
-/// The early attempts are unchanged, because the common case is a blip that
-/// clears in a second and the user should not notice it. The ceiling used to be
-/// 6.4 s, which means a machine that is asleep, off the network, or away for an
-/// afternoon reconnects roughly ten times a minute forever; a minute is long
-/// enough to stop being a cost and short enough that a returning laptop comes
-/// back promptly.
+/// The first retry does not wait, because the common case is a blip that has
+/// already cleared and the user should not notice it. Every failure that comes
+/// before a stable connection moves to the next attempt, so a host that fails
+/// at once waits from the second retry on and cannot be retried in a loop. The
+/// ceiling used to be 6.4 s, which means a machine that is asleep, off the
+/// network, or away for an afternoon reconnects roughly ten times a minute
+/// forever; a minute is long enough to stop being a cost and short enough that
+/// a returning laptop comes back promptly.
 pub(super) fn reconnect_delay_millis(client_id: &str, attempt: u32) -> u64 {
     const CEILING_MILLIS: u64 = 60_000;
+    if attempt <= 1 {
+        return 0;
+    }
     // Saturating arithmetic is what bounds a long outage: the doubling runs
     // away to u64::MAX and the ceiling below is what the caller actually sleeps.
     let backoff = 200_u64.saturating_mul(2_u64.saturating_pow(attempt));
@@ -169,7 +175,7 @@ fn run_bridge_once(
     connected_at: &mut Option<Instant>,
 ) -> Result<(), String> {
     let mut bridge = spawn_bridge(connection, ssh_lease)?;
-    let mut stdin = bridge.stdin.take().ok_or("host bridge stdin unavailable")?;
+    let stdin = bridge.stdin.take().ok_or("host bridge stdin unavailable")?;
     let stdout = bridge
         .stdout
         .take()
@@ -184,10 +190,38 @@ fn run_bridge_once(
         }
         *child = Some(bridge);
     }
-    let mut reader = BufReader::new(stdout);
+    // Deflate pays for a link; over a local pipe it would only cost CPU.
+    let compression = match connection {
+        ConnectionSpec::Ssh { .. } => v1::StreamCompression::Deflate,
+        ConnectionSpec::Local => v1::StreamCompression::None,
+    };
+    serve_bridge(
+        stdin,
+        stdout,
+        compression,
+        diagnostic.as_ref(),
+        channel,
+        client,
+        connected_at,
+    )
+}
+
+/// One connection over the bridge's pipes, from the handshake to the end of
+/// its read loop.
+fn serve_bridge(
+    mut stdin: impl Write + AsRawFd + Send + 'static,
+    stdout: impl Read,
+    compression: v1::StreamCompression,
+    diagnostic: Option<&BridgeStderr>,
+    channel: &TerminalEventChannel,
+    client: &Arc<TerminalClient>,
+    connected_at: &mut Option<Instant>,
+) -> Result<(), String> {
+    let mut reader = HostStream::new(BufReader::new(stdout));
     let terminal_epoch = ((Uuid::new_v4().as_u128() as u64) & ((1_u64 << 53) - 1)).max(1);
-    let (hello, initial) = handshake_and_snapshot(&mut stdin, &mut reader, terminal_epoch)
-        .map_err(|error| with_bridge_diagnostic(error, diagnostic.as_ref()))?;
+    let (hello, initial) =
+        handshake_and_snapshot(&mut stdin, &mut reader, terminal_epoch, compression)
+            .map_err(|error| with_bridge_diagnostic(error, diagnostic))?;
     if client.stop_signal.is_stopped() {
         return Err("terminal bridge stopped during handshake".into());
     }
@@ -238,24 +272,7 @@ fn run_bridge_once(
                 authoritative: true,
             },
         )?;
-        if let Some(agent_snapshot) = initial.agent_snapshot {
-            let host_profile_id = client.host_profile_id.lock().unwrap().clone();
-            let payload = serde_json::to_vec(&super::agent::with_connection_epoch(
-                super::agent::snapshot_json(&agent_snapshot, &host_profile_id),
-                terminal_epoch,
-            ))
-            .map_err(|error| error.to_string())?;
-            // Paired with the topology frame above at the same accepted
-            // sequence, which is why the encoder stamps this one zero.
-            send_protocol_event(
-                channel,
-                sequence,
-                TerminalEvent::AgentService {
-                    scope: AGENT_SNAPSHOT_SCOPE.into(),
-                    payload,
-                },
-            )?;
-        }
+        send_agent_snapshot(channel, client, sequence, initial.agent_snapshot)?;
         for frame in initial.buffered_events {
             let (next, scoped_seed) =
                 process_event(frame, sequence, &mut server_identity, channel, client)?;
@@ -265,14 +282,19 @@ fn run_bridge_once(
             }
         }
     }
-    if let Some((attach_session, attach_panes)) = terminal_scope_value
-        && !attach_session.is_empty()
-    {
-        let attach_id = 3;
+    // Write the attach before publishing the writer. The host serves input,
+    // resize, visibility and seed requests behind it on the same ordered lane.
+    // Scrollback history uses a separate lane, but the first history prefetch
+    // follows the pane's screen seed, which the host sends once attached.
+    // The read loop handles the attach answer, so opening the connection
+    // saves a round trip.
+    let attach = terminal_scope_value.filter(|(session, _)| !session.is_empty());
+    let awaiting_attach = attach.is_some();
+    if let Some((attach_session, attach_panes)) = attach {
         write_frame_sync(
             &mut stdin,
             &envelope(
-                attach_id,
+                ATTACH_REQUEST_ID,
                 0,
                 Payload::Request(v1::Request {
                     operation: v1::Operation::AttachTerminal.into(),
@@ -283,15 +305,6 @@ fn run_bridge_once(
             ),
         )
         .map_err(|error| error.to_string())?;
-        let buffered = read_until_response(&mut reader, attach_id)?;
-        for frame in buffered {
-            let (next, scoped_seed) =
-                process_event(frame, sequence, &mut server_identity, channel, client)?;
-            sequence = next;
-            if let Some(pane_id) = scoped_seed {
-                write_scoped_seed_request(&mut stdin, client, pane_id)?;
-            }
-        }
     }
     let control_writer =
         ControlWriterHandle::start(stdin, &terminal_epoch.to_string(), terminal_epoch)?;
@@ -314,7 +327,10 @@ fn run_bridge_once(
         return Err("terminal bridge stopped before becoming ready".into());
     }
     super::flush_delivery_ack(client)?;
-    *connected_at = Some(Instant::now());
+    // Only time on an attached connection can reset reconnect backoff.
+    if !awaiting_attach {
+        *connected_at = Some(Instant::now());
+    }
     // Only now that requests can be written: a theme change that landed while
     // this connection was coming up could not reach it, and this send reads
     // whatever is current.
@@ -328,15 +344,21 @@ fn run_bridge_once(
         &mut server_identity,
         channel,
         client,
+        connected_at,
     )
 }
 
+/// After ClientHello (1) and Subscribe (2). Every later request takes its id
+/// from `next_request_id`, which starts above all three.
+const ATTACH_REQUEST_ID: u64 = 3;
+
 pub(super) fn handshake_and_snapshot(
     stdin: &mut impl Write,
-    reader: &mut impl Read,
+    reader: &mut HostStream<impl BufRead>,
     connection_epoch: u64,
+    compression: v1::StreamCompression,
 ) -> Result<(v1::ServerHello, InitialHostState), String> {
-    handshake_stage(stdin, reader, connection_epoch).map_err(name_handshake_failure)
+    handshake_stage(stdin, reader, connection_epoch, compression).map_err(name_handshake_failure)
 }
 
 /// Every failure of the handshake names the stage. The desktop asks the helper
@@ -353,8 +375,9 @@ fn name_handshake_failure(error: String) -> String {
 
 fn handshake_stage(
     stdin: &mut impl Write,
-    reader: &mut impl Read,
+    reader: &mut HostStream<impl BufRead>,
     connection_epoch: u64,
+    compression: v1::StreamCompression,
 ) -> Result<(v1::ServerHello, InitialHostState), String> {
     write_frame_sync(
         stdin,
@@ -364,6 +387,7 @@ fn handshake_stage(
             Payload::ClientHello(v1::ClientHello {
                 bulk_connection: false,
                 connection_epoch,
+                accept_stream_compression: compression.into(),
                 ..Default::default()
             }),
         ),
@@ -395,6 +419,11 @@ fn handshake_stage(
     validate_host_contract(envelope_major).map_err(|error| error.to_string())?;
     if hello.connection_epoch != connection_epoch {
         return Err("host returned a different connection epoch".into());
+    }
+    // Everything after the hello, the snapshot first, comes the way the host
+    // chose. A host older than the field never chooses, and writes plainly.
+    if hello.stream_compression() == v1::StreamCompression::Deflate {
+        reader.inflate();
     }
     let (response, buffered) = read_until_response_with_value(reader, 2)?;
     let accepted_sequence = response.accepted_sequence;
@@ -444,21 +473,6 @@ fn event_follows_snapshot_barrier(frame: &v1::Envelope, accepted_sequence: u64) 
     matches!(&frame.payload, Some(Payload::Event(_))) && frame.sequence > accepted_sequence
 }
 
-fn read_until_response(
-    reader: &mut impl Read,
-    request_id: u64,
-) -> Result<Vec<v1::Envelope>, String> {
-    let (response, buffered) = read_until_response_with_value(reader, request_id)?;
-    if response.ok {
-        Ok(buffered)
-    } else {
-        Err(format!(
-            "{}: {}",
-            response.error_code, response.display_message
-        ))
-    }
-}
-
 fn read_until_response_with_value(
     reader: &mut impl Read,
     request_id: u64,
@@ -485,6 +499,7 @@ fn read_protocol_stream(
     server_identity: &mut String,
     channel: &TerminalEventChannel,
     client: &Arc<TerminalClient>,
+    connected_at: &mut Option<Instant>,
 ) -> Result<(), String> {
     let mut resync_request_id = None;
     // Terminal payload the host has already reserved credit for and this run
@@ -509,7 +524,7 @@ fn read_protocol_stream(
                 if !response.ok {
                     return Err(format!("resync failed: {}", response.display_message));
                 }
-                let protocol_snapshot = response.snapshot.ok_or("resync omitted snapshot")?;
+                let mut protocol_snapshot = response.snapshot.ok_or("resync omitted snapshot")?;
                 let snapshot_identity = protocol_snapshot.server_identity.clone();
                 if snapshot_identity != *server_identity
                     && !adopt_started_server(client, server_identity, &snapshot_identity)
@@ -517,6 +532,7 @@ fn read_protocol_stream(
                     return Err("tmux server changed during resync".into());
                 }
                 let generation = protocol_snapshot.generation;
+                let agents = protocol_snapshot.agents.take();
                 send_protocol_event(
                     channel,
                     response.accepted_sequence,
@@ -528,6 +544,7 @@ fn read_protocol_stream(
                         authoritative: true,
                     },
                 )?;
+                send_agent_snapshot(channel, client, response.accepted_sequence, agents)?;
                 super::forfeit_delivery_charge(client, std::mem::take(&mut quarantined_charge))?;
                 // The barrier is the new watermark, and adopting it verbatim is
                 // what makes the first event after it validate. The host's
@@ -554,6 +571,18 @@ fn read_protocol_stream(
                         detail: None,
                     },
                 );
+                continue;
+            }
+            // A refused attach ends the connection, as it did when the
+            // handshake waited for this answer.
+            if frame.request_id == ATTACH_REQUEST_ID {
+                if !response.ok {
+                    return Err(format!(
+                        "{}: {}",
+                        response.error_code, response.display_message
+                    ));
+                }
+                connected_at.get_or_insert_with(Instant::now);
                 continue;
             }
             if let Some(waiter) = client.pending.lock().unwrap().remove(&frame.request_id) {
@@ -761,7 +790,7 @@ fn process_event(
             },
         )?,
         v1::EventKind::TopologySnapshot => {
-            let value = event
+            let mut value = event
                 .snapshot
                 .ok_or("topology snapshot event omitted snapshot")?;
             let server_identity = value.server_identity.clone();
@@ -780,7 +809,7 @@ fn process_event(
                 );
             }
             let generation = value.generation;
-            let agent_snapshot = value.agents.clone();
+            let agent_snapshot = value.agents.take();
             send_protocol_event(
                 channel,
                 event_sequence,
@@ -792,24 +821,7 @@ fn process_event(
                     authoritative: false,
                 },
             )?;
-            if let Some(agent_snapshot) = agent_snapshot {
-                let host_profile_id = client.host_profile_id.lock().unwrap().clone();
-                let payload = serde_json::to_vec(&super::agent::with_connection_epoch(
-                    super::agent::snapshot_json(&agent_snapshot, &host_profile_id),
-                    client.terminal_epoch.load(Ordering::Acquire),
-                ))
-                .map_err(|error| error.to_string())?;
-                // The second frame of one host event: the topology frame above
-                // already delivered the sequence they share.
-                send_protocol_event(
-                    channel,
-                    event_sequence,
-                    TerminalEvent::AgentService {
-                        scope: AGENT_SNAPSHOT_SCOPE.into(),
-                        payload,
-                    },
-                )?;
-            }
+            send_agent_snapshot(channel, client, event_sequence, agent_snapshot)?;
         }
         v1::EventKind::TopologyDirty => send_protocol_event(
             channel,
@@ -1062,6 +1074,31 @@ fn process_event(
         scoped_seed = None;
     }
     Ok((frame.sequence, scoped_seed))
+}
+
+/// Paired with the topology frame at the same sequence. The frame encoder
+/// stamps the agent snapshot zero because the topology spent that sequence.
+fn send_agent_snapshot(
+    channel: &TerminalEventChannel,
+    client: &TerminalClient,
+    sequence: u64,
+    agents: Option<v1::AgentSnapshot>,
+) -> Result<(), String> {
+    let Some(agents) = agents else { return Ok(()) };
+    let host_profile_id = client.host_profile_id.lock().unwrap().clone();
+    let payload = serde_json::to_vec(&super::agent::with_connection_epoch(
+        super::agent::snapshot_json(&agents, &host_profile_id),
+        client.terminal_epoch.load(Ordering::Acquire),
+    ))
+    .map_err(|error| error.to_string())?;
+    send_protocol_event(
+        channel,
+        sequence,
+        TerminalEvent::AgentService {
+            scope: AGENT_SNAPSHOT_SCOPE.into(),
+            payload,
+        },
+    )
 }
 
 fn send_protocol_event(

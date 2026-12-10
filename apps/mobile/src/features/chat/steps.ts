@@ -48,22 +48,28 @@ export function isDrawn(item: ChatItem, turn: ChatTurnState): boolean {
   }
 }
 
-/** Where the run of steps at the end of `items` starts: after the newest message, reply text or notice. */
+/**
+ * Where the newest steps start: after the newest message, reply text or
+ * notice. A message queued while a step runs does not end them: the agent is
+ * still on the one before it (desktop `steps_start`).
+ */
 export function trailingRunStart(items: readonly ChatItem[]): number {
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (!isStep(items[index]!)) return index + 1;
+    const item = items[index]!;
+    if (!isStep(item) && !item.queued) return index + 1;
   }
   return 0;
 }
 
 /**
  * How many steps a turn in progress has drawn since its newest message, reply
- * text or notice: what the status line and the newest group's line both count.
+ * text or notice, a queued message aside: what the status line counts.
  */
 export function stepsSoFar(items: readonly ChatItem[], turn: ChatTurnState): number {
   let steps = 0;
   for (let index = trailingRunStart(items); index < items.length; index += 1) {
-    if (isDrawn(items[index]!, turn)) steps += 1;
+    const item = items[index]!;
+    if (isStep(item) && isDrawn(item, turn)) steps += 1;
   }
   return steps;
 }
@@ -101,16 +107,31 @@ export interface StepsLine {
   /** Lines added and removed by the edits that did not fail. */
   added: number;
   removed: number;
+  /** The files the edits named, each once, in the order they were first edited. */
+  files: string[];
   /** The whole line for a screen reader. */
   label: string;
 }
 
+/** How long a thought took in milliseconds, when this phone watched it stream. */
+export type ThoughtFor = (item: ChatItem) => number | undefined;
+
+const UNTIMED: ThoughtFor = () => undefined;
+
+/** "Thought for 8s" for a thought this phone watched stream (at least a second), else "Thought". */
+export function thoughtLabel(tookMillis: number | undefined): string {
+  return tookMillis === undefined ? "Thought" : `Thought for ${elapsed(Math.max(tookMillis, 1000))}`;
+}
+
 /**
- * The counts by kind, in the desktop's words. The phone does not time
- * thoughts, so thinking is "thought" or "thought N times".
+ * The counts by kind, in the desktop's words. Thinking leads: "thought for
+ * 8s" when this phone watched every thought stream, else "thought" or
+ * "thought N times".
  */
-export function stepsCounts(steps: readonly ChatItem[]): { counts: string; failed: number; added: number; removed: number } {
+export function stepsCounts(steps: readonly ChatItem[], thoughtFor: ThoughtFor = UNTIMED): { counts: string; failed: number; added: number; removed: number; files: string[] } {
   let thoughts = 0;
+  let thinking = 0;
+  let timed = true;
   let failed = 0;
   let added = 0;
   let removed = 0;
@@ -122,6 +143,9 @@ export function stepsCounts(steps: readonly ChatItem[]): { counts: string; faile
     const tool = item.tool;
     if (!tool) {
       thoughts += 1;
+      const took = thoughtFor(item);
+      if (took === undefined) timed = false;
+      else thinking += took;
       continue;
     }
     const didFail = tool.status === ChatToolStatus.FAILED;
@@ -138,7 +162,8 @@ export function stepsCounts(steps: readonly ChatItem[]): { counts: string; faile
     byKind[kindSlot(tool.kind)]! += 1;
   }
   const parts: string[] = [];
-  if (thoughts === 1) parts.push("thought");
+  if (thoughts > 0 && timed) parts.push(`thought for ${elapsed(Math.max(thinking, 1000))}`);
+  else if (thoughts === 1) parts.push("thought");
   else if (thoughts > 1) parts.push(`thought ${thoughts} times`);
   ["read", "ran", "searched", "fetched", "called"].forEach((verb, slot) => {
     if (byKind[slot]! > 0) parts.push(`${verb} ${byKind[slot]}`);
@@ -150,7 +175,7 @@ export function stepsCounts(steps: readonly ChatItem[]): { counts: string; faile
   else if (files.size > 1) parts.push(`edited ${files.size} files`);
   else if (pathlessEdits > 0) parts.push(`edited ${pathlessEdits}`);
   if (byKind[6]! > 0) parts.push(`${byKind[6]} other`);
-  return { counts: parts.join(" · "), failed, added, removed };
+  return { counts: parts.join(" · "), failed, added, removed, files: [...files] };
 }
 
 function kindSlot(kind: ChatToolKind): number {
@@ -173,12 +198,22 @@ function kindSlot(kind: ChatToolKind): number {
 }
 
 /** The line of a group of `steps`; `live` while its turn still adds to them. */
-export function stepsLine(steps: readonly ChatItem[], live: boolean): StepsLine {
-  const said = stepsCounts(steps);
+export function stepsLine(steps: readonly ChatItem[], live: boolean, thoughtFor: ThoughtFor = UNTIMED): StepsLine {
+  const said = stepsCounts(steps, thoughtFor);
   const title = stepsLabel(steps.length, live);
   const failed = said.failed > 0 ? `${said.failed} failed` : "";
   const counts = live ? "" : said.counts;
-  return { title, counts, failed, added: said.added, removed: said.removed, label: [title, failed, counts].filter(Boolean).join(", ") };
+  return { title, counts, failed, added: said.added, removed: said.removed, files: said.files, label: [title, failed, counts].filter(Boolean).join(", ") };
+}
+
+/**
+ * The names a closed group's chips show for its edited `files`, as the
+ * desktop's do: up to three, and past three the first two and a count of
+ * the rest.
+ */
+export function stepsChips(files: readonly string[]): { names: string[]; rest: number | undefined } {
+  const name = (path: string) => path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1) || path;
+  return files.length <= 3 ? { names: files.map(name), rest: undefined } : { names: files.slice(0, 2).map(name), rest: files.length - 2 };
 }
 
 /**
@@ -243,7 +278,10 @@ export function toolRowText(tool: ChatTool): ToolRowText {
   if (tool.kind === ChatToolKind.EDIT && !failed && (tool.added > 0 || tool.removed > 0)) {
     return { ...row, outcome: `+${tool.added} −${tool.removed}`, tone: "ok", lines: { added: tool.added, removed: tool.removed } };
   }
-  if (running) return { ...row, outcome: tool.background ? "in background" : tool.resultSummary || "running", tone: "working" };
+  if (running) {
+    const outcome = tool.background && subagent ? "in background" : tool.resultSummary || (tool.background ? "in background" : "running");
+    return { ...row, outcome, tone: "working" };
+  }
   if (failed) return { ...row, outcome: tool.resultSummary || "failed", tone: "failed" };
   return { ...row, outcome: tool.resultSummary || "done", tone: "ok" };
 }

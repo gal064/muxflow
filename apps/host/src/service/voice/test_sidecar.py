@@ -72,14 +72,66 @@ class SidecarTests(unittest.TestCase):
                 model.write(b"gguf")
                 model.flush()
                 recognizer = sidecar.Recognizer()
-                self.assertGreaterEqual(recognizer.load({"model": model.name}), 0)
-                self.assertEqual(recognizer.load({"model": model.name}), 0)
+                self.assertGreaterEqual(recognizer.load(model.name), 0)
+                self.assertEqual(recognizer.load(model.name), 0)
                 pcm = array.array("f", [0.25, -0.25]).tobytes()
                 text, _millis = recognizer.transcribe(16_000, pcm)
                 self.assertEqual(text, "hello world")
                 self.assertEqual(
                     calls[-1][1], {"language": "en", "timestamps": "none"}
                 )
+        finally:
+            if previous is None:
+                sys.modules.pop("transcribe_cpp", None)
+            else:
+                sys.modules["transcribe_cpp"] = previous
+
+    def test_recognizer_keeps_the_partial_transcript_when_decoding_hits_its_budget(self):
+        class FakeOutputTruncated(Exception):
+            def __init__(self, partial_result):
+                super().__init__("generation budget reached")
+                self.partial_result = partial_result
+
+        outcomes = [
+            FakeOutputTruncated(types.SimpleNamespace(text=" first words ")),
+            FakeOutputTruncated(None),
+        ]
+
+        class FakeSession:
+            def run(self, _samples, **_options):
+                raise outcomes.pop(0)
+
+            def close(self):
+                pass
+
+        class FakeModel:
+            def __init__(self, _path, backend):
+                self.capabilities = types.SimpleNamespace(
+                    native_sample_rate=16_000, languages=("en",)
+                )
+
+            def session(self, n_threads):
+                return FakeSession()
+
+            def close(self):
+                pass
+
+        previous = sys.modules.get("transcribe_cpp")
+        sys.modules["transcribe_cpp"] = types.SimpleNamespace(
+            Model=FakeModel, OutputTruncated=FakeOutputTruncated
+        )
+        try:
+            with tempfile.NamedTemporaryFile() as model:
+                model.write(b"gguf")
+                model.flush()
+                recognizer = sidecar.Recognizer()
+                recognizer.load(model.name)
+                pcm = array.array("f", [0.25, -0.25]).tobytes()
+                text, _millis = recognizer.transcribe(16_000, pcm)
+                self.assertEqual(text, "first words")
+                with self.assertRaises(sidecar.Refusal) as raised:
+                    recognizer.transcribe(16_000, pcm)
+                self.assertEqual(raised.exception.cls, "internal")
         finally:
             if previous is None:
                 sys.modules.pop("transcribe_cpp", None)
@@ -113,7 +165,7 @@ class SidecarTests(unittest.TestCase):
                 model.write(b"gguf")
                 model.flush()
                 with self.assertRaises(sidecar.Refusal) as raised:
-                    sidecar.Recognizer().load({"model": model.name})
+                    sidecar.Recognizer().load(model.name)
                 self.assertEqual(raised.exception.cls, "internal")
                 self.assertIn("runtime failed to load", str(raised.exception))
         finally:
@@ -122,35 +174,126 @@ class SidecarTests(unittest.TestCase):
             else:
                 sys.modules["transcribe_cpp"] = previous
 
-    def test_provision_downloads_verifies_and_installs_one_gguf(self):
-        payload = b"unified-model"
+    def test_speaker_loads_the_voice_once_and_encodes_one_mp3(self):
+        calls = []
+
+        class FakeVoice:
+            config = types.SimpleNamespace(sample_rate=22_050)
+
+            def synthesize(self, text):
+                calls.append(("synthesize", text))
+                return [types.SimpleNamespace(audio_int16_bytes=b"\x01\x00"), types.SimpleNamespace(audio_int16_bytes=b"\x02\x00")]
+
+        class FakePiperVoice:
+            @staticmethod
+            def load(path):
+                calls.append(("load", path))
+                return FakeVoice()
+
+        class FakeEncoder:
+            def __init__(self):
+                self.settings = {}
+
+            def set_bit_rate(self, value):
+                self.settings["bit_rate"] = value
+
+            def set_in_sample_rate(self, value):
+                self.settings["in_sample_rate"] = value
+
+            def set_channels(self, value):
+                self.settings["channels"] = value
+
+            def set_quality(self, value):
+                self.settings["quality"] = value
+                calls.append(("encoder", dict(self.settings)))
+
+            def encode(self, pcm):
+                calls.append(("encode", pcm))
+                return b"mp3"
+
+            def flush(self):
+                return b"-end"
+
+        fakes = {
+            "piper_tts": types.SimpleNamespace(PiperVoice=FakePiperVoice),
+            "lameenc": types.SimpleNamespace(Encoder=FakeEncoder),
+        }
+        previous = {name: sys.modules.get(name) for name in fakes}
+        sys.modules.update(fakes)
+        try:
+            with tempfile.NamedTemporaryFile() as voice:
+                voice.write(b"onnx")
+                voice.flush()
+                speaker = sidecar.Speaker()
+                with self.assertRaises(sidecar.Refusal):
+                    speaker.speak("before load")
+                self.assertGreaterEqual(speaker.load(voice.name), 0)
+                self.assertEqual(speaker.load(voice.name), 0)
+                self.assertEqual(speaker.speak("Hello there."), b"mp3-end")
+                self.assertEqual(
+                    calls,
+                    [
+                        ("load", voice.name),
+                        ("synthesize", "Hello there."),
+                        ("encoder", {"bit_rate": 48, "in_sample_rate": 22_050, "channels": 1, "quality": 5}),
+                        ("encode", b"\x01\x00\x02\x00"),
+                    ],
+                )
+        finally:
+            for name, module in previous.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+
+    def test_provision_installs_every_model_and_reports_one_progress_total(self):
+        gguf, onnx, config = b"unified-model", b"voice-weights", b"{}"
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
             served = root_path / "served"
             served.mkdir()
-            (served / "model.gguf").write_bytes(payload)
+            for name, payload in (("model.gguf", gguf), ("voice.onnx", onnx), ("voice.onnx.json", config)):
+                (served / name).write_bytes(payload)
             handler = functools.partial(_QuietHandler, directory=served)
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+
+            def pinned(name, payload):
+                return {
+                    "url": f"{base}/{name}",
+                    "filename": name,
+                    "size": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+
             try:
-                model_dir = root_path / "models" / "unified"
-                marker = "url\nrevision\n13\ndigest\n"
+                models = root_path / "models"
                 provisioner = _ProgressProvisioner()
                 provisioner.run(
                     {
-                        "model_dir": str(model_dir),
-                        "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
-                        "filename": "model.gguf",
-                        "size": len(payload),
-                        "sha256": hashlib.sha256(payload).hexdigest(),
-                        "marker": marker,
+                        "root": str(models),
+                        "models": [
+                            {"dir": str(models / "stt"), "marker": "stt\n", "files": [pinned("model.gguf", gguf)]},
+                            {
+                                "dir": str(models / "tts"),
+                                "marker": "tts\n",
+                                "files": [pinned("voice.onnx", onnx), pinned("voice.onnx.json", config)],
+                            },
+                        ],
                     },
                     7,
                 )
-                self.assertEqual((model_dir / "model.gguf").read_bytes(), payload)
-                self.assertEqual((model_dir / ".complete").read_text(), marker)
-                self.assertEqual(provisioner.events[-1][0], "verifying")
+                self.assertEqual((models / "stt" / "model.gguf").read_bytes(), gguf)
+                self.assertEqual((models / "tts" / "voice.onnx").read_bytes(), onnx)
+                self.assertEqual((models / "tts" / "voice.onnx.json").read_bytes(), config)
+                self.assertEqual((models / "stt" / ".complete").read_text(), "stt\n")
+                self.assertEqual((models / "tts" / ".complete").read_text(), "tts\n")
+                total = len(gguf) + len(onnx) + len(config)
+                self.assertTrue(all(event[2] == total for event in provisioner.events))
+                self.assertEqual(provisioner.events[-1], ("verifying", total, total))
+                self.assertEqual(list(models.glob(".partial-*")), [])
             finally:
                 server.shutdown()
                 thread.join()
@@ -172,13 +315,22 @@ class SidecarTests(unittest.TestCase):
                 with self.assertRaisesRegex(sidecar.Refusal, "checksum mismatch"):
                     provisioner.run(
                         {
-                            "model_dir": str(root_path / "models" / "unified"),
-                            "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
-                            "filename": "model.gguf",
-                            "size": len(payload),
-                            "sha256": "0" * 64,
-                            "marker": "unused",
-                        },
+                        "root": str(root_path / "models"),
+                        "models": [
+                            {
+                                "dir": str(root_path / "models" / "unified"),
+                                "marker": "unused",
+                                "files": [
+                                    {
+                                        "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
+                                        "filename": "model.gguf",
+                                        "size": len(payload),
+                                        "sha256": "0" * 64,
+                                    }
+                                ],
+                            }
+                        ],
+                    },
                         8,
                     )
                 self.assertEqual(list((root_path / "models").glob(".partial-*")), [])
@@ -203,13 +355,22 @@ class SidecarTests(unittest.TestCase):
                 with self.assertRaisesRegex(sidecar.Refusal, "download size changed"):
                     provisioner.run(
                         {
-                            "model_dir": str(root_path / "models" / "unified"),
-                            "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
-                            "filename": "model.gguf",
-                            "size": len(payload) + 1,
-                            "sha256": hashlib.sha256(payload).hexdigest(),
-                            "marker": "unused",
-                        },
+                        "root": str(root_path / "models"),
+                        "models": [
+                            {
+                                "dir": str(root_path / "models" / "unified"),
+                                "marker": "unused",
+                                "files": [
+                                    {
+                                        "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
+                                        "filename": "model.gguf",
+                                        "size": len(payload) + 1,
+                                        "sha256": hashlib.sha256(payload).hexdigest(),
+                                    }
+                                ],
+                            }
+                        ],
+                    },
                         9,
                     )
                 self.assertEqual(list((root_path / "models").glob(".partial-*")), [])
@@ -235,13 +396,22 @@ class SidecarTests(unittest.TestCase):
                 with self.assertRaisesRegex(sidecar.Refusal, "provision cancelled"):
                     provisioner.run(
                         {
-                            "model_dir": str(model_dir),
-                            "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
-                            "filename": "model.gguf",
-                            "size": len(payload),
-                            "sha256": hashlib.sha256(payload).hexdigest(),
-                            "marker": "unused",
-                        },
+                        "root": str(root_path / "models"),
+                        "models": [
+                            {
+                                "dir": str(model_dir),
+                                "marker": "unused",
+                                "files": [
+                                    {
+                                        "url": f"http://127.0.0.1:{server.server_port}/model.gguf",
+                                        "filename": "model.gguf",
+                                        "size": len(payload),
+                                        "sha256": hashlib.sha256(payload).hexdigest(),
+                                    }
+                                ],
+                            }
+                        ],
+                    },
                         10,
                     )
                 self.assertFalse((model_dir / ".complete").exists())
@@ -264,13 +434,22 @@ class SidecarTests(unittest.TestCase):
                 with self.assertRaises(sidecar.Refusal) as raised:
                     provisioner.run(
                         {
-                            "model_dir": str(models / "unified"),
-                            "url": "http://127.0.0.1:1/not-used",
-                            "filename": "model.gguf",
-                            "size": 1,
-                            "sha256": "0" * 64,
-                            "marker": "unused",
-                        },
+                        "root": str(root_path / "models"),
+                        "models": [
+                            {
+                                "dir": str(models / "unified"),
+                                "marker": "unused",
+                                "files": [
+                                    {
+                                        "url": "http://127.0.0.1:1/not-used",
+                                        "filename": "model.gguf",
+                                        "size": 1,
+                                        "sha256": "0" * 64,
+                                    }
+                                ],
+                            }
+                        ],
+                    },
                         11,
                     )
                 self.assertEqual(raised.exception.cls, "busy")

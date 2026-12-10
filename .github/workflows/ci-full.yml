@@ -1,22 +1,30 @@
 # The macOS tests, too slow and too exposed to hosted macOS capacity for the
 # merge gate in ci.yml. They run with a release (release.yml calls this after
-# its macOS package, and publishing waits for them) or by hand from the Actions
-# tab. The packages' launch smokes run in release.yml, on the packages
-# themselves.
+# its macOS package, and publishing waits for them), nightly on main, or by hand
+# from the Actions tab. The packages' launch smokes run in release.yml, on the
+# packages themselves.
+#
+# The nightly run is what makes the release's run fast: a tag can read only
+# the caches main saved, and nothing else on main builds for macOS. Without it
+# every release compiled the whole workspace cold, twice (Clippy and tests),
+# for about 40 minutes. It also reports a macOS-only break the day it lands
+# rather than at the next release. Its macos-package job does the same for
+# release.yml's package build.
 name: ci-full
 
 on:
   workflow_call:
   workflow_dispatch:
+  schedule:
+    - cron: '23 6 * * *'
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  # Nothing saves a Rust cache these jobs could read (only main runs do), so
-  # each build starts cold; incremental files would only cost time.
-  CARGO_INCREMENTAL: '0'
+  # The vendor/ crates' build output; see .github/scripts/vendor-build-cache.sh.
+  VENDOR_BUILD_STORE: ${{ github.workspace }}/.cache/vendor-build
 
 jobs:
   # The macOS-only code paths (notifications, NSWorkspace, /private/var and
@@ -24,14 +32,77 @@ jobs:
   macos:
     runs-on: macos-15
     timeout-minutes: 60
+    # Job-level, not workflow-level: macos-package's cache key must not see
+    # them. Our crates unoptimized, the dependencies at opt-level 3, and room
+    # for the larger unoptimized futures: as in ci.yml's rust-test, which says why.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUST_MIN_STACK: '8388608'
     steps:
       - uses: actions/checkout@v4
       - run: brew install tmux
       - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Bump to drop every saved Rust cache at once.
+          prefix-key: v1-rust
+          # A vendor/ change needs a new cache to keep the new build output.
+          key: vendor-${{ hashFiles('vendor/**') }}
+          cache-directories: ${{ env.VENDOR_BUILD_STORE }}
+          # Only main saves (the nightly run); releases and branches read it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.152
+      - name: Restore the vendor crates' build output
+        run: .github/scripts/vendor-build-cache.sh restore
       - name: Rust lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Rust tests
         run: cargo nextest run --locked --workspace --all-targets --profile ci
+      - name: Report flaky tests
+        if: ${{ !cancelled() }}
+        run: .github/scripts/report-flaky-tests.sh target/nextest/ci/junit.xml
+      - name: Keep the vendor crates' build output
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: .github/scripts/vendor-build-cache.sh save
+
+  # Builds the macOS package unsigned, nightly on main, to keep the Rust cache
+  # of release.yml's macos job warm: a tag reads only what main saved, and
+  # without this every release compiled the package cold (16-20 minutes). It
+  # also catches a packaging break before a release does. Skipped when a
+  # release calls this workflow, since the release builds the package itself.
+  # Keep the env and the rust-cache inputs identical to release.yml's macos job.
+  macos-package:
+    if: github.ref_type == 'branch'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/work/cache/release-target/macos
+      VENDOR_BUILD_PROFILE: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: v1-rust
+          # shared-key replaces the job id and `key`, so it carries the vendor/ hash.
+          shared-key: macos-package-vendor-${{ hashFiles('vendor/**') }}
+          workspaces: ". -> tmp/work/cache/release-target/macos"
+          cache-directories: ${{ env.VENDOR_BUILD_STORE }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Restore the vendor crates' build output
+        run: .github/scripts/vendor-build-cache.sh restore
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+        with:
+          tool: cargo-about@0.9.3
+      - uses: astral-sh/setup-uv@v10.2.0
+      - name: Build the package (ad-hoc signed)
+        run: release/macos/build-package.sh
+      - name: Keep the vendor crates' build output
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: .github/scripts/vendor-build-cache.sh save

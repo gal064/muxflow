@@ -235,10 +235,32 @@ pub struct ShellPreferences {
     /// `None` is not written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_times: Option<Vec<String>>,
+    /// Present for a custom Snooze menu saved after the defaults expanded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_times_custom: Option<bool>,
     /// What ⌘1–9 jumps to. `None` is "never set": workspaces. GPUI only, so
     /// left out of the frontend's contract as `snooze_times` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number_keys: Option<NumberKeys>,
+    /// Where the Files tree starts inside a Git repository. `None` is "never
+    /// set": the repository root. GPUI only, as `number_keys` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explorer_root: Option<ExplorerRoot>,
+    /// Whether Files shows Git-ignored entries when it opens a root. `None` is
+    /// "never set": hidden. GPUI only, as `number_keys` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explorer_show_ignored: Option<bool>,
+}
+
+/// Where the Files tree starts when the pane is inside a Git repository.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ExplorerRoot {
+    /// The repository's top level, whatever directory the pane is in.
+    #[default]
+    Repository,
+    /// The pane's own working directory.
+    WorkingDirectory,
 }
 
 /// What ⌘1–9 select: the sidebar's workspaces, or its agents in list order.
@@ -804,7 +826,10 @@ mod tests {
                     scale_factor_milli: Some(2_000),
                 }),
                 snooze_times: Some(vec!["30m".into(), "tomorrow 08:30".into()]),
+                snooze_times_custom: Some(true),
                 number_keys: Some(NumberKeys::Agents),
+                explorer_root: Some(ExplorerRoot::WorkingDirectory),
+                explorer_show_ignored: Some(true),
             },
             commands: CommandPreferences {
                 shortcut_overrides: HashMap::from([("window.new".into(), Some("Ctrl+T".into()))]),
