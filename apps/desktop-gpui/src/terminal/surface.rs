@@ -390,11 +390,11 @@ impl TerminalSurface {
     /// the pane's chat is not mounted here.
     pub fn swap_pane_to_terminal(&self, pane_id: &str, cx: &mut App) -> bool {
         for mounted in &self.panes {
-            if let Mount::Chat(pane) = &mounted.pane {
-                if mounted.id.as_ref() == pane_id {
-                    pane.update(cx, |pane, cx| pane.to_terminal(cx));
-                    return true;
-                }
+            if let Mount::Chat(pane) = &mounted.pane
+                && mounted.id.as_ref() == pane_id
+            {
+                pane.update(cx, |pane, cx| pane.to_terminal(cx));
+                return true;
             }
         }
         false
