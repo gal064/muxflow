@@ -1298,7 +1298,10 @@ impl Render for TerminalSurface {
                         .when(bottom, |frame| {
                             frame.child(self.divider_handle(mounted, Axis::Vertical, cx))
                         })
-                        .when_some(view_toggle(mounted, self.target.as_ref(), cx), |frame, pill| frame.child(pill))
+                        .when_some(
+                            view_toggle(mounted, self.target.as_ref(), cx),
+                            |frame, pill| frame.child(pill),
+                        )
                 })
                 .collect()
         });
@@ -1427,7 +1430,7 @@ fn view_toggle(
     let (label, left, chat) = match &mounted.pane {
         Mount::Chat(pane) => ("Terminal", true, Some(pane.clone())),
         Mount::Terminal(_) if !chat::agent_can_chat_in_pane(&profile_id, &pane_id, cx) => {
-            return None
+            return None;
         }
         Mount::Terminal(_) => ("Chat", false, None),
     };
@@ -1449,11 +1452,9 @@ fn view_toggle(
         .text_color(palette.chrome_dim)
         .text_size(ui(theme::metrics::TYPE_META))
         .child(label)
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-            match &chat {
-                Some(pane) => pane.update(cx, |pane, cx| pane.to_terminal(cx)),
-                None => chat::to_chat(&profile_id, &server, &pane_id, cx),
-            }
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| match &chat {
+            Some(pane) => pane.update(cx, |pane, cx| pane.to_terminal(cx)),
+            None => chat::to_chat(&profile_id, &server, &pane_id, cx),
         }));
     Some(pill.into_any_element())
 }

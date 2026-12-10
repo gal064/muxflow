@@ -185,7 +185,11 @@ pub(crate) fn agent_hooked(event: &v1::AgentHookEvent, active_server_identity: &
     // A pane the swap left as a terminal keeps its note of the session its
     // agent is on whatever agent mode says, so that a later swap to chat
     // starts there even after the agent cleared or resumed into another.
-    if payload.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("SessionStart") {
+    if payload
+        .get("hook_event_name")
+        .and_then(serde_json::Value::as_str)
+        == Some("SessionStart")
+    {
         let session = if event.native_session_id.is_empty() {
             payload
                 .get("session_id")
@@ -794,7 +798,8 @@ fn note_terminal_session(pane_id: &str, session: &str) {
     if session.is_empty() {
         return;
     }
-    let held = pane::read(pane_id).is_some_and(|tag| tag.adapter.is_empty() && !tag.terminal.is_empty());
+    let held =
+        pane::read(pane_id).is_some_and(|tag| tag.adapter.is_empty() && !tag.terminal.is_empty());
     if held {
         let _ = pane::set(pane_id, &[(pane::TERMINAL, session)]);
     }
@@ -880,7 +885,9 @@ pub(crate) fn to_terminal(key: &PaneKey, runtime: &ChatRuntime) -> Result<(), Ch
     }
     let arguments = provider.terminal_options(&options);
     let argv = provider.interactive_command(&tag.launch, &arguments, &session);
-    let helper = std::env::current_exe().ok().filter(|helper| helper.is_file());
+    let helper = std::env::current_exe()
+        .ok()
+        .filter(|helper| helper.is_file());
     let line = match (&helper, &environment_path) {
         (Some(helper), Some(environment)) => {
             pane::interactive_line(Some(helper), Some(environment.as_path()), &argv)
@@ -957,7 +964,9 @@ pub(crate) fn to_chat(key: &PaneKey, runtime: &ChatRuntime) -> Result<(), ChatEr
     } else if launch.resume == Resume::Fresh {
         launch.resume = Resume::Latest;
     }
-    if let Err(error) = replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", || Ok(())) {
+    if let Err(error) = replace(&key.pane_id, provider.as_ref(), &agent, &launch, "", || {
+        Ok(())
+    }) {
         return Err(ChatError::new(
             "chat_start_failed",
             match error.downcast_ref::<&'static str>().copied() {
