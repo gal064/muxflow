@@ -9,8 +9,8 @@
 //!
 //! The mouse is this feature's while the program does not read it, on a press
 //! that forces a local selection when it does, and on a link-modifier press
-//! over a link either way (see [`super`]). The scrollbar sits in the strip the
-//! client size already leaves free, `CellMetrics::scrollbar_width`.
+//! over a link either way (see [`super`]). The scrollbar is an overlay over
+//! the grid's right edge; the grid runs full-bleed to the surface.
 
 mod buffer;
 mod find;
