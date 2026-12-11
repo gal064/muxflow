@@ -467,10 +467,9 @@ impl Element for TerminalElement {
                 paint_spans(&entry.spec, y, cell_h);
             }
             let band_top = origin.y + cell_h * grid.rows as f32;
-            if band_top < bounds.bottom() {
-                if let Some(entry) = cache_ref.rows.iter().take(grid.rows).flatten().last() {
-                    paint_spans(&entry.spec, band_top, bounds.bottom() - band_top);
-                }
+            let last_row = cache_ref.rows.iter().take(grid.rows).flatten().last();
+            if let Some(entry) = last_row.filter(|_| band_top < bounds.bottom()) {
+                paint_spans(&entry.spec, band_top, bounds.bottom() - band_top);
             }
             for (row, entry) in cache_ref.rows.iter().enumerate().take(grid.rows) {
                 let Some(entry) = entry else {
