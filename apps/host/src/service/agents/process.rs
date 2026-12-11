@@ -350,7 +350,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect_proc_tree(&root, 10).unwrap().id(), "claude-code");
+        // A dead pane has no process; pid 0 is not one to look beneath.
+        fs::create_dir_all(root.join("0/task/0")).unwrap();
+        fs::write(root.join("0/cmdline"), b"kernel\0").unwrap();
+        fs::write(root.join("0/task/0/children"), b"11").unwrap();
+        assert!(detect_proc_tree(&root, 0).is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_process_tree_of_a_dead_pane_is_none() {
+        assert!(detect_darwin_tree(0).is_none());
     }
 
     /// Writes a fake `/proc` chain: each entry's parent is the next entry.
