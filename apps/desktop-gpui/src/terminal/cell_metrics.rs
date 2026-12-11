@@ -17,9 +17,9 @@ pub struct BoxChrome {
     pub scrollbar: f32,
 }
 
-/// xterm reserves this on the right whenever there is scrollback, and the
-/// client size has always been computed with it. The scrollbar T3.5 paints
-/// lives in this strip, so the column count stays what tmux already has.
+/// The overlay scrollbar's width, drawn over the grid's right edge. The grid
+/// runs full-bleed to the surface, so the client size no longer reserves a
+/// strip for it: the thumb rides above the last column.
 pub const SCROLLBAR_WIDTH: f32 = 14.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

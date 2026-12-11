@@ -188,6 +188,7 @@ struct GridFrame {
     cursor: Option<(CursorSpec, Option<ShapedLine>)>,
     cursor_color: Hsla,
     preedit: Option<PreeditFrame>,
+    columns: usize,
     rows: usize,
     rendered_rows: usize,
     stats: CacheStats,
@@ -324,7 +325,7 @@ impl Element for TerminalElement {
         // Before reading the grid: anything written after this raises the flag
         // again and wakes the pane, so no update can fall between.
         terminal.take_dirty();
-        let (rows_to_shape, cursor, preedit, rows) = {
+        let (rows_to_shape, cursor, preedit, rows, columns) = {
             let mut term = terminal.lock();
             let rows = term.screen_lines();
             let columns = term.columns();
@@ -352,7 +353,7 @@ impl Element for TerminalElement {
                 let visible = visible_grid(bounds, cell, window.scale_factor());
                 grid::preedit_spec(&term, &grid_palette, text, visible)
             });
-            (specs, cursor, preedit, rows)
+            (specs, cursor, preedit, rows, columns)
         };
 
         let rendered_rows = rows_to_shape.len();
@@ -395,6 +396,7 @@ impl Element for TerminalElement {
                 cursor,
                 cursor_color: hsla(grid_palette.cursor),
                 preedit,
+                columns,
                 rows,
                 rendered_rows,
                 stats,
@@ -440,19 +442,34 @@ impl Element for TerminalElement {
         }));
         let cache_ref = cache.borrow();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            // The grid floors to whole cells, leaving a sub-cell band of the
+            // pane's background right of the last column and below the last
+            // row. A full-bleed canvas blends that remainder with the edge
+            // cells' own backgrounds.
+            let mut paint_spans = |spec: &RowSpec, y: Pixels, height: Pixels| {
+                for span in &spec.bg {
+                    let left = origin.x + cell_w * span.start as f32;
+                    let mut width = cell_w * (span.end - span.start) as f32;
+                    if span.end >= grid.columns {
+                        width = bounds.right() - left;
+                    }
+                    window.paint_quad(fill(
+                        Bounds::new(point(left, y), size(width, height)),
+                        hsla(span.color),
+                    ));
+                }
+            };
             for (row, entry) in cache_ref.rows.iter().enumerate().take(grid.rows) {
                 let Some(entry) = entry else {
                     continue;
                 };
                 let y = origin.y + cell_h * row as f32;
-                for span in &entry.spec.bg {
-                    let left = origin.x + cell_w * span.start as f32;
-                    let width = cell_w * (span.end - span.start) as f32;
-                    window.paint_quad(fill(
-                        Bounds::new(point(left, y), size(width, cell_h)),
-                        hsla(span.color),
-                    ));
-                }
+                paint_spans(&entry.spec, y, cell_h);
+            }
+            let band_top = origin.y + cell_h * grid.rows as f32;
+            let last_row = cache_ref.rows.iter().take(grid.rows).flatten().last();
+            if let Some(entry) = last_row.filter(|_| band_top < bounds.bottom()) {
+                paint_spans(&entry.spec, band_top, bounds.bottom() - band_top);
             }
             for (row, entry) in cache_ref.rows.iter().enumerate().take(grid.rows) {
                 let Some(entry) = entry else {

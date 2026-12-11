@@ -118,14 +118,6 @@ fn active_window<'a>(snapshot: &'a TmuxSnapshot, link: &HostLink) -> Option<&'a 
         .or_else(|| in_session().next())
 }
 
-fn box_chrome(metrics: &CellMetrics) -> BoxChrome {
-    BoxChrome {
-        horizontal: 0.,
-        vertical: 0.,
-        scrollbar: f32::from(metrics.scrollbar_width),
-    }
-}
-
 /// A usable grid: what tmux says if it says something a terminal can show,
 /// otherwise the box's own measurement, as `reconcilePaneGrid` falls back to.
 pub fn reconcile_pane_grid(tmux: GridSize, measured: Option<GridSize>) -> Option<GridSize> {
@@ -685,7 +677,7 @@ impl TerminalSurface {
                     height: rect.height,
                 },
                 metrics.cell(),
-                box_chrome(metrics),
+                BoxChrome::default(),
             )
         }
     }
@@ -744,10 +736,7 @@ impl TerminalSurface {
             can_mutate: target.is_some_and(|t| t.can_mutate),
             surface: self.surface_box(),
             cell: self.metrics.as_ref().map(|metrics| metrics.cell()),
-            chrome: self
-                .metrics
-                .as_deref()
-                .map_or_else(BoxChrome::default, box_chrome),
+            chrome: BoxChrome::default(),
             actual,
             terminal_visible: self.terminal_visible,
         }
@@ -1370,7 +1359,6 @@ impl Render for TerminalSurface {
             .aria_label(label)
             .size_full()
             .bg(palette.term_bg)
-            .p(ui(4.))
             .child(
                 div()
                     .id("terminal-window")
