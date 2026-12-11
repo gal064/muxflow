@@ -218,6 +218,9 @@ pub(super) fn end(
 /// The `chat-pipe` the pane's own process `pane_pid` runs, and its start
 /// stamp: what [`shell_line`] starts first.
 fn chat_pipe(processes: &impl Processes, pane_pid: u32) -> Option<(u32, u64)> {
+    if pane_pid == 0 {
+        return None;
+    }
     processes.children(pane_pid).into_iter().find_map(|pid| {
         let argv = processes.argv(pid)?;
         (argv.get(1).map(String::as_str) == Some("chat-pipe"))
@@ -466,6 +469,9 @@ mod tests {
         // The pipe is the pane's process's child, never one further down.
         assert_eq!(chat_pipe(&processes, 12), None);
         assert_eq!(chat_pipe(&processes, 20), None);
+        // A dead pane has no process; pid 0 is not one to look beneath.
+        process(0, &["kernel"], &[12]);
+        assert_eq!(chat_pipe(&processes, 0), None);
     }
 
     #[test]
