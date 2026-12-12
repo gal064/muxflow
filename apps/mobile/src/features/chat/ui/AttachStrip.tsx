@@ -78,7 +78,12 @@ function Chip({ entry, onRemove }: { entry: AttachmentEntry; onRemove: (id: stri
       >
         <CloseIcon color={colors.chromeFaint} size={14} />
       </Pressable>
-      {moving ? <View style={[styles.bar, { width: `${Math.round(uploadShare(entry) * 100)}%` }]} /> : null}
+      {moving ? (
+        // A track under the bar, so a file that has not started shows it waits.
+        <View style={styles.track}>
+          <View style={[styles.bar, { width: `${Math.round(uploadShare(entry) * 100)}%` }]} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -103,5 +108,6 @@ const styles = StyleSheet.create({
   line: { color: colors.chromeFaint, fontSize: typeScale.keyMono, lineHeight: 15 },
   lineFailed: { color: colors.dangerInk },
   remove: { alignItems: "center", justifyContent: "center", width: REMOVE },
-  bar: { backgroundColor: colors.accent, bottom: 0, height: 2, left: 0, position: "absolute" },
+  track: { backgroundColor: colors.chromeHairline, bottom: 0, height: 4, left: 0, position: "absolute", right: 0 },
+  bar: { backgroundColor: colors.accent, height: "100%" },
 });

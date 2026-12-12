@@ -991,16 +991,40 @@ impl ChatPane {
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
                 )
         });
+        // Send was pressed while a file uploads: it says so, and how far,
+        // with a still icon, so the wait draws no frames.
+        let queued = self.sends_when_ready().then(|| {
+            let line = self.queued_line(cx);
+            h_flex()
+                .id("chat-queued")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(SharedString::from(line.clone()))
+                .gap(ui(8.))
+                .px(ui(12.))
+                .py(ui(6.))
+                .when(banner.is_none(), |row| row.rounded_t(ui(10.)))
+                .border_b_1()
+                .border_color(p.chrome_hairline)
+                .bg(p.accent_wash)
+                .text_size(ui(13.))
+                .text_color(p.chrome_ink)
+                .child(icon(IconName::Upload, 14., p.accent))
+                .child(div().flex_1().min_w_0().child(line))
+                .child(
+                    Button::new("chat-queued-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .xsmall()
+                        .text_size(ui(13.))
+                        .text_color(p.chrome_dim)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_queued_send(cx))),
+                )
+        });
         let said = self
             .notice
             .clone()
             .map(|notice| (notice, p.danger_ink, Role::Alert))
-            .or_else(|| {
-                self.sends_when_ready().then(|| {
-                    let text = "Sends when the upload finishes.";
-                    (text.into(), p.chrome_dim, Role::Status)
-                })
-            })
             .or_else(|| {
                 self.end_hint()
                     .map(|hint| (hint.into(), p.chrome_dim, Role::Status))
@@ -1159,6 +1183,7 @@ impl ChatPane {
                                 composer.child(self.slash_list(sigil, &suggestions, p, cx))
                             })
                             .children(banner)
+                            .children(queued)
                             .children(notice)
                             .children(self.composer_chips(p, cx))
                             .child(field)

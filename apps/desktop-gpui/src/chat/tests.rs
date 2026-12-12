@@ -4572,10 +4572,12 @@ mod attachments {
         shell.input("Screenshots and the log attached.");
         shell.press("enter");
         assert_eq!(shell.host.count(ChatAction::Send), 0);
+        // The host has 3 of its 12 bytes.
         assert_eq!(
-            shell.label("chat-notice"),
-            "Sends when the upload finishes."
+            shell.label("chat-queued"),
+            "Queued, sends when the upload finishes · 25%"
         );
+        assert!(!shell.shows("chat-notice"));
         assert_eq!(shell.composer_text(), "Screenshots and the log attached.");
 
         shell.finish_upload();
@@ -4602,7 +4604,7 @@ mod attachments {
         shell.press("enter");
         // Typing more means it is not done: nothing goes when the file is up.
         shell.input(" from the crash.");
-        assert!(!shell.shows("chat-notice"));
+        assert!(!shell.shows("chat-queued"));
         shell.finish_upload();
         assert_eq!(shell.host.count(ChatAction::Send), 0);
         assert_eq!(shell.composer_text(), "The log from the crash.");
@@ -4610,22 +4612,33 @@ mod attachments {
         // A file taken out takes the send back with it.
         shell.drop_files(&files(&dir, &["shot.png"]));
         shell.press("enter");
-        assert_eq!(
-            shell.label("chat-notice"),
-            "Sends when the upload finishes."
-        );
+        assert!(shell.shows("chat-queued"));
         shell.hover("chat-attachment-2");
         shell.click("chat-attachment-x-2");
         shell.uploads_settle();
-        assert!(!shell.shows("chat-notice"));
+        assert!(!shell.shows("chat-queued"));
         assert_eq!(shell.host.count(ChatAction::Send), 0);
+
+        // Cancel takes it back too, and leaves the draft and its file.
+        shell.drop_files(&files(&dir, &["notes.txt"]));
+        shell.press("enter");
+        assert!(shell.shows("chat-queued"));
+        shell.click("chat-queued-cancel");
+        assert!(!shell.shows("chat-queued"));
+        shell.finish_upload();
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+        assert_eq!(shell.composer_text(), "The log from the crash.");
+        assert!(shell.shows("chat-attachment-3"));
+        shell.hover("chat-attachment-3");
+        shell.click("chat-attachment-x-3");
 
         // A file that fails says why nothing went, and the draft stays.
         shell.drop_files(&files(&dir, &["card.png"]));
         shell.press("enter");
+        // By size: the log's 12 bytes are up, and 3 of the card's 12.
         assert_eq!(
-            shell.label("chat-notice"),
-            "Sends when the upload finishes."
+            shell.label("chat-queued"),
+            "Queued, sends when the upload finishes · 62%"
         );
         {
             let state = shell.host.state();

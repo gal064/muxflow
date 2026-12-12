@@ -19,6 +19,17 @@ export function filesState(entries: readonly AttachmentEntry[]): FilesState {
 
 /** What Send does while a file uploads: the desktop's sentence. */
 export const FILES_WAITING = "Sends when the upload finishes.";
+/** The banner of a Send that waits for its files, as the desktop's. */
+export const QUEUED = "Queued, sends when the upload finishes";
+
+/** That banner's line: how far the files are, by size, once one is up or the host has some of one. */
+export function queuedLine(entries: readonly AttachmentEntry[]): string {
+  const total = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0);
+  const known = entries.some((entry) => entry.status === "ready" || (entry.status === "uploading" && entry.sentBytes > 0));
+  if (total <= 0 || !known) return QUEUED;
+  const done = entries.reduce((sum, entry) => sum + uploadShare(entry) * entry.sizeBytes, 0);
+  return `${QUEUED} · ${Math.floor((done * 100) / total)}%`;
+}
 /** Why Send is off after a file failed. The desktop also offers Retry; the phone's chip is removed and attached again. */
 export const FILES_FAILED = "An attachment failed to upload. Remove it to send.";
 

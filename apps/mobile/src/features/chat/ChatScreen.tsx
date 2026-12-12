@@ -18,7 +18,7 @@ import { ConnectionStrip } from "../hosts/ConnectionStrip";
 import { notificationAttention } from "../notifications/attention";
 import { waitForPane } from "../terminal/WorkspaceActionsSheet";
 import { attachDeps, chatImages } from "./attach/attachRuntime";
-import { FILES_WAITING, filesRefusal, filesState, waitingSend, waitingSendNow, type WaitingSend } from "./attach/attachState";
+import { filesRefusal, filesState, waitingSend, waitingSendNow, type WaitingSend } from "./attach/attachState";
 import { ChatImagesContext } from "./attach/chatImages";
 import { targetParam } from "./chatDiff";
 import { chatFileLinks } from "./chatFileLinks";
@@ -131,7 +131,6 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     // Sent while a file uploads, it goes once the last is up (the effect below).
     if (waiting === "uploading") {
       setSendWhenReady(waitingSend(text, files.entries));
-      toast(FILES_WAITING);
       return Promise.resolve();
     }
     // Send is off after a file failed; said here too, should a send get past that.
@@ -184,6 +183,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     setSendWhenReady(undefined);
     if (now === "send") void sendText(sendWhenReady.text);
   }, [draft, files.entries, sendText, sendWhenReady]);
+  const cancelQueued = useCallback(() => setSendWhenReady(undefined), []);
   // A dictation is what was typed with what was said after it, sent as Send
   // sends it. While a file uploads it waits in the field until the file is up,
   // and after one failed it stays there.
@@ -337,6 +337,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
           onAnswer={answer}
           onBack={() => router.back()}
           onCancelEdit={cancelEditWithFiles}
+          onCancelQueued={sendWhenReady ? cancelQueued : undefined}
           onDetails={setDetailsOpen}
           onDraft={setDraft}
           onEdit={editWithFiles}

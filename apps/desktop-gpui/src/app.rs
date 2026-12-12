@@ -63,6 +63,8 @@ gpui_kit::assets::icon_assets!(
         Paperclip,
         X,
         Image,
+        // A send that waits for its files.
+        Upload,
         // Background tasks and compacting.
         Layers,
         Shrink,
@@ -169,6 +171,7 @@ mod tests {
             IconName::Paperclip,
             IconName::X,
             IconName::Image,
+            IconName::Upload,
             IconName::Layers,
             IconName::Shrink,
             IconName::Clock,

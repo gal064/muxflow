@@ -113,6 +113,40 @@ describe("Send with files on the field", () => {
     }
   });
 
+  it("shows a queued banner with a still icon while a Send waits, and its Cancel takes it back", () => {
+    let cancelled = 0;
+    const queued = { line: "Queued, sends when the upload finishes · 43%", onCancel: () => { cancelled += 1; } };
+    const view = render(
+      <Composer
+        attach={{ files: "uploading", onOpen: () => undefined, queued, strip: null }}
+        canSendMidTurn
+        commands={[]}
+        disabled={false}
+        draft="mmm"
+        editing={false}
+        onCancelEdit={() => undefined}
+        onDraft={() => undefined}
+        onPickCommand={() => undefined}
+        onSend={() => undefined}
+        onStop={() => undefined}
+        sending={false}
+        sideQuestion={false}
+        stoppable={false}
+        waiting={false}
+        working={false}
+      />,
+    );
+    const banner = view.root.find((node) => isHost(node, "View") && node.props.testID === "chat-queued");
+    // Not one element to a screen reader: its line is read, and its Cancel reached.
+    expect(banner.props.accessible).toBeUndefined();
+    expect(banner.findAll((node) => isHost(node, "Svg"))).toHaveLength(1);
+    expect(banner.findAll((node) => isHost(node, "Text")).map((node) => node.props.children)).toContain("Queued, sends when the upload finishes · 43%");
+    press(byLabel(view, "Cancel"));
+    expect(cancelled).toBe(1);
+    // No Send waits: no banner.
+    expect(composer("uploading", { draft: "mmm" }).root.findAll((node) => node.props.testID === "chat-queued")).toHaveLength(0);
+  });
+
   it("is off, dimmed, after one failed, until it is removed", () => {
     const send = byLabel(composer("failed", { draft: "And on the tablet?" }), "Send");
     expect(send.props.disabled).toBe(true);
