@@ -8,6 +8,16 @@
       }
     ]
   },
+  "app_units 0.7.8": {
+    "files": [
+      {
+        "file": "app_units-0.7.8-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/app_units/2e4e0e0ad8b43bf49a1d3d84e3ca4c55367314a7/Cargo.toml",
+        "sha256": "b09f55513e9420ebea3b2fde0b827388f308f1c1990f191a6aaf3483038a7f9c"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
   "block2 0.6.2": {
     "files": [
       {
@@ -141,6 +151,76 @@
     ],
     "note": "The pinned upstream repository declares MIT in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MIT text; no copyright attribution is invented."
   },
+  "selectors 0.43.0": {
+    "files": [
+      {
+        "file": "selectors-0.43.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/selectors/Cargo.toml",
+        "sha256": "196382304e4d35f00fa496199aa88774a7937eadb50a8dc74cdeadb3a122118d"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "stylo 0.24.0": {
+    "files": [
+      {
+        "file": "stylo-0.24.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/style/Cargo.toml",
+        "sha256": "414544c33edfe83c4cd1370ba92be68f62e8778b06410040350db038c05695a0"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "stylo_atoms 0.24.0": {
+    "files": [
+      {
+        "file": "stylo_atoms-0.24.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/stylo_atoms/Cargo.toml",
+        "sha256": "a3a941c3572e512b3b62bb34e04950205710bb94052a7d75c11be5299e4634b7"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "stylo_derive 0.24.0": {
+    "files": [
+      {
+        "file": "stylo_derive-0.24.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/style_derive/Cargo.toml",
+        "sha256": "afe9d3b77ea7c71b4ac79ef36bb8801d6f1f4137189603851a36357808633c69"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "stylo_dom 0.24.0": {
+    "files": [
+      {
+        "file": "stylo_dom-0.24.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/stylo_dom/Cargo.toml",
+        "sha256": "7b904e37eb105cdb7575c81c1c62bfb833e5f9a01bfa89df6f09dadd58be2ceb"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "stylo_static_prefs 0.24.0": {
+    "files": [
+      {
+        "file": "stylo_static_prefs-0.24.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/stylo_static_prefs/Cargo.toml",
+        "sha256": "f1a7d990eadb1cb4513675c646f5b8cc467e2c012c75bf099b2bd7224df58bc8"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "stylo_traits 0.24.0": {
+    "files": [
+      {
+        "file": "stylo_traits-0.24.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/style_traits/Cargo.toml",
+        "sha256": "afd7dd9d87e580a9eb31662786636d3ee0be35fb4e9b48f302bb13656980f364"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
   "taffy 0.15.1": {
     "files": [
       {
@@ -149,6 +229,35 @@
         "sha256": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
       }
     ]
+  },
+  "taffy 0.16.1": {
+    "files": [
+      {
+        "file": "taffy-0.16.1.txt",
+        "source": "https://raw.githubusercontent.com/DioxusLabs/taffy/d0ab9cf7344d702d2d24774d31e5237bde989c14/LICENSE",
+        "sha256": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+      }
+    ]
+  },
+  "to_shmem 0.8.0": {
+    "files": [
+      {
+        "file": "to_shmem-0.8.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/32359dc3f17780ee269980cb7a3a7f8597a1dc0e/to_shmem/Cargo.toml",
+        "sha256": "ba012a012337164b9686b6ebaffcc6cb674e254fa6b62c3829ce8db33baf300e"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
+  },
+  "to_shmem_derive 0.3.0": {
+    "files": [
+      {
+        "file": "to_shmem_derive-0.3.0-declaration.toml",
+        "source": "https://raw.githubusercontent.com/servo/stylo/2dca34592ced37c6aa01733e94206a767194cf9d/to_shmem_derive/Cargo.toml",
+        "sha256": "6cbba3f265ea73afb29f703b2f9a5fe7abfbba095d1ca69583391ef289730831"
+      }
+    ],
+    "note": "The pinned upstream repository declares MPL-2.0 in Cargo.toml but contains no licence file or copyright notice. Include its declaration and the standard MPL-2.0 text; no copyright attribution is invented."
   },
   "tree-sitter-bash 0.23.3": {
     "files": [
@@ -230,6 +339,16 @@
         "sha256": "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"
       }
     ]
+  },
+  "void 1.0.2": {
+    "files": [
+      {
+        "file": "void-1.0.2.txt",
+        "source": "https://raw.githubusercontent.com/reem/rust-void/ea5a2526d7a81ff45960525b62a3dbfd34c1703c/LICENSE-MIT",
+        "sha256": "cdc52ff9219a75ecc314567c862e31a369afe276ee75884f4211cf8cbacd2667"
+      }
+    ],
+    "note": "The 1.0.2 release commit (ab2f4dbb7c95c144ccba2fa8afd11e155aa91133) declares MIT in Cargo.toml without a licence file. Retain the MIT notice upstream added later for the same code."
   },
   "xim-ctext 0.3.0": {
     "files": [

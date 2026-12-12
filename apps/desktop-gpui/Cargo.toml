@@ -49,7 +49,7 @@ gpui-kit = { version = "=0.10.0", default-features = true, features = [
 hayro = "0.9.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # SVG images in Markdown, at the version GPUI already links.
-resvg = { version = "=0.45.1", default-features = false }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
 libc.workspace = true
 regex = "1"
 # Playback only: the agent cues are synthesized, so no decoder is built.
@@ -63,6 +63,8 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 terminal-engine = { path = "../../crates/terminal-engine" }
 terminal-interactions = { path = "../../crates/terminal-interactions" }
 live-markdown = { path = "../../crates/live-markdown" }
+# HTML blocks in Markdown, drawn as pictures by Blitz.
+html-picture = { path = "../../crates/html-picture" }
 tmux-control = { path = "../../crates/tmux-control" }
 unicode-width = "0.2"
 uuid.workspace = true

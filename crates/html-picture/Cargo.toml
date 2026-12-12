@@ -1,0 +1,25 @@
+[package]
+name = "html-picture"
+version = "0.1.0"
+license = "MIT"
+description = "An HTML fragment drawn as a picture by Blitz: no script, no network, no file system."
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Blitz is a beta: every crate of it is pinned exactly and bumped in its own PR,
+# as `gpui-kit` is. Default features are off: no system clipboard, accessibility
+# tree, file inputs or web fonts (nothing is ever fetched to need them).
+[dependencies]
+anyrender = "=0.15.1"
+anyrender_vello_cpu = { version = "=0.19.0", default-features = false }
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["svg", "system-fonts", "floats"] }
+blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.6", default-features = false, features = ["svg"] }
+blitz-traits = "=0.3.0-beta.6"
+# Blitz decodes the image bytes it is given through `image`; these are the
+# formats Markdown images are drawn from elsewhere in the app.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# Blitz's font stack, for the app's faces.
+parley = { version = "=0.13.0", default-features = false, features = ["std"] }
+peniko = "=0.6.1"

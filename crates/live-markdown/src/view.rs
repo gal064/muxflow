@@ -315,7 +315,7 @@ impl LiveView {
         }
     }
 
-    /// How image blocks are drawn. Without it they draw nothing.
+    /// How images and HTML blocks are drawn. Without it they draw nothing.
     pub fn set_media(&mut self, media: MediaElement) {
         self.media = Some(media);
     }
