@@ -27,6 +27,15 @@ export function ImageIcon({ size = 18, color }: IconProps) {
   );
 }
 
+/** An arrow out of a tray: a file going up. */
+export function UploadIcon({ size = 18, color }: IconProps) {
+  return (
+    <Svg height={size} viewBox="0 0 24 24" width={size}>
+      <Path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" {...stroke(color)} />
+    </Svg>
+  );
+}
+
 /** A camera: take a photo. */
 export function CameraIcon({ size = 18, color }: IconProps) {
   return (

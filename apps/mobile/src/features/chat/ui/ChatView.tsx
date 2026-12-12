@@ -4,7 +4,7 @@ import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { ChatConnection, ChatTurnState, type ChatBackgroundTask, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../../protocol/gen/chat_pb";
 import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
-import { filesState } from "../attach/attachState";
+import { filesState, queuedLine } from "../attach/attachState";
 import type { ChatAttachments } from "../attach/useAttachments";
 import { canStop, EDIT_STARTING, hasCurrentSnapshot, sideQuestion, type ChatPane, type CommandGroup, type ThoughtTime } from "../chatModel";
 import { chatStatus, followTurn, newTurnClock } from "../chatStatus";
@@ -57,6 +57,8 @@ export interface ChatViewProps {
    * offers no attaching; so does an agent without the `attachments` capability.
    */
   attach?: Pick<ChatAttachments, "entries" | "choose" | "remove"> | undefined;
+  /** Set while a Send waits for the files: takes it back, and the draft stays. */
+  onCancelQueued?: (() => void) | undefined;
   /** A send, answer or option change is on its way. */
   busy: boolean;
   retryingReplacement?: boolean;
@@ -221,6 +223,7 @@ export function ChatView(props: ChatViewProps) {
         <Composer
           attach={attach ? {
             files: filesState(attach.entries),
+            queued: props.onCancelQueued ? { line: queuedLine(attach.entries), onCancel: props.onCancelQueued } : undefined,
             onOpen: () => {
               Keyboard.dismiss();
               setAttaching(true);

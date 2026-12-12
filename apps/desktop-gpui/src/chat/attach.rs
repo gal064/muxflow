@@ -533,21 +533,47 @@ impl ChatPane {
         }
     }
 
-    /// How far a chip's upload is, as a share, while it runs.
-    fn progress(&self, attachment: &Attachment, cx: &App) -> Option<f32> {
-        let Upload::Uploading(transfer) = &attachment.upload else {
+    /// The upload's own figure, in tenths of a percent, once it gives one.
+    fn tenths(attachment: &Attachment, cx: &App) -> Option<u32> {
+        let Upload::Uploading(Some(transfer)) = &attachment.upload else {
             return None;
         };
-        let tenths = transfer.as_ref().and_then(|transfer| {
-            let uploads = cx.try_global::<Uploads>()?;
-            let record = uploads
-                .0
-                .records
-                .iter()
-                .find(|record| record.progress.transfer_id == *transfer)?;
-            record.progress.progress_tenths()
-        });
-        Some(tenths.unwrap_or(0) as f32 / 1000.)
+        let uploads = cx.try_global::<Uploads>()?;
+        let record = uploads
+            .0
+            .records
+            .iter()
+            .find(|record| record.progress.transfer_id == *transfer)?;
+        record.progress.progress_tenths()
+    }
+
+    /// What the banner of a Send that waits for its files says: how far they
+    /// are, by size, once one is up or an upload gives a figure.
+    pub(super) fn queued_line(&self, cx: &App) -> String {
+        const QUEUED: &str = "Queued, sends when the upload finishes";
+        let (mut done, mut total, mut known) = (0u128, 0u128, false);
+        for attachment in &self.attachments {
+            let size = u128::from(attachment.size);
+            total += size;
+            match &attachment.upload {
+                Upload::Ready => {
+                    known = true;
+                    done += size;
+                }
+                _ => {
+                    // A figure once the host has some of it, as the phone's.
+                    if let Some(tenths) = Self::tenths(attachment, cx).filter(|&tenths| tenths > 0)
+                    {
+                        known = true;
+                        done += size * u128::from(tenths) / 1000;
+                    }
+                }
+            }
+        }
+        if !known || total == 0 {
+            return QUEUED.to_owned();
+        }
+        format!("{QUEUED} · {}%", done * 100 / total)
     }
 
     /// Why the composer's files cannot go yet, if they cannot.
@@ -579,6 +605,12 @@ impl ChatPane {
     /// Send was pressed in this draft and its files are still on their way.
     pub(super) fn sends_when_ready(&self) -> bool {
         self.send_when_ready == Some(self.draft_generation) && self.waits_for_uploads()
+    }
+
+    /// Cancel on the queued banner: the draft stays, and waits for Send.
+    pub(super) fn cancel_queued_send(&mut self, cx: &mut Context<Self>) {
+        self.send_when_ready = None;
+        cx.notify();
     }
 
     /// Whether an upload still runs or waits: Send says "Uploading…".
@@ -748,11 +780,15 @@ impl ChatPane {
             Upload::Failed(why) => Some(why.clone()),
             _ => None,
         };
-        let progress = self.progress(attachment, cx).filter(|_| !local);
+        let moving = matches!(attachment.upload, Upload::Queued | Upload::Uploading(_));
+        let progress = moving
+            .then(|| Self::tenths(attachment, cx).unwrap_or(0) as f32 / 1000.)
+            .filter(|_| !local);
         let just_uploaded = self.uploaded.contains_key(&id);
         // The chip's words are read: red and the link in their text inks, the
         // size in the dim ink (S8, C1).
         let (accent, link_ink, danger, dim) = (p.accent, p.link_ink, p.danger_ink, p.chrome_dim);
+        let hairline = p.chrome_hairline;
         let link = |key: &str, label: &'static str, ink| {
             div()
                 .id(SharedString::from(format!("chat-attachment-{key}-{id}")))
@@ -785,7 +821,6 @@ impl ChatPane {
                     .child(size_label(attachment.size))
                     .into_any_element(),
             };
-        let moving = matches!(attachment.upload, Upload::Queued | Upload::Uploading(_));
         let state = match (&failed, moving, just_uploaded) {
             (Some(why), _, _) => format!("upload failed: {why}"),
             (None, true, _) => "uploading".to_owned(),
@@ -821,16 +856,24 @@ impl ChatPane {
                 .child(icon(IconName::X, 11., p.chrome_dim))
                 .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(id, cx)))
         });
+        // A track under the bar, so a file that has not started shows it waits.
+        let track = hairline;
         let bar = progress.map(|share| {
             div()
-                .id(SharedString::from(format!("chat-attachment-progress-{id}")))
-                .test_support()
                 .absolute()
                 .left_0()
+                .right_0()
                 .bottom_0()
-                .h(ui(2.))
-                .w(relative(share))
-                .bg(accent)
+                .h(ui(4.))
+                .bg(track)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("chat-attachment-progress-{id}")))
+                        .test_support()
+                        .h_full()
+                        .w(relative(share))
+                        .bg(accent),
+                )
         });
         chip(
             format!("chat-attachment-{id}"),

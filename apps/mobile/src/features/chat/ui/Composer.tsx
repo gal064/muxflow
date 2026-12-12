@@ -6,7 +6,7 @@ import { ArrowUpIcon } from "../../../ui/components/MediaIcons";
 import { chatText, colors, fixedChromeText, fonts, typeScale } from "../../../ui/tokens";
 import { FILES_WAITING, filesRefusal, type FilesState } from "../attach/attachState";
 import type { CommandGroup } from "../chatModel";
-import { PlusIcon } from "./AttachIcons";
+import { PlusIcon, UploadIcon } from "./AttachIcons";
 import { ComposerMic, type ComposerDictation } from "./ComposerMic";
 
 export interface ComposerProps {
@@ -65,6 +65,8 @@ export interface ComposerAttach {
   strip: ReactNode;
   /** Whether those files can go. Send pressed while one uploads goes once it is up; after one failed it is off. */
   files: FilesState;
+  /** Send was pressed while a file uploads: the banner's line, and its Cancel. */
+  queued?: { line: string; onCancel: () => void } | undefined;
 }
 
 /** The reply field: text, the mic, and Send, which is Stop while the agent works. */
@@ -100,6 +102,16 @@ export function Composer(props: ComposerProps) {
           <View style={styles.banner}>
             <Text style={styles.bannerText}>Editing an earlier message. Sending removes everything after it. Files on disk stay as they are.</Text>
             <Pressable accessibilityRole="button" hitSlop={8} onPress={onCancelEdit} style={styles.bannerCancel}>
+              <Text {...fixedChromeText} style={styles.bannerCancelLabel}>Cancel</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {attach?.queued ? (
+          // A still icon: the wait draws no frames.
+          <View style={styles.banner} testID="chat-queued">
+            <UploadIcon color={colors.accent} size={14} />
+            <Text style={styles.bannerText}>{attach.queued.line}</Text>
+            <Pressable accessibilityLabel="Cancel" accessibilityRole="button" hitSlop={8} onPress={attach.queued.onCancel} style={styles.bannerCancel}>
               <Text {...fixedChromeText} style={styles.bannerCancelLabel}>Cancel</Text>
             </Pressable>
           </View>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AttachmentEntry } from "./attachmentQueue";
-import { chipLine, FILES_FAILED, FILES_WAITING, filesRefusal, filesState, isImage, sizeLabel, uploadShare, waitingSend, waitingSendNow } from "./attachState";
+import { chipLine, FILES_FAILED, FILES_WAITING, filesRefusal, filesState, isImage, queuedLine, sizeLabel, uploadShare, waitingSend, waitingSendNow } from "./attachState";
 import { clearLocalImages, forgetLocalImage, localImageFor, rememberLocalImage } from "./localImages";
 
 function entry(fields: Partial<AttachmentEntry> = {}): AttachmentEntry {
@@ -24,6 +24,24 @@ describe("what the files say about sending", () => {
     expect(filesRefusal("failed")).toBe(FILES_FAILED);
     expect(filesRefusal("ready")).toBeUndefined();
     expect(filesRefusal("none")).toBeUndefined();
+  });
+});
+
+describe("the banner of a Send that waits for its files", () => {
+  it("says how far they are by size once one uploads, and no figure before", () => {
+    // Waiting behind another, or started with nothing on the host yet: no figure.
+    expect(queuedLine([entry({ status: "queued", sentBytes: 0 })])).toBe("Queued, sends when the upload finishes");
+    expect(queuedLine([entry({ status: "uploading", sentBytes: 0 })])).toBe("Queued, sends when the upload finishes");
+    // One up counts: half of two files of one size.
+    expect(queuedLine([entry({ sizeBytes: 12, sentBytes: 12 }), entry({ status: "uploading", sizeBytes: 12, sentBytes: 0 })])).toBe("Queued, sends when the upload finishes · 50%");
+    // The desktop's figure: 3 of 12 bytes.
+    expect(queuedLine([entry({ status: "uploading", sizeBytes: 12, sentBytes: 3 })])).toBe("Queued, sends when the upload finishes · 25%");
+    // By size: 12 bytes up, 3 of the next 12, and 12 still waiting.
+    expect(queuedLine([
+      entry({ sizeBytes: 12, sentBytes: 12 }),
+      entry({ status: "uploading", sizeBytes: 12, sentBytes: 3 }),
+      entry({ status: "queued", sizeBytes: 12, sentBytes: 0 }),
+    ])).toBe("Queued, sends when the upload finishes · 41%");
   });
 });
 

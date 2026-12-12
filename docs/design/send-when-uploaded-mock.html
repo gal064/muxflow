@@ -1,0 +1,270 @@
+<meta charset="utf-8">
+<title>Muxflow Chat — "sends when the upload finishes" options</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{
+  --page:#eeeef1;--bg:#fafafa;--raised:#f4f4f5;--hair:#e4e4e7;--border:#d4d4d8;
+  --ink-strong:#18181b;--ink:#27272a;--dim:#71717b;--faint:#85858e;
+  --accent:#2f6fe0;--wash:#2f6fe01f;--ok:#16a34a;--danger:#dc2626;
+  --ui:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--ink);font-family:var(--ui);font-size:14px;line-height:1.5;margin:0;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:36px 20px 64px;display:flex;flex-direction:column;gap:44px}
+h1{font-size:26px;font-weight:600;margin:0;color:var(--ink-strong)}
+h2{font-size:18px;font-weight:600;margin:0;color:var(--ink-strong)}
+p{margin:0;max-width:78ch}
+.lede{color:var(--dim)}
+.kicker{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);font-weight:600}
+section{display:flex;flex-direction:column;gap:12px}
+ul{margin:0;padding-left:18px;max-width:80ch}
+li b{color:var(--ink-strong)}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:24px;align-items:end}
+@media(max-width:900px){.pair{grid-template-columns:1fr}}
+.label{font-size:11.5px;color:var(--dim);margin-bottom:6px}
+
+/* desktop pane */
+.pane{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg-ai{color:var(--ink);font-size:13.5px;max-width:60ch}
+.composer{border:1px solid var(--border);border-radius:12px;background:var(--bg);overflow:hidden}
+.notice{padding:8px 12px 0;font-size:13px;color:var(--dim)}
+.chips{display:flex;gap:8px;padding:10px 12px 0}
+.att{position:relative;display:flex;align-items:center;gap:8px;padding:5px 12px 5px 5px;border:1px solid var(--border);border-radius:8px;background:var(--raised);overflow:hidden;width:210px}
+.att .thumb{flex:none;width:34px;height:34px;border-radius:6px;background:var(--bg);border:1px solid var(--hair);display:grid;place-items:center;color:var(--dim)}
+.att .name{font-size:13px;color:var(--ink-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att .size{font-size:12px;color:var(--dim)}
+.att .bar{position:absolute;left:0;bottom:0;height:2px;background:var(--accent)}
+.att .bar.thick{height:4px}
+.att .track{position:absolute;left:0;right:0;bottom:0;height:4px;background:var(--hair)}
+.text{padding:10px 12px;font-size:14px;color:var(--ink-strong)}
+.bottom{display:flex;align-items:center;gap:6px;padding:0 10px 10px}
+.pill{font-size:12px;border:1px solid var(--border);border-radius:999px;padding:2px 10px;color:var(--ink);background:var(--bg)}
+.pill.on{background:var(--wash);color:var(--accent);border-color:transparent}
+.sp{flex:1}
+.send{flex:none;width:26px;height:26px;border-radius:7px;background:var(--accent);display:grid;place-items:center;color:#fff}
+.send.off{opacity:.42}
+.ring{--p:43;width:34px;height:34px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p)*1%),var(--hair) 0);display:grid;place-items:center}
+.ring>span{width:26px;height:26px;border-radius:50%;background:var(--bg);display:grid;place-items:center;font-size:9.5px;font-weight:600;color:var(--accent)}
+.ring.sm{width:28px;height:28px}.ring.sm>span{width:22px;height:22px;background:var(--accent);color:#fff}
+.banner{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--wash);border-bottom:1px solid var(--hair);font-size:13px;color:var(--ink)}
+.banner .btn{font-size:13px;color:var(--dim);padding:1px 8px;border-radius:6px}
+.spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;flex:none}
+.pend-btn{display:flex;align-items:center;gap:8px;height:26px;border-radius:7px;padding:0 6px 0 10px;font-size:12px;font-weight:500;color:#fff;position:relative;overflow:hidden;background:#2f6fe099}
+.pend-btn .fill{position:absolute;inset:0 auto 0 0;background:var(--accent)}
+.pend-btn>*:not(.fill){position:relative}
+.pend-btn .x{width:16px;height:16px;border-radius:4px;background:#ffffff33;display:grid;place-items:center;font-size:11px}
+.ubub{align-self:flex-end;max-width:70%;background:var(--raised);border:1px solid var(--hair);border-radius:12px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;font-size:13.5px}
+.ubub.pending{border-style:dashed;border-color:var(--accent)}
+.ubub .meta{font-size:12px;color:var(--accent);display:flex;gap:8px;align-items:center}
+.ubub .meta a{color:var(--dim);text-decoration:none}
+
+/* phone */
+.phone{width:360px;background:var(--bg);border:1px solid var(--border);border-radius:22px;padding:14px 10px 18px;display:flex;flex-direction:column;gap:10px}
+.phone .msg-ai{font-size:14px}
+.pcomp{border:1px solid var(--border);border-radius:18px;background:var(--bg);overflow:hidden}
+.pcomp .chips{padding:8px 10px 0}
+.pcomp .att{width:190px}
+.prow{display:flex;align-items:flex-end;gap:8px;padding:8px 8px 8px 12px}
+.prow .t{flex:1;font-size:15px;color:var(--ink-strong);padding-bottom:4px}
+.psend{flex:none;width:32px;height:32px;border-radius:50%;background:var(--accent);display:grid;place-items:center;color:#fff}
+.psend.off{opacity:.42}
+.pcomp .banner{font-size:12.5px}
+.pcomp .notice{font-size:12.5px}
+.ring.p{width:34px;height:34px}.ring.p>span{width:28px;height:28px;background:var(--accent);color:#fff}
+.pend-btn.p{height:32px;border-radius:16px;font-size:12px}
+svg{display:block}
+</style>
+<body><div class="wrap">
+
+<header style="display:flex;flex-direction:column;gap:8px">
+  <div class="kicker">Chat composer</div>
+  <h1>Make "sends when the upload finishes" obvious</h1>
+  <p class="lede">You pressed Send with a 32.4 MB file at 43%. Today the only signs are a grey line of text, a 2 px bar and a dimmed Send button. Each option below is shown on desktop and phone, and each works the same on both.</p>
+</header>
+
+<!-- ============ CHOSEN: B with still upload icon ============ -->
+<section style="border:2px solid var(--accent);border-radius:14px;padding:20px;background:var(--bg)">
+  <div class="kicker">Chosen · Option B, with a still upload icon</div>
+  <h2>Queued banner, no animation</h2>
+  <ul>
+    <li>The banner uses a <b>still upload icon</b> instead of a spinner, so it draws no animation frames and costs no CPU while you wait.</li>
+    <li>The percentage in the banner and the 4 px chip bar redraw only when the upload's progress changes.</li>
+    <li>While a file waits behind another, or there is no progress figure yet (on a local host), the banner shows <b>no percentage</b> and the chip has an empty track. Nothing moves.</li>
+    <li>Cancel, or any change to the draft, takes the message back, as it does today.</li>
+  </ul>
+  <div class="pair">
+    <div><div class="label">Desktop · uploading</div>
+    <div class="pane">
+      <div class="composer">
+        <div class="banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><div style="flex:1">Queued, sends when the upload finishes · 43%</div><span class="btn">Cancel</span></div>
+        <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+        <div class="text">mmm</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="send off">↑</div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone · uploading</div>
+    <div class="phone"><div class="pcomp">
+      <div class="banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><div style="flex:1">Queued · sends when uploaded · 43%</div><span class="btn">Cancel</span></div>
+      <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+      <div class="prow"><div class="t">mmm</div><div class="psend off">↑</div></div>
+    </div></div></div>
+  </div>
+  <div class="pair">
+    <div><div class="label">Desktop · no progress yet</div>
+    <div class="pane">
+      <div class="composer">
+        <div class="banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><div style="flex:1">Queued, sends when the upload finishes</div><span class="btn">Cancel</span></div>
+        <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">32.4 MB</div></div><div class="track"></div></div></div>
+        <div class="text">mmm</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="send off">↑</div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone · no progress yet</div>
+    <div class="phone"><div class="pcomp">
+      <div class="banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg><div style="flex:1">Queued · sends when uploaded</div><span class="btn">Cancel</span></div>
+      <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">32.4 MB</div></div><div class="track"></div></div></div>
+      <div class="prow"><div class="t">mmm</div><div class="psend off">↑</div></div>
+    </div></div></div>
+  </div>
+</section>
+
+<!-- ============ CURRENT ============ -->
+<section>
+  <div class="kicker">Today</div>
+  <h2>Current</h2>
+  <div class="pair">
+    <div><div class="label">Desktop</div>
+    <div class="pane">
+      <div class="composer">
+        <div class="notice">Sends when the upload finishes.</div>
+        <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">32.4 MB</div></div><div class="bar" style="width:43%"></div></div></div>
+        <div class="text">mmm</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="send off">↑</div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone</div>
+    <div class="phone"><div class="pcomp">
+      <div class="notice">Sends when the upload finishes.</div>
+      <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">32.4 MB</div></div><div class="bar" style="width:43%"></div></div></div>
+      <div class="prow"><div class="t">mmm</div><div class="psend off">↑</div></div>
+    </div></div></div>
+  </div>
+</section>
+
+<!-- ============ A ============ -->
+<section>
+  <div class="kicker">Option A</div>
+  <h2>Progress on the chip and on Send</h2>
+  <ul>
+    <li>The chip's icon turns into a progress ring with the percentage, and its size line reads <b>14.0 of 32.4 MB</b>.</li>
+    <li>Send turns into a ring that fills with the upload, so the button itself shows that it's waiting.</li>
+    <li>The notice turns blue. Pressing the ring again cancels the send.</li>
+  </ul>
+  <div class="pair">
+    <div><div class="label">Desktop</div>
+    <div class="pane">
+      <div class="composer">
+        <div class="notice" style="color:var(--accent)">Sending when the upload finishes · Click Send again to cancel</div>
+        <div class="chips"><div class="att"><div class="ring" style="--p:43"><span>43%</span></div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+        <div class="text">mmm</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="ring sm" style="--p:43"><span>↑</span></div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone</div>
+    <div class="phone"><div class="pcomp">
+      <div class="notice" style="color:var(--accent)">Sending when the upload finishes · Tap to cancel</div>
+      <div class="chips"><div class="att"><div class="ring" style="--p:43"><span>43%</span></div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+      <div class="prow"><div class="t">mmm</div><div class="ring p" style="--p:43"><span>↑</span></div></div>
+    </div></div></div>
+  </div>
+</section>
+
+<!-- ============ B ============ -->
+<section>
+  <div class="kicker">Option B</div>
+  <h2>Queued banner (same style as "Editing an earlier message")</h2>
+  <ul>
+    <li>A blue strip across the top of the composer shows a spinner, <b>Queued, sends when the upload finishes (43%)</b>, and Cancel.</li>
+    <li>The chip gets a 4 px bar on a grey track, so the progress shows clearly.</li>
+    <li>This reuses the banner the composer already has for editing, so there's no new UI component.</li>
+  </ul>
+  <div class="pair">
+    <div><div class="label">Desktop</div>
+    <div class="pane">
+      <div class="composer">
+        <div class="banner"><div class="spin"></div><div style="flex:1">Queued, sends when the upload finishes (43%)</div><span class="btn">Cancel</span></div>
+        <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+        <div class="text">mmm</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="send off">↑</div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone</div>
+    <div class="phone"><div class="pcomp">
+      <div class="banner"><div class="spin"></div><div style="flex:1">Queued · sends when uploaded · 43%</div><span class="btn">Cancel</span></div>
+      <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+      <div class="prow"><div class="t">mmm</div><div class="psend off">↑</div></div>
+    </div></div></div>
+  </div>
+</section>
+
+<!-- ============ C ============ -->
+<section>
+  <div class="kicker">Option C</div>
+  <h2>Send becomes a progress pill</h2>
+  <ul>
+    <li>Send widens into a pill that reads <b>Sending · 43%</b>. Its fill grows as the upload runs, and its ✕ cancels.</li>
+    <li>The status sits where you just clicked, and the composer above stays as it is.</li>
+  </ul>
+  <div class="pair">
+    <div><div class="label">Desktop</div>
+    <div class="pane">
+      <div class="composer">
+        <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+        <div class="text">mmm</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="pend-btn"><div class="fill" style="width:43%"></div><span>Sending · 43%</span><span class="x">✕</span></div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone</div>
+    <div class="phone"><div class="pcomp">
+      <div class="chips"><div class="att"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div></div>
+      <div class="prow"><div class="t">mmm</div><div class="pend-btn p"><div class="fill" style="width:43%"></div><span>43%</span><span class="x">✕</span></div></div>
+    </div></div></div>
+  </div>
+</section>
+
+<!-- ============ D ============ -->
+<section>
+  <div class="kicker">Option D · changes behaviour</div>
+  <h2>Pending message in the chat</h2>
+  <ul>
+    <li>Send clears the composer straight away. The message shows up in the transcript with a dashed outline, its chip uploading, and <b>Sends when the upload finishes · 43% · Cancel</b>.</li>
+    <li>This is the "upload in the background, you don't wait" version. Cancel puts the draft back in the composer.</li>
+    <li><b>Cost:</b> you can type the next message while this one waits, so we have to decide what happens to it (it should queue behind this one). This is more work and more risk than A to C, but it still needs no wire change.</li>
+  </ul>
+  <div class="pair">
+    <div><div class="label">Desktop</div>
+    <div class="pane">
+      <div class="msg-ai">Sure, send me the file and I'll take a look.</div>
+      <div class="ubub pending">
+        <div class="att" style="background:var(--bg)"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div>
+        <div>mmm</div>
+        <div class="meta"><div class="spin"></div>Sends when the upload finishes · 43%<a href="#">Cancel</a></div>
+      </div>
+      <div class="composer">
+        <div class="text" style="color:var(--faint)">Message…</div>
+        <div class="bottom"><span class="pill">Opus 5.5 (default) ⌄</span><span class="pill">High ⌄</span><span class="pill">Auto ⌄</span><span class="pill on">Standard</span><span class="sp"></span><div class="send off">↑</div></div>
+      </div>
+    </div></div>
+    <div><div class="label">Phone</div>
+    <div class="phone">
+      <div class="ubub pending" style="max-width:88%">
+        <div class="att" style="background:var(--bg);width:180px"><div class="thumb">FILE</div><div style="min-width:0"><div class="name">Toy Racers Of…</div><div class="size">14.0 of 32.4 MB</div></div><div class="track"></div><div class="bar thick" style="width:43%"></div></div>
+        <div>mmm</div>
+        <div class="meta"><div class="spin"></div>Sends when uploaded · 43%<a href="#">Cancel</a></div>
+      </div>
+      <div class="pcomp"><div class="prow"><div class="t" style="color:var(--faint)">Message…</div><div class="psend off">↑</div></div></div>
+    </div></div>
+  </div>
+</section>
+
+</div></body>
