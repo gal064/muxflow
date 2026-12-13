@@ -1,13 +1,13 @@
 import { create } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTimer } from "../../protocol/backgroundTimer";
-import { HostError } from "../../protocol/HostConnection";
+import { ConnectionClosedError, HostError } from "../../protocol/HostConnection";
 import { Operation, ResponseSchema, VoiceReadiness, VoiceResponseSchema, VoiceSpeechSchema, type VoiceSpeech } from "../../protocol/gen/envelope_pb";
 import type { VoiceHaptics } from "./haptics";
 import type { VoiceTones } from "./tones";
 import { VoiceRecorderCoordinator } from "./recorderCoordinator";
 import { FakeConnection, FakeFiles, FakePlayer, FakeRecorder, speechResponse, statusResponse, transcriptResponse } from "./testing";
-import { MAX_UTTERANCE_MS, MIN_UTTERANCE_MS, SCREEN_OFF_CHECK_MS, SESSION_REFRESH_MS, VoiceController, type VoiceControllerOptions } from "./VoiceController";
+import { MAX_UTTERANCE_MS, MIN_UTTERANCE_MS, SCREEN_OFF_CHECK_MS, SESSION_REFRESH_MS, TRANSCRIBE_RECONNECT_WAIT_MS, VoiceController, type VoiceControllerOptions } from "./VoiceController";
 import { createVoiceStore, latestReply } from "./voiceStore";
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -658,6 +658,120 @@ describe("VoiceController", () => {
     h.controller.onVoiceReply(reply("agent-a", "Once.", MP3, 7n));
     h.controller.onVoiceReply(reply("agent-a", "Once.", MP3, 7n));
     expect(h.store.getState().sessions["agent-a"]!.messages).toHaveLength(1);
+  });
+
+  describe("a transcription that loses the connection", () => {
+    /** Records a take whose first VOICE_TRANSCRIBE is cut by a dropped connection. */
+    async function dropDuringTranscription() {
+      const h = harness();
+      let calls = 0;
+      h.connection.answer(Operation.VOICE_TRANSCRIBE, () => {
+        calls += 1;
+        if (calls === 1) {
+          h.connection.state = "reconnecting";
+          throw new ConnectionClosedError("networkLost");
+        }
+        return transcriptResponse("the long message");
+      });
+      h.controller.focus();
+      await settle();
+      h.controller.beginUtterance();
+      await settle();
+      const utterance = h.controller.endUtterance();
+      await settle();
+      return { h, utterance };
+    }
+
+    it("transcribes the same take again after the reconnect and sends it once", async () => {
+      const { h, utterance } = await dropDuringTranscription();
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+      expect(h.store.getState().sessions["agent-a"]?.phase).toBe("transcribing");
+      expect(h.toasts).toEqual([]);
+
+      h.controller.blur(); // switching agents while it waits does not drop it
+      h.connection.state = "connected";
+      h.controller.onConnected();
+      await utterance;
+
+      const transcribes = h.connection.of(Operation.VOICE_TRANSCRIBE);
+      expect(transcribes).toHaveLength(2);
+      expect(transcribes[1]?.voice?.audio).toEqual(transcribes[0]?.voice?.audio);
+      expect(transcribes[1]?.voice?.operationId).not.toBe(transcribes[0]?.voice?.operationId);
+      const input = h.connection.of(Operation.TERMINAL_INPUT).map((r) => new TextDecoder().decode(r.data));
+      expect(input).toEqual(["the long message", "\r"]);
+      expect(h.store.getState().sessions["agent-a"]?.messages.map((m) => m.displayText)).toEqual(["the long message"]);
+      expect(h.toasts).toEqual([]);
+      expect(h.keepAlive).toEqual({ begun: 1, ended: 1 });
+    });
+
+    it("waits for a connection when the take ends while already disconnected", async () => {
+      const h = harness();
+      h.controller.focus();
+      await settle();
+      h.controller.beginUtterance();
+      await settle();
+      h.connection.state = "reconnecting";
+      const utterance = h.controller.endUtterance();
+      await settle();
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(0);
+
+      h.connection.state = "connected";
+      h.controller.onConnected();
+      await utterance;
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+      expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(2);
+    });
+
+    it("gives up with the error when no connection comes back in time", async () => {
+      const { h, utterance } = await dropDuringTranscription();
+      await vi.advanceTimersByTimeAsync(TRANSCRIBE_RECONNECT_WAIT_MS);
+      await utterance;
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+      expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+      expect(h.toasts).toEqual(["Lost the connection to the host."]);
+      expect(h.store.getState().sessions["agent-a"]?.phase).toBe("idle");
+    });
+
+    it("retries only once: a second drop fails the take", async () => {
+      const { h, utterance } = await dropDuringTranscription();
+      h.connection.answer(Operation.VOICE_TRANSCRIBE, () => {
+        h.connection.state = "reconnecting";
+        throw new ConnectionClosedError("networkLost");
+      });
+      h.connection.state = "connected";
+      h.controller.onConnected();
+      await utterance;
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(2);
+      expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+      expect(h.toasts).toEqual(["Lost the connection to the host."]);
+    });
+
+    it("stops waiting when the session ends", async () => {
+      const { h, utterance } = await dropDuringTranscription();
+      h.controller.dispose();
+      await utterance;
+      h.connection.state = "connected";
+      h.controller.onConnected();
+      await settle();
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+      expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+      expect(h.toasts).toEqual([]);
+    });
+
+    it.each([
+      ["a host refusal", new HostError("voice_sidecar_failed", "boom", create(VoiceResponseSchema, { operationId: "x", retryable: true })), "The voice engine failed: boom"],
+      ["a timeout on a live connection", new Error("request timed out"), "request timed out"],
+    ])("does not retry %s", async (_name, error, toast) => {
+      const h = harness();
+      h.connection.answer(Operation.VOICE_TRANSCRIBE, () => { throw error; });
+      h.controller.focus();
+      await settle();
+      h.controller.beginUtterance();
+      await settle();
+      await h.controller.endUtterance();
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+      expect(h.toasts).toEqual([toast]);
+    });
   });
 
   it("maps host refusals to toasts and re-probes status after a readiness-changing code", async () => {

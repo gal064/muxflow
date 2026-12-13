@@ -570,7 +570,10 @@ Follow the terminal feature's split: route file is param plumbing, screen in
     `timeoutMs: 70_000` → `utf8Encode(transcript) + CR` through
     `terminalInput(paneId, …)` exactly as `TerminalScreen.sendText` does →
     append a "you" turn. `voice_empty_transcript` → toast "Didn't catch
-    that", nothing sent. Recordings under 300 ms are discarded.
+    that", nothing sent. Recordings under 300 ms are discarded. A take whose
+    connection drops before the transcript arrives (or is down when the take
+    ends) waits up to 90 s for the next connection and is transcribed once
+    more from the same bytes; a host refusal or a timeout is not retried.
   - `onVoiceReplyText(speech)`: from the pushed `EVENT_KIND_VOICE_REPLY_TEXT`,
     appends the reply with `audioPending` and plays nothing. The
     `EVENT_KIND_VOICE_REPLY` that follows finds it by `reply_at` and fills in

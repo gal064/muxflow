@@ -2,7 +2,7 @@
 // §4.6). The host's `displayMessage` is the fallback; the table only rewrites
 // codes whose host wording is aimed at a log rather than a phone screen.
 
-import { HostError } from "../../protocol/HostConnection";
+import { ConnectionClosedError, HostError } from "../../protocol/HostConnection";
 
 /** Codes after which the readiness card has changed and STATUS is worth re-asking. */
 export const STATUS_CHANGING_CODES: ReadonlySet<string> = new Set([
@@ -13,6 +13,8 @@ export const STATUS_CHANGING_CODES: ReadonlySet<string> = new Set([
 ]);
 
 export function describeVoiceError(error: unknown): string | undefined {
+  // The close reason ("networkLost", "Not connected.") is for the log, not the screen.
+  if (error instanceof ConnectionClosedError) return "Lost the connection to the host.";
   if (!(error instanceof HostError)) return error instanceof Error ? error.message : String(error);
   const detail = error.message ? `: ${error.message}` : "";
   switch (error.code) {
