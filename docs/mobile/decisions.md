@@ -1506,7 +1506,7 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   same host, and the voice reached the phone long after the text. Piper
   (`piper-tts` 1.9.0, the `en_US-hfc_male-medium` voice) renders the capped
   reply (`SPEECH_CAP_CHARS`, 1,500) in about 2 s on a laptop CPU, offline. The
-  whole clip still crosses the wire as one MP3 (48 kbps mono, `lameenc`); no
+  whole clip still crosses the wire as one MP3 (16 kbps mono, `lameenc`); no
   streaming. Nothing about speech is sent to a third party any more.
 - **One provision, two models.** The voice is a second pinned model beside
   the recognizer (`provision.rs` `MODELS`), downloaded, hash-verified and

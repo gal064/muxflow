@@ -6,7 +6,7 @@
 //! flattened into something a voice can read and cut at a sentence when it is
 //! too long to listen to.
 
-/// Characters of speech kept from a reply; ~100 s of 48 kbps MP3.
+/// Characters of speech kept from a reply; ~100 s of 16 kbps MP3.
 pub(crate) const SPEECH_CAP_CHARS: usize = 1500;
 const REST_ON_SCREEN: &str = " The rest of the reply is on screen.";
 const CODE_OMITTED: &str = "code omitted.";

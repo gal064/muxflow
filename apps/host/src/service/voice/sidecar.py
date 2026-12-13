@@ -169,7 +169,7 @@ class Speaker:
         return int((time.monotonic() - started) * 1000)
 
     def speak(self, text):
-        """Text to one MP3 clip: Piper's 16-bit PCM, encoded at 48 kbps mono."""
+        """Text to one MP3 clip: Piper's 16-bit PCM, encoded at 16 kbps mono."""
         if self.voice is None:
             raise Refusal("model", "voice is not loaded")
         import lameenc
@@ -181,7 +181,7 @@ class Speaker:
         if not pcm:
             raise Refusal("input", "the text has nothing speakable in it")
         encoder = lameenc.Encoder()
-        encoder.set_bit_rate(48)
+        encoder.set_bit_rate(16)
         encoder.set_in_sample_rate(self.voice.config.sample_rate)
         encoder.set_channels(1)
         encoder.set_quality(5)
