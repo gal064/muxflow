@@ -130,6 +130,15 @@ describe("ChatMarkdown", () => {
     expect(plain(byLabel(view, "Copy code"))).toBe("Copy");
   });
 
+  it("wraps prose in a fence instead of scrolling it sideways", () => {
+    const draft = "Hi Dana, here is the long draft of the message, one paragraph on one line.";
+    const view = render(<ChatMarkdown source={"```text\n" + draft + "\n```"} />);
+    const prose = textElement(view, draft);
+    expect(StyleSheet.flatten(prose.props.style).fontFamily).toBe("JetBrains Mono");
+    expect(view.root.findAll((node) => isHost(node, "ScrollView") && node.findAll((child) => child === prose).length > 0)).toHaveLength(0);
+    expect(byLabel(view, "Copy code")).toBeDefined();
+  });
+
   it("does not say Copied when the clipboard refuses", async () => {
     vi.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new Error("no clipboard"));
     const view = render(<ChatMarkdown source={"```\nx\n```"} />);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { columnWidth, fileName, parseChatMarkdown, splitPosition, streamingCodeText, type ChatBlock, type ChatCodeBlock } from "./chatMarkdownModel";
+import { codeWraps, columnWidth, fileName, parseChatMarkdown, splitPosition, streamingCodeText, type ChatBlock, type ChatCodeBlock } from "./chatMarkdownModel";
 
 function only(source: string): ChatBlock {
   const blocks = parseChatMarkdown(source);
@@ -97,6 +97,17 @@ describe("chat Markdown blocks", () => {
     expect(streamingCodeText(open)).toBe("let a = 1;");
     const closed = only("````js\nlet a = 1;\n``\n````") as ChatCodeBlock;
     expect(streamingCodeText(closed)).toBe("let a = 1;\n``");
+  });
+
+  it("wraps a fence of prose and keeps a fence of code on whole lines", () => {
+    for (const fence of ["```", "```text", "```TXT", "```markdown", "```md"]) {
+      expect(codeWraps(only(fence + "\nHi Dana, a long draft\n```") as ChatCodeBlock)).toBe(true);
+    }
+    expect(codeWraps(only("    an indented note") as ChatCodeBlock)).toBe(true);
+    expect(codeWraps(only("```\nsrc/\n├── app.ts\n└── lib/\n```") as ChatCodeBlock)).toBe(false);
+    for (const fence of ["```rust", "```sh", "```diff", "```json"]) {
+      expect(codeWraps(only(fence + "\nlet a = 1;\n```") as ChatCodeBlock)).toBe(false);
+    }
   });
 
   it("reads a table with its alignments and inline styles", () => {

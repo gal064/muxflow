@@ -6,6 +6,7 @@ import { externalLinkTarget } from "../../../ui/externalLinks";
 import type { ChatFileLinks } from "../chatFileLinks";
 import { chatText, colors, fixedChromeText, fonts, metrics, radii } from "../../../ui/tokens";
 import {
+  codeWraps,
   columnWidth,
   fileName,
   parseChatMarkdown,
@@ -131,19 +132,28 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-/** Code in a box: its language and a copy button on top, lines that scroll sideways instead of wrapping. */
+/**
+ * Code in a box: its language and a copy button on top. Code's lines scroll
+ * sideways instead of wrapping; prose in a fence (no language, `text`,
+ * `markdown`) wraps, so a long paragraph does not become one long line.
+ */
 function CodeBlock({ block, tail }: { block: ChatCodeBlock; tail: boolean }) {
   const text = tail ? streamingCodeText(block) : block.text;
   const selectable = useContext(Selectable);
+  const body = <Text selectable={selectable} style={styles.codeText}>{text}</Text>;
   return (
     <View style={styles.code}>
       <View style={styles.codeTop}>
         <Text {...fixedChromeText} numberOfLines={1} style={styles.codeLanguage}>{block.language}</Text>
         <CopyButton text={text} />
       </View>
-      <ScrollView contentContainerStyle={styles.codeScroll} horizontal>
-        <Sideways><Text selectable={selectable} style={styles.codeText}>{text}</Text></Sideways>
-      </ScrollView>
+      {codeWraps(block) ? (
+        <View style={styles.codeWrap}>{body}</View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.codeScroll} horizontal>
+          <Sideways>{body}</Sideways>
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -302,6 +312,7 @@ const styles = StyleSheet.create({
   copyLabel: { color: colors.chromeDim, fontSize: chatText.meta },
   copiedLabel: { color: colors.okInk, fontSize: chatText.meta },
   codeScroll: { flexDirection: "row", paddingHorizontal: 10, paddingVertical: 8 },
+  codeWrap: { paddingHorizontal: 10, paddingVertical: 8 },
   codeText: { color: colors.chromeInkStrong, fontFamily: fonts.mono, fontSize: chatText.code, lineHeight: chatText.codeLine },
 
   table: { borderColor: colors.chromeHairline, borderRadius: radii.card, borderWidth: metrics.hairlineWidth },
