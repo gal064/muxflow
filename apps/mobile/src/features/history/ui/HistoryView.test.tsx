@@ -44,11 +44,9 @@ describe("phone history mock", () => {
     const shown = textOf(view.toJSON());
     expect(shown).toContain("Search sessions");
     expect(shown).toContain("All Snoozed");
-    expect(shown).toContain("Wrapped link bug running");
-    expect(shown).toContain("File links on mobile yesterday");
-    expect(shown).toContain("Docs link checker Mon 09:00 Wake now");
-    expect(shown).toContain("Release notes Mon");
-    expect(shown).toContain("OSC 8 hyperlink support 12 Oct");
+    expect(shown).toContain("SNOOZED Docs link checker Mon 09:00 Wake now RUNNING Wrapped link bug RECENT File links on mobile yesterday Release notes Mon OSC 8 hyperlink support 12 Oct");
+    // A running row shows no word, but its label still says it runs.
+    expect(byLabel(view, /^Wrapped link bug,/).props.accessibilityLabel).toBe("Wrapped link bug, muxflow, running");
     writeRender("history", view.toJSON());
 
     press(byLabel(view, /^Wrapped link bug,/));
@@ -63,6 +61,7 @@ describe("phone history mock", () => {
     type(byLabel(view, "Search sessions"), "");
     press(byText(view, "Snoozed"));
     expect(allByLabel(view, /^[^,]+, (muxflow|site), /)).toHaveLength(1);
+    expect(textOf(view.toJSON())).not.toContain("SNOOZED");
     writeRender("history-snoozed", view.toJSON());
   });
 

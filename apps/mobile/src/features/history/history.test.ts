@@ -2,10 +2,10 @@ import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
 import { Operation, ResponseSchema } from "../../protocol/gen/envelope_pb";
-import { HistoryAction, HistoryEntrySchema, HistoryEventSchema } from "../../protocol/gen/history_pb";
+import { HistoryAction, HistoryEntrySchema, HistoryEventSchema, type HistoryEntry } from "../../protocol/gen/history_pb";
 import { FakeConnection } from "../voice/testing";
 import { createHistoryStore, HistoryClient } from "./HistoryClient";
-import { fuzzyMatch, historyMeta, historyRows, snoozeBlocked, snoozeChoices, wakeLabel, whenLabel } from "./historyModel";
+import { fuzzyMatch, historyMeta, historyRows, historySections, snoozeBlocked, snoozeChoices, wakeLabel, whenLabel } from "./historyModel";
 
 import { at, historyEntries, NOW } from "./testing";
 
@@ -16,6 +16,32 @@ describe("history rows", () => {
     const entries = historyEntries();
     expect(historyRows(entries, "all", "", provider).map((entry) => entry.nativeSessionId)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
     expect(historyRows(entries, "snoozed", "", provider).map((entry) => entry.nativeSessionId)).toEqual(["s3"]);
+  });
+
+  it("groups All as the desktop does: snoozed by wake time, then running, then the rest", () => {
+    const entry = (fields: Omit<Partial<HistoryEntry>, "$typeName" | "$unknown">) => create(HistoryEntrySchema, { adapterId: "claude", workspaceName: "muxflow", ...fields });
+    const entries = [
+      ...historyEntries(),
+      entry({ nativeSessionId: "s6", title: "Voice cleanup", lastActiveAtUnixMillis: at(-4), snoozedUntilUnixMillis: at(0, 16) }),
+      entry({ nativeSessionId: "s7", title: "Pitch deck", running: true, lastActiveAtUnixMillis: at(-5) }),
+      entry({ nativeSessionId: "s8", title: "Woken link fix", woke: true, lastActiveAtUnixMillis: at(-6) }),
+    ];
+    const ids = (query: string) => historySections(historyRows(entries, "all", query, provider), query)
+      .map((section) => [section.title, section.rows.map((row) => row.nativeSessionId)]);
+    expect(ids("")).toEqual([
+      ["Snoozed", ["s6", "s3"]],
+      ["Running", ["s1", "s7"]],
+      ["Recent", ["s2", "s4", "s5", "s8"]],
+    ]);
+    // A search keeps each match in its own group, and drops the empty ones.
+    expect(ids("link")).toEqual([
+      ["Snoozed", ["s3"]],
+      ["Running", ["s1"]],
+      ["Recent", ["s2", "s5", "s8"]],
+    ]);
+    expect(ids("pitch")).toEqual([["Running", ["s7"]]]);
+    // With a query, snoozed rows keep the search's order, not the wake time.
+    expect(ids("c")[0]).toEqual(["Snoozed", ["s3", "s6"]]);
   });
 
   it("searches titles first, then workspace and provider, fuzzily", () => {
@@ -35,6 +61,8 @@ describe("history rows", () => {
     expect(historyMeta(recent!, NOW)).toBe("Mon");
     expect(historyMeta(old!, NOW)).toBe("12 Oct");
     expect(historyMeta(create(HistoryEntrySchema, { woke: true, snoozedUntilUnixMillis: at(-1) }), NOW)).toBe("woke");
+    // Snoozed while its pane is still closing: the wake time, not "running".
+    expect(historyMeta(create(HistoryEntrySchema, { running: true, snoozedUntilUnixMillis: at(4, 9) }), NOW)).toBe("Mon 09:00");
     expect(whenLabel(Number(at(0, 9, 5)), NOW)).toBe("09:05");
     expect(wakeLabel(Number(at(1, 9)), NOW)).toBe("tomorrow 09:00");
     expect(wakeLabel(Number(at(10, 9)), NOW)).toBe("22 Nov 09:00");
