@@ -4,7 +4,7 @@ import type { HistoryEntry } from "../../../protocol/gen/history_pb";
 import { EmptyState } from "../../../ui/components/EmptyState";
 import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
 import { AgentIcon } from "../../agents/ui/AgentIcon";
-import { historyMeta, isSnoozed, type HistoryFilter } from "../historyModel";
+import { historyMeta, historySections, isSnoozed, type HistoryFilter, type HistorySection } from "../historyModel";
 
 export interface HistoryViewProps {
   rows: HistoryEntry[];
@@ -28,8 +28,13 @@ export function entryKey(entry: Pick<HistoryEntry, "adapterId" | "nativeSessionI
   return `${entry.adapterId}\u0000${entry.nativeSessionId}`;
 }
 
-/** History (chat-mock.html, "Phone"): All or Snoozed, a search field, one row per session. */
+/**
+ * History (chat-mock.html, "Phone"): All or Snoozed, a search field, one row
+ * per session. All groups them as the desktop does: Snoozed, Running, Recent.
+ */
 export function HistoryView({ rows, loading, error, total, filter, onFilter, query, onQuery, busyKey, now, onOpen, onWake }: HistoryViewProps) {
+  // The Snoozed tab is one group already, so it has no heading.
+  const sections: HistorySection[] = filter === "all" ? historySections(rows, query) : [{ key: "snoozed", title: "", rows }];
   return (
     <View style={styles.root}>
       <View style={styles.top}>
@@ -68,8 +73,15 @@ export function HistoryView({ rows, loading, error, total, filter, onFilter, que
             lines={query ? ["Search matches titles, workspaces and providers."] : filter === "snoozed" ? ["Snooze an agent from its long-press menu."] : ["Agent sessions the host sees show up here."]}
           />
         ) : null}
-        {rows.map((entry) => (
-          <HistoryRow busy={busyKey === entryKey(entry)} entry={entry} key={entryKey(entry)} now={now} onOpen={onOpen} onWake={onWake} />
+        {sections.map((section) => (
+          <View key={section.key} style={styles.section}>
+            {section.title ? (
+              <Text {...fixedChromeText} accessibilityLabel={section.title} accessibilityRole="header" style={styles.heading}>{section.title.toUpperCase()}</Text>
+            ) : null}
+            {section.rows.map((entry) => (
+              <HistoryRow busy={busyKey === entryKey(entry)} entry={entry} key={entryKey(entry)} now={now} onOpen={onOpen} onWake={onWake} />
+            ))}
+          </View>
         ))}
       </ScrollView>
     </View>
@@ -98,8 +110,9 @@ function HistoryRow({ entry, now, busy, onOpen, onWake }: { entry: HistoryEntry;
       </View>
       {isSnoozed(entry) ? <View style={styles.sleep} /> : null}
       <Text numberOfLines={1} style={styles.name}>{title}</Text>
-      {busy ? <ActivityIndicator color={colors.accent} size="small" /> : (
-        <Text {...fixedChromeText} numberOfLines={1} style={[styles.meta, entry.running && styles.metaRunning, entry.woke && styles.metaWoke]}>{meta}</Text>
+      {/* A running row sits under Running, so it shows no word; its label still says it. */}
+      {busy ? <ActivityIndicator color={colors.accent} size="small" /> : entry.running && !snoozed ? null : (
+        <Text {...fixedChromeText} numberOfLines={1} style={[styles.meta, entry.woke && styles.metaWoke]}>{meta}</Text>
       )}
       {snoozed && !busy ? (
         <Pressable accessibilityLabel={`Wake ${title} now`} accessibilityRole="button" hitSlop={8} onPress={() => onWake(entry)} style={({ pressed }) => [styles.wake, pressed && styles.pressed]}>
@@ -120,6 +133,8 @@ const styles = StyleSheet.create({
   segLabel: { color: colors.chromeDim, fontSize: typeScale.meta },
   segLabelOn: { color: colors.accent, fontWeight: "600" },
   list: { gap: 2, paddingBottom: 16, paddingHorizontal: 8 },
+  section: { gap: 2 },
+  heading: { color: colors.chromeFaint, fontSize: typeScale.meta, fontWeight: "600", letterSpacing: 0.5, paddingBottom: 2, paddingHorizontal: 8, paddingTop: 10 },
   spinner: { paddingTop: 24 },
   row: { alignItems: "center", borderRadius: 7, flexDirection: "row", gap: 8, minHeight: 48, paddingHorizontal: 8 },
   rowWoke: { backgroundColor: colors.accentWash, borderColor: colors.accent, borderWidth: 1 },
@@ -128,7 +143,6 @@ const styles = StyleSheet.create({
   sleep: { borderColor: colors.chromeFaint, borderRadius: 4, borderStyle: "dashed", borderWidth: 1.5, height: 8, width: 8 },
   name: { color: colors.chromeInk, flex: 1, fontSize: typeScale.body, minWidth: 0 },
   meta: { color: colors.chromeDim, flexShrink: 0, fontSize: 11.5 },
-  metaRunning: { color: colors.ok },
   metaWoke: { color: colors.accent, fontWeight: "600" },
   wake: { borderColor: colors.chromeBorder, borderRadius: 5, borderWidth: 1, justifyContent: "center", minHeight: 36, paddingHorizontal: 10 },
   wakeLabel: { color: colors.chromeDim, fontSize: 11.5 },
