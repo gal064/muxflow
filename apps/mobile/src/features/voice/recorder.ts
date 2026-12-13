@@ -68,7 +68,7 @@ export function createExpoRecorder(log?: (line: string) => void): VoiceRecorder 
       interruptionMode: "duckOthers",
       shouldPlayInBackground: PLAY_IN_BACKGROUND,
       // The loudspeaker remains the phone fallback, while selecting a headset
-      // input below moves the play-and-record route to that headset as a pair.
+      // input (`routeToPreferredInput`) moves the play-and-record route to that headset as a pair.
       shouldRouteThroughEarpiece: false,
     });
     if (!swept) {
@@ -78,7 +78,11 @@ export function createExpoRecorder(log?: (line: string) => void): VoiceRecorder 
     }
     recorder ??= new AudioModule.AudioRecorder(nativeRecordingOptions(RECORDING_PRESET, Platform.OS));
     await recorder.prepareToRecordAsync();
-    bluetoothRouteSelected = routeToPreferredInput(recorder);
+    // Android: selecting a Bluetooth mic puts the headset into call mode (SCO)
+    // at once, and a reply played while it is held there is unreliable. The
+    // recorder re-arms right after every take, i.e. just before the reply, so
+    // the headset mic is selected only on the press (see `record`).
+    if (Platform.OS !== "android") bluetoothRouteSelected = routeToPreferredInput(recorder);
     prepared = true;
     preparedUri = recorder.uri;
     report("prepared");
@@ -95,7 +99,14 @@ export function createExpoRecorder(log?: (line: string) => void): VoiceRecorder 
       if (!recorder || !prepared) throw new Error("recorder not prepared");
       bluetoothRouteSelected = routeToPreferredInput(recorder) || bluetoothRouteSelected;
       startedAt = Date.now();
-      recorder.record();
+      try {
+        recorder.record();
+      } catch (error) {
+        // A take that never started must not leave the headset in call mode.
+        restorePlaybackRoute(recorder, bluetoothRouteSelected);
+        bluetoothRouteSelected = false;
+        throw error;
+      }
       recording = true;
       report("started");
     },
@@ -142,9 +153,11 @@ export function createExpoRecorder(log?: (line: string) => void): VoiceRecorder 
 
 /**
  * Prefer the microphone that belongs to connected headphones. Expo exposes
- * this only after prepare. Selection happens at prepare time so Android's
- * asynchronous Bluetooth SCO route can settle, then again at press time in
- * case headphones connected while the screen was already open.
+ * this only after prepare. On iOS selection happens at prepare time and again
+ * at press time in case headphones connected while the screen was open. On
+ * Android it happens only at press time: a Bluetooth mic means call mode
+ * (`setCommunicationDevice`), which must not be held while a reply plays. The
+ * cost is that the SCO link settles during the first moments of the take.
  *
  * Android 8/9 can enumerate inputs but cannot set one through MediaRecorder;
  * a routing refusal there must not turn a usable phone microphone into a
