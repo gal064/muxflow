@@ -40,6 +40,7 @@ pub(super) fn supervise_bridge(
     connection: ConnectionSpec,
     channel: TerminalEventChannel,
     client: Arc<TerminalClient>,
+    after_resume: bool,
 ) {
     let mut attempt = 0_u32;
     while !client.stop_signal.is_stopped() {
@@ -59,7 +60,9 @@ pub(super) fn supervise_bridge(
         // connecting event, and the acquired lease is passed into bridge
         // startup so startup cannot immediately repeat `ssh -O check`.
         let lease =
-            acquire_control_master_cancellable(&connection, || client.stop_signal.is_stopped());
+            acquire_control_master_cancellable(&connection, after_resume && attempt == 0, || {
+                client.stop_signal.is_stopped()
+            });
         if client.stop_signal.is_stopped() {
             break;
         }

@@ -16,7 +16,7 @@ use std::{
 use desktop_core::{
     app_state::{AppStateStore, PersistedAppState, load_app_state, reset_app_state},
     connection::{
-        ConnectionSpec, ProfileStore,
+        ConnectionSpec, ProfileStore, TerminalStart,
         chat::{ChatAction, ChatAgentMode, ChatEvent, ChatRequest},
         helper::{HelperInstallReport, HelperRollback},
         profiles::{
@@ -169,6 +169,14 @@ struct TopologyBurst {
     count: u32,
 }
 
+/// Scoped to a bridge so a manual reconnect never inherits wake recovery.
+#[derive(Clone, Copy)]
+enum WakeRecovery {
+    Retiring,
+    FirstConnect,
+    Retrying,
+}
+
 /// One native bridge, from `start_terminal` to `stop_terminal`.
 struct RunningBridge {
     key: (ConnectionSpec, u64),
@@ -178,6 +186,7 @@ struct RunningBridge {
     terminal_epoch: u64,
     acks: DeliveryAcks,
     recovering_flow_stall: bool,
+    wake: Option<WakeRecovery>,
     topology_burst: Option<TopologyBurst>,
     /// Invalidates a pending mode negotiation when transport state changes.
     mode_attempt: u64,
@@ -511,6 +520,13 @@ impl ConnectionController {
         self.runtimes
             .get(&self.active_profile_id())
             .is_some_and(|runtime| runtime.quiet_reconnect)
+    }
+
+    pub(super) fn resuming(&self) -> bool {
+        self.runtimes
+            .get(&self.active_profile_id())
+            .and_then(|runtime| runtime.bridge.as_ref())
+            .is_some_and(|bridge| bridge.wake.is_some())
     }
 
     pub fn active_host_label(&self) -> String {
@@ -1270,11 +1286,18 @@ impl ConnectionController {
             "reconnect.desktopResume",
             json!({ "trigger": trigger.name(), "probe": probe }),
         );
+        for runtime in self.runtimes.values_mut() {
+            if let Some(bridge) = &mut runtime.bridge
+                && bridge.client_id.is_some()
+                && matches!(bridge.key.0, ConnectionSpec::Ssh { .. })
+            {
+                bridge.wake = Some(WakeRecovery::Retiring);
+            }
+        }
         for profile_id in self.links.order.clone() {
             self.dispatch(HostLinksAction::Detail {
                 profile_id,
-                detail: "System resumed; reconnecting for an authoritative state refresh."
-                    .to_owned(),
+                detail: String::new(),
             });
         }
         cx.notify();
@@ -1285,7 +1308,7 @@ impl ConnectionController {
             let _ = discard.await;
             let _ = this.update(cx, |this, cx| {
                 this.dispatch(HostLinksAction::ReconnectAll);
-                this.settle(cx);
+                this.settle_with_resume(true, cx);
             });
         })
         .detach();
@@ -1396,11 +1419,15 @@ impl ConnectionController {
 
     /// Everything that follows from a state change, once per entry point.
     fn settle(&mut self, cx: &mut Context<Self>) {
+        self.settle_with_resume(false, cx);
+    }
+
+    fn settle_with_resume(&mut self, after_resume: bool, cx: &mut Context<Self>) {
         if self.profiles_hydrated {
             let hosts = shown_host_profiles(&self.profiles, &self.connection);
             self.dispatch(HostLinksAction::Sync(hosts));
         }
-        self.reconcile_bridges(cx);
+        self.reconcile_bridges(after_resume, cx);
         self.sync_terminal_clients(cx);
         self.observe_transitions(cx);
         if let Some(link) = self.active_link() {
@@ -1420,7 +1447,7 @@ impl ConnectionController {
         cx.notify();
     }
 
-    fn reconcile_bridges(&mut self, cx: &mut Context<Self>) {
+    fn reconcile_bridges(&mut self, after_resume: bool, cx: &mut Context<Self>) {
         let active = self.active_profile_id();
         let stale: Vec<String> = self
             .runtimes
@@ -1458,7 +1485,7 @@ impl ConnectionController {
                 .bridge
                 .is_none()
             {
-                self.start_bridge(&profile_id, cx);
+                self.start_bridge(&profile_id, after_resume, cx);
             }
         }
     }
@@ -1604,7 +1631,7 @@ impl ConnectionController {
     /// One host's bridge: every event it reports, handled the same way for
     /// every host, with the profile id deciding which link the answer belongs
     /// to and whether it is the one on screen.
-    fn start_bridge(&mut self, profile_id: &str, cx: &mut Context<Self>) {
+    fn start_bridge(&mut self, profile_id: &str, after_resume: bool, cx: &mut Context<Self>) {
         let Some(link) = self.links.link(profile_id).cloned() else {
             return;
         };
@@ -1617,10 +1644,14 @@ impl ConnectionController {
             .then(|| link.active_session_id.clone())
             .flatten()
             .unwrap_or_default();
+        let after_resume = after_resume && matches!(link.connection, ConnectionSpec::Ssh { .. });
         let started = self.backend.start_terminal(
             session_id,
             link.connection.clone(),
-            attach,
+            TerminalStart {
+                attach,
+                after_resume,
+            },
             Arc::new(ChannelSink(sender)),
         );
         let token = self.next_bridge_token;
@@ -1652,6 +1683,7 @@ impl ConnectionController {
             terminal_epoch: 0,
             acks: DeliveryAcks::default(),
             recovering_flow_stall: false,
+            wake: (after_resume && started.is_ok()).then_some(WakeRecovery::FirstConnect),
             topology_burst: None,
             mode_attempt: 0,
             mode_pending: false,
@@ -1943,6 +1975,7 @@ impl ConnectionController {
         error: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        let mut expected = false;
         if let Some(bridge) = self
             .runtimes
             .get_mut(profile_id)
@@ -1950,6 +1983,18 @@ impl ConnectionController {
         {
             bridge.mode_attempt += 1;
             bridge.mode_pending = false;
+            bridge.wake = match (bridge.wake, error) {
+                (Some(WakeRecovery::Retiring), Some("host bridge closed")) => bridge.wake,
+                // The first timeout is followed by an immediate retry.
+                (Some(WakeRecovery::FirstConnect), Some(message))
+                    if message.starts_with("OpenSSH control master failed:")
+                        && message.ends_with("timed out") =>
+                {
+                    Some(WakeRecovery::Retrying)
+                }
+                _ => None,
+            };
+            expected = bridge.wake.is_some();
         }
         self.dispatch(HostLinksAction::Client {
             profile_id: profile_id.to_owned(),
@@ -1967,6 +2012,11 @@ impl ConnectionController {
                 "link.bridgeDown",
                 json!({ "hostProfileId": profile_id, "event": kind, "detail": detail }),
             );
+        }
+        // Keep the diagnostic, but don't count our own shutdown as a network
+        // loss or replace the progress strip with the old bridge's EOF.
+        if expected {
+            return;
         }
         let shown = user_facing_bridge_failure(&detail).to_owned();
         // Closing the last workspace ends the tmux server, and reconnecting
@@ -2197,6 +2247,9 @@ impl ConnectionController {
         if phase == ConnectionPhase::Connected {
             if let Some(runtime) = self.runtimes.get_mut(profile_id) {
                 runtime.quiet_reconnect = false;
+                if let Some(bridge) = &mut runtime.bridge {
+                    bridge.wake = None;
+                }
                 runtime.journaled_down = None;
             }
             self.dispatch(HostLinksAction::Detail {

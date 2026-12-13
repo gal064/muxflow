@@ -890,11 +890,19 @@ fn send_terminal_colors(clients: Vec<Arc<TerminalClient>>) {
     });
 }
 
+/// Options for one bridge supervisor. Wake recovery belongs to this
+/// invocation, even if the old SSH master exited before the resume event.
+#[derive(Clone, Copy)]
+pub struct TerminalStart {
+    pub attach: bool,
+    pub after_resume: bool,
+}
+
 pub fn start_terminal(
     session_id: String,
     pane_ids: Vec<String>,
     connection: ConnectionSpec,
-    attach: bool,
+    start: TerminalStart,
     measurement_id: String,
     on_event: Arc<dyn EventSink>,
     clients: &TerminalClients,
@@ -918,7 +926,7 @@ pub fn start_terminal(
         ConnectionSpec::Local => "local".into(),
         ConnectionSpec::Ssh { profile_id, .. } => profile_id.clone(),
     };
-    if attach {
+    if start.attach {
         *client.terminal_selection.lock().unwrap() = Some(TerminalSelection {
             session_id,
             pane_ids,
@@ -941,7 +949,15 @@ pub fn start_terminal(
     let worker_channel = event_channel.clone();
     thread::Builder::new()
         .name(format!("host-bridge-{client_id}"))
-        .spawn(move || supervise_bridge(worker_id, connection, worker_channel, worker_client))
+        .spawn(move || {
+            supervise_bridge(
+                worker_id,
+                connection,
+                worker_channel,
+                worker_client,
+                start.after_resume,
+            )
+        })
         .map_err(|error| {
             client.shutdown_transport("host bridge supervisor failed to start");
             let _ = event_channel.send(encode_event(TerminalEvent::ConnectionState {

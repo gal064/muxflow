@@ -231,6 +231,11 @@ pub(super) fn host_helper_path() -> Result<PathBuf, String> {
 }
 
 pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
+    // This also bounds key exchange, so leave room for loaded hosts and ProxyJump.
+    ssh_with_connect_timeout(config_path, 10)
+}
+
+fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command {
     let mut command = Command::new("ssh");
     if let Some(path) = config_path {
         command.arg("-F").arg(path);
@@ -247,13 +252,8 @@ pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
         "ServerAliveInterval=15",
         "-o",
         "ServerAliveCountMax=3",
-        // A reconnect attempted right after a wake meets a route that is still
-        // black-holed, and the OS default leaves it stuck there for about 75 s —
-        // long enough to outlive the backoff step that scheduled it. This bounds
-        // the handshake and key exchange as well as the connect, so it has to
-        // stay generous enough for a loaded host or a ProxyJump chain.
         "-o",
-        "ConnectTimeout=10",
+        &format!("ConnectTimeout={seconds}"),
     ]);
     command
 }

@@ -178,7 +178,7 @@ impl ConnectionBackend for Host {
         &self,
         _: String,
         _: ConnectionSpec,
-        _: bool,
+        _: desktop_core::connection::TerminalStart,
         sink: Arc<dyn EventSink>,
     ) -> Result<String, String> {
         let mut state = self.0.lock().unwrap();

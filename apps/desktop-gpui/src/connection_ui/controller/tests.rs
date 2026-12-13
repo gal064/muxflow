@@ -32,6 +32,7 @@ struct Bridge {
     client_id: String,
     connection: ConnectionSpec,
     attach: bool,
+    after_resume: bool,
     session_id: String,
     sink: Arc<dyn EventSink>,
 }
@@ -52,6 +53,7 @@ struct FakeState {
     link_probes: VecDeque<Result<(), String>>,
     hold_link_probes: bool,
     discards: u32,
+    hold_discard: Option<oneshot::Receiver<()>>,
     saved_app_states: Vec<PersistedAppState>,
     save_failure: Option<String>,
     late_requests: Option<u32>,
@@ -218,7 +220,7 @@ impl ConnectionBackend for Fake {
         &self,
         session_id: String,
         connection: ConnectionSpec,
-        attach: bool,
+        start: TerminalStart,
         sink: Arc<dyn EventSink>,
     ) -> Result<String, String> {
         let mut state = self.state();
@@ -229,7 +231,8 @@ impl ConnectionBackend for Fake {
         state.bridges.push(Bridge {
             client_id: client_id.clone(),
             connection,
-            attach,
+            attach: start.attach,
+            after_resume: start.after_resume,
             session_id,
             sink,
         });
@@ -261,7 +264,11 @@ impl ConnectionBackend for Fake {
     }
 
     fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>> {
-        self.state().discards += 1;
+        let mut state = self.state();
+        state.discards += 1;
+        if let Some(wait) = state.hold_discard.take() {
+            return async move { wait.await.map_err(|e| e.to_string()) }.boxed();
+        }
         async { Ok(()) }.boxed()
     }
 
@@ -1492,12 +1499,8 @@ fn rebuilds_every_link_when_the_active_link_does_not_answer_and_none_when_it_doe
     let after = epochs(&harness, cx);
     assert!(after.iter().zip(&before).all(|(new, old)| new > old));
     harness.read(cx, |state| {
-        for link in state.links() {
-            assert_eq!(
-                link.detail,
-                "System resumed; reconnecting for an authoritative state refresh."
-            );
-        }
+        assert!(!state.resuming(), "the active local host has no SSH master");
+        assert!(state.links().all(|link| link.detail.is_empty()));
     });
     let state = harness.fake.state();
     let last = |id: &str| {
@@ -1510,6 +1513,88 @@ fn rebuilds_every_link_when_the_active_link_does_not_answer_and_none_when_it_doe
     };
     assert!(last("local").attach);
     assert!(!last("remote-a").attach);
+    assert!(!last("local").after_resume);
+    assert!(last("remote-a").after_resume);
+}
+
+#[gpui_kit::test]
+fn only_the_retiring_ssh_bridge_closes_silently_on_wake(cx: &mut TestAppContext) {
+    let (release, wait) = oneshot::channel();
+    let harness = ssh_host(cx, |fake| {
+        fake.state().hold_discard = Some(wait);
+        fake.state().link_probes.push_back(Err("dead".into()));
+    });
+    let statuses = harness.statuses(cx);
+    harness.publish(cx, 0, vec![state_frame("connected")]);
+    let token = harness.read(cx, |state| {
+        state.runtimes["remote-a"].bridge.as_ref().unwrap().token
+    });
+    harness.update(cx, |state, cx| state.desktop_resumed(cx));
+    let close = "host bridge closed";
+    harness.publish(cx, 0, vec![error_frame(close), state_frame("disconnected")]);
+    assert_eq!(detail(&harness, cx), "");
+    assert!(
+        harness
+            .fake
+            .incident_kinds()
+            .contains(&"link.bridgeDown".to_owned())
+    );
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    // The other delivery order: an old frame arriving after replacement.
+    harness.update(cx, |state, cx| {
+        state.on_frames(
+            "remote-a",
+            token,
+            vec![EventBody::Raw(error_frame(close))],
+            cx,
+        );
+    });
+    assert!(harness.read(cx, |state| state.resuming()));
+    harness.publish(cx, 1, vec![state_frame("connected")]);
+    assert!(!harness.read(cx, |state| state.resuming()));
+    harness.publish(cx, 1, vec![error_frame(close)]);
+    assert_eq!(detail(&harness, cx), close);
+    assert_eq!(count(&statuses, VERDICT), 0, "wake counted as a lost link");
+}
+
+const CONNECT_TIMEOUT: &str =
+    "OpenSSH control master failed: ssh: connect to host qa-host port 22: Operation timed out";
+
+#[gpui_kit::test]
+fn a_manual_reconnect_during_resume_shows_its_first_timeout(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |_| {});
+    harness.update(cx, |state, cx| state.desktop_resumed(cx));
+    assert!(harness.read(cx, |state| state.resuming()));
+    harness.update(cx, |state, cx| state.reconnect(cx));
+    // The original bridge wasn't connected, so the probe was skipped.
+    // Only the resume replacement gets a short first attempt.
+    let starts: Vec<_> = harness
+        .fake
+        .state()
+        .bridges
+        .iter()
+        .map(|b| b.after_resume)
+        .collect();
+    assert_eq!(starts, [false, true, false]);
+    harness.publish(cx, 2, vec![error_frame(CONNECT_TIMEOUT)]);
+    assert_eq!(detail(&harness, cx), CONNECT_TIMEOUT);
+    assert!(!harness.read(cx, |state| state.resuming()));
+}
+
+#[gpui_kit::test]
+fn the_first_real_replacement_error_surfaces_during_resume(cx: &mut TestAppContext) {
+    for error in [
+        REFUSED,
+        "host bridge closed",
+        "Permission denied (publickey)",
+    ] {
+        let harness = ssh_host(cx, |_| {});
+        harness.update(cx, |state, cx| state.desktop_resumed(cx));
+        harness.publish(cx, 1, vec![error_frame(error)]);
+        assert_eq!(detail(&harness, cx), error);
+        assert!(!harness.read(cx, |state| state.resuming()));
+    }
 }
 
 #[gpui_kit::test]
@@ -2108,6 +2193,32 @@ mod surface {
                 "Host Local over local, connected. Open the host menu."
             ),
             Some(Role::Button)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn wake_strip_shows_progress_until_the_retry_fails(cx: &mut TestAppContext) {
+        let harness = ssh_host(cx, |_| {});
+        let mut visual = open(cx, &harness);
+        harness
+            .controller
+            .update(&mut visual, |state, cx| state.desktop_resumed(cx));
+        visual.run_until_parked();
+        harness.publish_visual(&mut visual, 1, state_frame("connecting"));
+        visual
+            .executor()
+            .advance_clock(Duration::from_millis(FIRST_CONNECT_STRIP_DELAY_MS));
+        visual.run_until_parked();
+        let title = "Reconnecting to tmux…";
+        assert_eq!(role_of(&mut visual, title), Some(Role::Status));
+        let timeout = CONNECT_TIMEOUT;
+        harness.publish_visual(&mut visual, 1, error_frame(timeout));
+        harness.publish_visual(&mut visual, 1, state_frame("reconnecting"));
+        assert_eq!(role_of(&mut visual, title), Some(Role::Status));
+        harness.publish_visual(&mut visual, 1, error_frame(timeout));
+        assert_eq!(
+            role_of(&mut visual, &format!("{title} {timeout}")),
+            Some(Role::Status)
         );
     }
 

@@ -387,16 +387,7 @@ fn shutdown_cancels_a_check_on_a_nonresponsive_control_socket() {
         };
     }
     let worker_master = master.clone();
-    let worker_socket = socket.clone();
-    let worker = thread::spawn(move || {
-        coordinate_master(
-            &worker_master,
-            "unresponsive-host",
-            None,
-            &worker_socket,
-            &|| false,
-        )
-    });
+    let worker = thread::spawn(move || coordinate_master(&worker_master, false, &|| false));
     accepted_receiver
         .recv_timeout(Duration::from_secs(1))
         .unwrap();
@@ -515,7 +506,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let replacement_identity = validated_control_socket_identity(&socket).unwrap().unwrap();
 
-    let outcome = coordinate_master(&master, "replacement-host", None, &socket, &|| false).unwrap();
+    let outcome = coordinate_master(&master, false, &|| false).unwrap();
 
     assert!(outcome.direct);
     assert!(matches!(
@@ -887,6 +878,19 @@ fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
         MasterLifecycle::Idle
     ));
     assert!(!socket.exists(), "discarded owned socket was not unlinked");
+}
+
+#[test]
+fn only_wake_master_establishment_uses_the_short_timeout() {
+    for (after_resume, expected) in [(true, "ConnectTimeout=4"), (false, "ConnectTimeout=10")] {
+        let command = master_command(None, after_resume);
+        let timeouts: Vec<_> = command
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("ConnectTimeout="))
+            .collect();
+        assert_eq!(timeouts, [expected]);
+    }
 }
 
 #[test]

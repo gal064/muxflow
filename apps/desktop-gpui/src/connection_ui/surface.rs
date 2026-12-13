@@ -8,7 +8,7 @@ use std::{rc::Rc, time::Duration};
 use gpui_kit::{
     App, Context, Entity, FontWeight, IntoElement, Render, Role, SharedString, Subscription, Task,
     Window,
-    base::RootPlugin,
+    base::{RootPlugin, TestSupportExt},
     component::{
         Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -193,7 +193,12 @@ impl ConnectionSurface {
             "Your workspaces stay on screen; typing and changes pause until the host is back."
                 .into()
         };
-        let title = strip_title(phase);
+        let resuming = state.resuming() && link.detail.is_empty();
+        let title = strip_title(if resuming {
+            ConnectionPhase::Reconnecting
+        } else {
+            phase
+        });
         let palette = theme::palette(cx);
         let reconnect = controller.clone();
         let settings = controller.clone();
@@ -217,12 +222,17 @@ impl ConnectionSurface {
                 .text_size(ui(TYPE_SECONDARY))
                 .bg(palette.chrome_raised)
                 .border_b_1()
-                .border_color(palette.warn)
+                .border_color(if resuming {
+                    palette.chrome_border
+                } else {
+                    palette.warn
+                })
                 .child(
                     h_flex()
                         .id("connection-strip-message")
+                        .test_support()
                         .role(Role::Status)
-                        .aria_label(format!("{title} {detail}"))
+                        .aria_label(format!("{title} {detail}").trim_end().to_owned())
                         .flex_1()
                         .min_w_0()
                         .gap(ui(8.))

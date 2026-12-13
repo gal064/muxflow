@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use desktop_core::{
     app_state::{AppStateStore, PersistedAppState, update_app_state},
     connection::{
-        self, ConnectionSpec, ProfileStore, TerminalClients,
+        self, ConnectionSpec, ProfileStore, TerminalClients, TerminalStart,
         agent::{AgentCommand, agent_request},
         automation::{AutomationCommand, automation_request},
         chat::{ChatRequest, ChatResponse, chat_request},
@@ -207,7 +207,7 @@ pub trait ConnectionBackend: TerminalBackend {
         &self,
         session_id: String,
         connection: ConnectionSpec,
-        attach: bool,
+        start: TerminalStart,
         sink: Arc<dyn EventSink>,
     ) -> Result<String, String>;
     fn stop_terminal(&self, client_id: String);
@@ -581,14 +581,14 @@ impl ConnectionBackend for NativeBackend {
         &self,
         session_id: String,
         connection: ConnectionSpec,
-        attach: bool,
+        start: TerminalStart,
         sink: Arc<dyn EventSink>,
     ) -> Result<String, String> {
         connection::start_terminal(
             session_id,
             Vec::new(),
             connection,
-            attach,
+            start,
             Uuid::new_v4().to_string(),
             sink,
             &self.clients,
