@@ -235,7 +235,7 @@ class SidecarTests(unittest.TestCase):
                     [
                         ("load", voice.name),
                         ("synthesize", "Hello there."),
-                        ("encoder", {"bit_rate": 48, "in_sample_rate": 22_050, "channels": 1, "quality": 5}),
+                        ("encoder", {"bit_rate": 16, "in_sample_rate": 22_050, "channels": 1, "quality": 5}),
                         ("encode", b"\x01\x00\x02\x00"),
                     ],
                 )
