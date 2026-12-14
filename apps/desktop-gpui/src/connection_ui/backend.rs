@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use desktop_core::{
     app_state::{AppStateStore, PersistedAppState, update_app_state},
     connection::{
-        self, ConnectionSpec, ProfileStore, TerminalClients,
+        self, ConnectionSpec, ProfileStore, TerminalClients, TerminalStart,
         agent::{AgentCommand, agent_request},
         automation::{AutomationCommand, automation_request},
         chat::{ChatRequest, ChatResponse, chat_request},
@@ -207,7 +207,7 @@ pub trait ConnectionBackend: TerminalBackend {
         &self,
         session_id: String,
         connection: ConnectionSpec,
-        attach: bool,
+        start: TerminalStart,
         sink: Arc<dyn EventSink>,
     ) -> Result<String, String>;
     fn stop_terminal(&self, client_id: String);
@@ -219,7 +219,10 @@ pub trait ConnectionBackend: TerminalBackend {
         bytes: u64,
     ) -> BoxFuture<'static, Result<(), String>>;
     fn probe_link(&self, client_id: String) -> BoxFuture<'static, Result<(), String>>;
-    fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>>;
+    fn discard_ssh_masters(
+        &self,
+        resumed_at: std::time::Instant,
+    ) -> BoxFuture<'static, Result<(), String>>;
     fn probe_helper(
         &self,
         connection: ConnectionSpec,
@@ -581,14 +584,14 @@ impl ConnectionBackend for NativeBackend {
         &self,
         session_id: String,
         connection: ConnectionSpec,
-        attach: bool,
+        start: TerminalStart,
         sink: Arc<dyn EventSink>,
     ) -> Result<String, String> {
         connection::start_terminal(
             session_id,
             Vec::new(),
             connection,
-            attach,
+            start,
             Uuid::new_v4().to_string(),
             sink,
             &self.clients,
@@ -619,8 +622,11 @@ impl ConnectionBackend for NativeBackend {
         spawned(async move { connection::probe_terminal_link(client_id, &clients).await })
     }
 
-    fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>> {
-        spawned(connection::discard_ssh_masters())
+    fn discard_ssh_masters(
+        &self,
+        resumed_at: std::time::Instant,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        spawned(connection::discard_ssh_masters(resumed_at))
     }
 
     fn probe_helper(

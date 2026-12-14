@@ -158,6 +158,7 @@ fn owned_master_expires_after_the_zero_lease_warm_window() {
         state.leases = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -380,6 +381,7 @@ fn shutdown_cancels_a_check_on_a_nonresponsive_control_socket() {
         let mut state = master.coordination.state.lock().unwrap();
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -387,16 +389,7 @@ fn shutdown_cancels_a_check_on_a_nonresponsive_control_socket() {
         };
     }
     let worker_master = master.clone();
-    let worker_socket = socket.clone();
-    let worker = thread::spawn(move || {
-        coordinate_master(
-            &worker_master,
-            "unresponsive-host",
-            None,
-            &worker_socket,
-            &|| false,
-        )
-    });
+    let worker = thread::spawn(move || coordinate_master(&worker_master, false, &|| false));
     accepted_receiver
         .recv_timeout(Duration::from_secs(1))
         .unwrap();
@@ -501,6 +494,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity: owned_identity,
         }),
@@ -515,7 +509,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let replacement_identity = validated_control_socket_identity(&socket).unwrap().unwrap();
 
-    let outcome = coordinate_master(&master, "replacement-host", None, &socket, &|| false).unwrap();
+    let outcome = coordinate_master(&master, false, &|| false).unwrap();
 
     assert!(outcome.direct);
     assert!(matches!(
@@ -568,6 +562,7 @@ fn finished_owned_master_is_reaped_and_forgotten() {
         state.generation = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -594,6 +589,7 @@ fn failed_owned_validation_terminates_child_and_removes_only_its_socket() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity,
         }),
@@ -628,6 +624,7 @@ fn reaper_waits_while_owned_master_validation_temporarily_moves_the_child() {
         state.generation = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -684,6 +681,7 @@ fn owned_shutdown_does_not_unlink_a_replacement_socket_inode() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity: owned_identity,
         }),
@@ -865,6 +863,7 @@ fn control_socket_rejects_regular_files_and_symlinks() {
 
 #[test]
 fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
+    let wake = Instant::now();
     let temporary = tempfile::tempdir().unwrap();
     let socket = temporary.path().join("discard-owned.sock");
     let _listener = UnixListener::bind(&socket).unwrap();
@@ -874,19 +873,38 @@ fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity,
         }),
         needs_probe: false,
     };
 
-    discard_owned_master(&master);
+    discard_owned_master(&master, wake);
+    assert!(
+        socket.exists(),
+        "a new master opened during the probe must survive"
+    );
+    discard_owned_master(&master, Instant::now() + Duration::from_secs(1));
 
     assert!(matches!(
         master.coordination.state.lock().unwrap().lifecycle,
         MasterLifecycle::Idle
     ));
     assert!(!socket.exists(), "discarded owned socket was not unlinked");
+}
+
+#[test]
+fn only_wake_master_establishment_uses_the_short_timeout() {
+    for (after_resume, expected) in [(true, "ConnectTimeout=4"), (false, "ConnectTimeout=10")] {
+        let command = master_command(None, after_resume);
+        let timeouts: Vec<_> = command
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("ConnectTimeout="))
+            .collect();
+        assert_eq!(timeouts, [expected]);
+    }
 }
 
 #[test]
@@ -901,7 +919,7 @@ fn discarding_leaves_an_external_master_alone() {
         needs_probe: false,
     };
 
-    discard_owned_master(&master);
+    discard_owned_master(&master, Instant::now() + Duration::from_secs(1));
 
     assert!(matches!(
         master.coordination.state.lock().unwrap().lifecycle,
