@@ -22,7 +22,7 @@ const MANIFEST_URL: &str = "https://github.com/gal064/muxflow/releases/latest/do
 const LATEST_RELEASE_URL: &str = "https://github.com/gal064/muxflow/releases/latest";
 /// The only links the notice may open, whatever the manifest says.
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/gal064/muxflow/releases/";
-/// The manifest is a two-field object; anything larger is not it.
+/// The release manifest is a small JSON object.
 const MANIFEST_LIMIT_BYTES: u64 = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Set once an update is installed: the next exit relaunches the new version.
@@ -32,6 +32,7 @@ const INSTALL_COMMAND: &str = "set -o pipefail; curl -fsSL https://github.com/ga
 #[derive(Debug, Deserialize)]
 struct Manifest {
     version: String,
+    tag: Option<String>,
     url: String,
 }
 
@@ -52,7 +53,7 @@ pub async fn check_for_update(running: (u64, u64, u64)) -> Result<Option<Availab
     let body = crate::platform::spawn_blocking(move || fetch_manifest(&url))
         .await
         .map_err(|error| error.to_string())??;
-    evaluate(running, &body)
+    evaluate(running, option_env!("MUXFLOW_RELEASE_TAG"), &body)
 }
 
 /// Installs the latest release. The caller then closes the window, so unsaved
@@ -107,7 +108,11 @@ fn fetch_manifest(url: &str) -> Result<String, String> {
         .map_err(|error| format!("update check failed: {error}"))
 }
 
-fn evaluate(running: (u64, u64, u64), body: &str) -> Result<Option<AvailableUpdate>, String> {
+fn evaluate(
+    running: (u64, u64, u64),
+    running_tag: Option<&str>,
+    body: &str,
+) -> Result<Option<AvailableUpdate>, String> {
     let manifest: Manifest = serde_json::from_str(body)
         .map_err(|error| format!("unreadable update manifest: {error}"))?;
     let published = parse_version(&manifest.version)
@@ -115,7 +120,13 @@ fn evaluate(running: (u64, u64, u64), body: &str) -> Result<Option<AvailableUpda
     if !manifest.url.starts_with(RELEASE_PAGE_PREFIX) {
         return Err("update manifest points outside the Muxflow releases".into());
     }
-    Ok((published > running).then_some(AvailableUpdate {
+    // RCs and stable builds carry the same numeric package version.
+    let is_rc = |tag: &str| tag.contains("-rc.");
+    if manifest.tag.as_deref().is_some_and(is_rc) {
+        return Ok(None);
+    }
+    let newer = published > running || (published == running && running_tag.is_some_and(is_rc));
+    Ok(newer.then_some(AvailableUpdate {
         version: manifest.version,
         // The version is the last check's answer; the destination stays current
         // even if another release is published before the next successful check.
@@ -165,19 +176,19 @@ mod tests {
     #[test]
     fn a_newer_release_links_to_latest_even_when_the_manifest_pins_a_tag() {
         assert_eq!(
-            evaluate((0, 1, 0), &manifest("0.2.0", PAGE)).unwrap(),
+            evaluate((0, 1, 0), None, &manifest("0.2.0", PAGE)).unwrap(),
             Some(AvailableUpdate {
                 version: "0.2.0".into(),
                 url: LATEST_RELEASE_URL.into()
             })
         );
         assert!(
-            evaluate((0, 1, 9), &manifest("0.1.10", PAGE))
+            evaluate((0, 1, 9), None, &manifest("0.1.10", PAGE))
                 .unwrap()
                 .is_some()
         );
         assert!(
-            evaluate((1, 9, 9), &manifest("2.0.0", PAGE))
+            evaluate((1, 9, 9), None, &manifest("2.0.0", PAGE))
                 .unwrap()
                 .is_some()
         );
@@ -185,12 +196,46 @@ mod tests {
 
     #[test]
     fn the_same_or_an_older_release_offers_nothing() {
-        assert_eq!(evaluate((0, 2, 0), &manifest("0.2.0", PAGE)).unwrap(), None);
-        assert_eq!(evaluate((0, 3, 0), &manifest("0.2.0", PAGE)).unwrap(), None);
         assert_eq!(
-            evaluate((0, 1, 10), &manifest("0.1.9", PAGE)).unwrap(),
+            evaluate((0, 2, 0), None, &manifest("0.2.0", PAGE)).unwrap(),
             None
         );
+        assert_eq!(
+            evaluate((0, 3, 0), None, &manifest("0.2.0", PAGE)).unwrap(),
+            None
+        );
+        assert_eq!(
+            evaluate((0, 1, 10), None, &manifest("0.1.9", PAGE)).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn stable_replaces_only_an_rc_at_the_same_version() {
+        let stable = serde_json::json!({
+            "version": "0.2.0", "tag": "v0.2.0-ios", "url": format!("{PAGE}-ios")
+        })
+        .to_string();
+        let offered = |tag| evaluate((0, 2, 0), Some(tag), &stable).unwrap().is_some();
+        assert!(offered("v0.2.0-rc.3"));
+        assert!(offered("v0.2.0-rc.3-ios-internal"));
+        assert!(!offered("v0.2.0"));
+        assert!(!offered("v0.2.0-ios"));
+        assert!(!offered("v0.2.0-ios-internal"));
+        assert_eq!(
+            evaluate((0, 2, 1), Some("v0.2.1-rc.1"), &stable).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_published_rc_is_never_offered() {
+        let rc = serde_json::json!({
+            "version": "0.2.0", "tag": "v0.2.0-rc.2", "url": format!("{PAGE}-rc.2")
+        })
+        .to_string();
+        assert_eq!(evaluate((0, 1, 9), None, &rc).unwrap(), None);
+        assert_eq!(evaluate((0, 2, 0), Some("v0.2.0-rc.1"), &rc).unwrap(), None);
     }
 
     #[test]
@@ -202,7 +247,7 @@ mod tests {
             "https://github.com.evil.example/gal064/muxflow/releases/",
         ] {
             assert!(
-                evaluate((0, 1, 0), &manifest("0.2.0", url)).is_err(),
+                evaluate((0, 1, 0), None, &manifest("0.2.0", url)).is_err(),
                 "{url}"
             );
         }
@@ -221,11 +266,11 @@ mod tests {
             "+1.0.0",
         ] {
             assert!(
-                evaluate((0, 1, 0), &manifest(version, PAGE)).is_err(),
+                evaluate((0, 1, 0), None, &manifest(version, PAGE)).is_err(),
                 "{version}"
             );
         }
-        assert!(evaluate((0, 1, 0), "not json").is_err());
-        assert!(evaluate((0, 1, 0), r#"{"version":"0.2.0"}"#).is_err());
+        assert!(evaluate((0, 1, 0), None, "not json").is_err());
+        assert!(evaluate((0, 1, 0), None, r#"{"version":"0.2.0"}"#).is_err());
     }
 }

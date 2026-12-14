@@ -24,23 +24,24 @@ export function parseVersion(value: unknown): Version | undefined {
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
 }
 
-function newer([major, minor, patch]: Version, [runningMajor, runningMinor, runningPatch]: Version): boolean {
+function newer([major, minor, patch]: Version, [runningMajor, runningMinor, runningPatch]: Version, runningIsRc: boolean): boolean {
   if (major !== runningMajor) return major > runningMajor;
   if (minor !== runningMinor) return minor > runningMinor;
-  return patch > runningPatch;
+  return patch > runningPatch || (patch === runningPatch && runningIsRc);
 }
 
 /**
  * The update to offer, or null when the running app is the newest. Throws for
  * a manifest it cannot trust, which the caller treats like a failed fetch.
  */
-export function evaluateManifest(runningVersion: string, manifest: unknown): AvailableUpdate | null {
+export function evaluateManifest(runningVersion: string, manifest: unknown, runningIsRc = false): AvailableUpdate | null {
   const running = parseVersion(runningVersion);
   if (!running) throw new Error(`unreadable running version: ${runningVersion}`);
   const fields = typeof manifest === "object" && manifest !== null ? (manifest as Record<string, unknown>) : {};
   const published = parseVersion(fields.version);
   if (!published) throw new Error("unreadable update version");
-  return newer(published, running) ? { version: fields.version as string } : null;
+  if (typeof fields.tag === "string" && fields.tag.includes("-rc.")) return null;
+  return newer(published, running, runningIsRc) ? { version: fields.version as string } : null;
 }
 
 /** The APK attached to the latest release; release.yml names it. */
@@ -57,6 +58,7 @@ export const updateStore: StoreApi<UpdateState> = createStore<UpdateState>(() =>
 
 export interface UpdateCheckDeps {
   runningVersion: string;
+  runningIsRc: boolean;
   fetchManifest(): Promise<unknown>;
   now(): number;
   /** Calls back whenever the app returns to the foreground. */
@@ -77,7 +79,7 @@ export function startUpdateCheck(deps: UpdateCheckDeps, store: StoreApi<UpdateSt
     lastAttempt = deps.now();
     deps
       .fetchManifest()
-      .then((manifest) => store.setState({ update: evaluateManifest(deps.runningVersion, manifest) }))
+      .then((manifest) => store.setState({ update: evaluateManifest(deps.runningVersion, manifest, deps.runningIsRc) }))
       .catch((error: unknown) => deps.log(`update.check.failed ${error instanceof Error ? error.message : String(error)}`));
   };
   run();

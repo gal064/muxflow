@@ -297,6 +297,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build and verify the release APK
         env:
+          EXPO_PUBLIC_MUXFLOW_RC: ${{ needs.version.outputs.prerelease }}
           KEYSTORE_BASE64: ${{ secrets.MUXFLOW_ANDROID_KEYSTORE_BASE64 }}
           MUXFLOW_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MUXFLOW_ANDROID_KEYSTORE_PASSWORD }}
           MUXFLOW_ANDROID_KEY_ALIAS: ${{ secrets.MUXFLOW_ANDROID_KEY_ALIAS }}
