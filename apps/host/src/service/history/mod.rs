@@ -557,7 +557,7 @@ fn restore_unwritten(inner: &mut Inner, (dirty, activity): Unwritten) {
 
 /// A tab's title as the desktop labels its agent: the pane's own title, else
 /// the tab's name, without the agent's status ticker, and empty when both are
-/// only an adapter's name or a machine identifier.
+/// generic.
 pub(crate) fn tab_title(pane_title: &str, window_name: &str) -> String {
     [pane_title, window_name]
         .into_iter()
@@ -571,9 +571,11 @@ pub(crate) fn tab_title(pane_title: &str, window_name: &str) -> String {
         .to_owned()
 }
 
-/// An adapter's own name, or an id, as the desktop's `agent_session_label`
-/// skips them.
+/// A label that says nothing about the session.
 fn generic(title: &str) -> bool {
+    if shell_prompt_title(title) {
+        return true;
+    }
     let lower = title.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
@@ -598,6 +600,23 @@ fn generic(title: &str) -> bool {
         && lower.split('-').map(str::len).eq([8, 4, 4, 4, 12])
         && hex(&lower.replace('-', ""));
     uuid || (lower.len() >= 24 && hex(&lower))
+}
+
+/// A shell can set the pane title to user@host:cwd while the agent is still
+/// tracked. Require a home or absolute path so ordinary mentions survive.
+fn shell_prompt_title(title: &str) -> bool {
+    let Some((login, path)) = title.split_once(':') else {
+        return false;
+    };
+    let Some((user, host)) = login.split_once('@') else {
+        return false;
+    };
+    let name = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    name(user) && name(host) && (path == "~" || path.starts_with("~/") || path.starts_with('/'))
 }
 
 fn key(adapter_id: &str, native_session_id: &str) -> Key {

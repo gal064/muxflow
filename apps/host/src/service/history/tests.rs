@@ -62,6 +62,24 @@ fn the_title_follows_the_tab_and_a_generic_one_keeps_the_last() {
 }
 
 #[test]
+fn shell_prompts_do_not_replace_a_session_title() {
+    let (_directory, history) = store();
+    history.observe(vec![seen("s1", "Fix tests", 1)]);
+    let prompt = tab_title("dev@box:~/repo", "bash");
+    history.observe(vec![seen("s1", &prompt, 2)]);
+    assert_eq!(titles(&history), ["Fix tests"]);
+    assert_eq!(tab_title("dev@box:~", "Release notes"), "Release notes");
+    assert_eq!(tab_title("sh", "dev_1@build-2.example:/work dir"), "");
+}
+
+#[test]
+fn session_titles_can_contain_login_names() {
+    for title in ["dev@box", "dev@box: review", "Deploy dev@box:/app"] {
+        assert_eq!(tab_title(title, "bash"), title);
+    }
+}
+
+#[test]
 fn an_observation_without_a_topology_keeps_the_folder() {
     let (_directory, history) = store();
     history.observe(vec![seen("s1", "Fix tests", 1)]);
