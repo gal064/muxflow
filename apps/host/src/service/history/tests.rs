@@ -69,7 +69,7 @@ fn shell_prompts_do_not_replace_a_session_title() {
     history.observe(vec![seen("s1", &prompt, 2)]);
     assert_eq!(titles(&history), ["Fix tests"]);
     assert_eq!(tab_title("dev@box:~", "Release notes"), "Release notes");
-    assert_eq!(tab_title("sh", "dev_1@build-2.example:/work dir"), "");
+    assert_eq!(tab_title("sh", "dev@example.test:/work dir"), "");
 }
 
 #[test]
