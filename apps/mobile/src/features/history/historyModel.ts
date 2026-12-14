@@ -27,6 +27,40 @@ export function historyRows(entries: readonly HistoryEntry[], filter: HistoryFil
   return scored.sort((a, b) => a.rank - b.rank || a.index - b.index).map((entry) => entry.entry);
 }
 
+export type HistorySectionKey = "snoozed" | "running" | "recent";
+
+export interface HistorySection {
+  key: HistorySectionKey;
+  title: string;
+  rows: HistoryEntry[];
+}
+
+const SECTIONS: readonly { key: HistorySectionKey; title: string }[] = [
+  { key: "snoozed", title: "Snoozed" },
+  { key: "running", title: "Running" },
+  { key: "recent", title: "Recent" },
+];
+
+function sectionOf(entry: HistoryEntry): HistorySectionKey {
+  if (entry.snoozedUntilUnixMillis > 0n && !entry.woke) return "snoozed";
+  return entry.running ? "running" : "recent";
+}
+
+/**
+ * The All tab's groups, as on the desktop: snoozed sessions by wake time,
+ * then running ones, then the rest (woken ones too). `rows` come from
+ * `historyRows`, so each group keeps the host's or the search's order; only
+ * the non-empty groups are returned.
+ */
+export function historySections(rows: readonly HistoryEntry[], query: string): HistorySection[] {
+  const grouped: Record<HistorySectionKey, HistoryEntry[]> = { snoozed: [], running: [], recent: [] };
+  for (const entry of rows) grouped[sectionOf(entry)].push(entry);
+  if (!query.trim()) {
+    grouped.snoozed.sort((a, b) => (a.snoozedUntilUnixMillis < b.snoozedUntilUnixMillis ? -1 : a.snoozedUntilUnixMillis > b.snoozedUntilUnixMillis ? 1 : 0));
+  }
+  return SECTIONS.filter(({ key }) => grouped[key].length > 0).map(({ key, title }) => ({ key, title, rows: grouped[key] }));
+}
+
 /** Every character of `needle` appears in `haystack`, in order. */
 export function fuzzyMatch(haystack: string, needle: string): boolean {
   const text = haystack.toLowerCase();
@@ -73,11 +107,15 @@ export function wakeLabel(ms: number, now: number): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()]} ${clock(date)}`;
 }
 
-/** The row's right-hand word: running, woke, its wake time, or when it last ran. */
+/**
+ * The row's right-hand word: its wake time, running, woke, or when it last
+ * ran. A snooze wins over running, as on the desktop: the host records it
+ * before it closes the pane.
+ */
 export function historyMeta(entry: HistoryEntry, now: number): string {
+  if (entry.snoozedUntilUnixMillis > 0n && !entry.woke) return wakeLabel(Number(entry.snoozedUntilUnixMillis), now);
   if (entry.running) return "running";
   if (entry.woke) return "woke";
-  if (entry.snoozedUntilUnixMillis > 0n) return wakeLabel(Number(entry.snoozedUntilUnixMillis), now);
   const at = Number(entry.lastActiveAtUnixMillis);
   return at > 0 ? whenLabel(at, now) : "";
 }

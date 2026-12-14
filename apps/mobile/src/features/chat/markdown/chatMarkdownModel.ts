@@ -435,6 +435,20 @@ export function streamingCodeText(code: ChatCodeBlock): string {
   return code.closed ? code.text : code.text.replace(/(?:^|\n) {0,3}(?:`+|~+)$/u, "");
 }
 
+// Fences an agent puts prose in: a draft message, a commit message, notes.
+const PROSE_LANGUAGES = new Set(["", "text", "txt", "plain", "plaintext", "markdown", "md"]);
+
+// A tree or a diagram drawn with box lines: wrapping would break its shape.
+const BOX_DRAWING = /[\u2500-\u257F]/u;
+
+/**
+ * Whether a code block holds prose, whose lines wrap. Code, and a tree or
+ * diagram in a prose fence, keeps each line whole and scrolls sideways.
+ */
+export function codeWraps(code: ChatCodeBlock): boolean {
+  return PROSE_LANGUAGES.has(code.language.toLowerCase()) && !BOX_DRAWING.test(code.text);
+}
+
 /** The space on each side of a table cell's text, in dp. */
 export const TABLE_CELL_PADDING = 10;
 // An average character of the 13 sp table text, with room to spare.

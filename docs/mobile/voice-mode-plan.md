@@ -135,7 +135,7 @@ in wave 3 and recorded in `docs/mobile/qa.md`.
 | Release → text lands in the pane | ≤ 2.5 s | Phone chains `TERMINAL_INPUT` immediately after the transcript; no host-side typing hop. |
 | Cold sidecar (first use after 5 min idle) | hidden behind screen open; worst case ≤ 12 s with a visible "warming up" state | STATUS `warm` on screen open loads the model while the user reads the screen and presses; a session is back-and-forth, so it stays hot afterwards. |
 | Agent `Stop` → reply audio starts | ≤ 2.5 s | The host synthesizes on `Stop` and pushes text + MP3 to the voice-active connection; the phone does one file write and plays. No request round trip. |
-| Reply payload | ≤ 4 MiB hard cap, ~600 KB typical | 1,500-char cap ≈ 100 s of 48 kbps MP3. The SSH → JS bridge base64-decodes events in JS (`src/ssh/base64.ts`), so this cap keeps decode under ~50 ms, the same reason the file viewer caps at 2 MiB. |
+| Reply payload | ≤ 4 MiB hard cap, ~200 KB typical | 1,500-char cap ≈ 100 s of 16 kbps MP3. The SSH → JS bridge base64-decodes events in JS (`src/ssh/base64.ts`), so this cap keeps decode under ~50 ms, the same reason the file viewer caps at 2 MiB. |
 | Sidecar memory | ≤ 2 GB RSS hot, 0 after 5 min idle | Idle unload; `PR_SET_PDEATHSIG` so no orphan survives a daemon crash. |
 | Host binary and RSS | binary +< 1 MB, RSS +< 5 MB | Symphonia and the pure-Rust resampler stay in-process; the native inference runtime and HTTP client remain in the sidecar. |
 | APK | +≤ 3 MB | `expo-audio` and `expo-file-system` only; no JS audio or markdown libraries. |
@@ -570,7 +570,10 @@ Follow the terminal feature's split: route file is param plumbing, screen in
     `timeoutMs: 70_000` → `utf8Encode(transcript) + CR` through
     `terminalInput(paneId, …)` exactly as `TerminalScreen.sendText` does →
     append a "you" turn. `voice_empty_transcript` → toast "Didn't catch
-    that", nothing sent. Recordings under 300 ms are discarded.
+    that", nothing sent. Recordings under 300 ms are discarded. A take whose
+    connection drops before the transcript arrives (or is down when the take
+    ends) waits up to 90 s for the next connection and is transcribed once
+    more from the same bytes; a host refusal or a timeout is not retried.
   - `onVoiceReplyText(speech)`: from the pushed `EVENT_KIND_VOICE_REPLY_TEXT`,
     appends the reply with `audioPending` and plays nothing. The
     `EVENT_KIND_VOICE_REPLY` that follows finds it by `reply_at` and fills in

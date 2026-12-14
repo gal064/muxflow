@@ -6,7 +6,7 @@
 // controller until `endSession()`; the screen `focus()`es and `blur()`s it.
 
 import { jsBackgroundTimer, type BackgroundTimer, type BackgroundTimerHandle } from "../../protocol/backgroundTimer";
-import { HostError, type HostConnection } from "../../protocol/HostConnection";
+import { ConnectionClosedError, HostError, type HostConnection } from "../../protocol/HostConnection";
 import type { VoiceSpeech } from "../../protocol/gen/envelope_pb";
 import { newOperationId, terminalInput, voiceProvision, voiceSession, voiceSpeak, voiceStatus, voiceTranscribe } from "../../protocol/requests";
 import { utf8Encode } from "../terminal/bytes";
@@ -106,6 +106,11 @@ export const MAX_SPEAK_CHARS = 32 * 1024;
  * recognition.
  */
 export const TRANSCRIBE_TIMEOUT_MS = 120_000;
+/**
+ * A take whose transcription lost the connection waits this long for the next
+ * one, then is transcribed once more from the bytes still in memory.
+ */
+export const TRANSCRIBE_RECONNECT_WAIT_MS = 90_000;
 export const SPEAK_TIMEOUT_MS = 60_000;
 /** The speech model download answers only when done; progress arrives as events. */
 export const PROVISION_TIMEOUT_MS = 60 * 60_000;
@@ -164,6 +169,8 @@ export class VoiceController {
   private autoPlaySuppressedMessageId: string | undefined;
   /** The utterance on its way to the pane, from release until it lands or fails. */
   private submission: Promise<void> | undefined;
+  /** Takes waiting for a connection to transcribe on; woken by `onConnected` and `dispose`. */
+  private readonly connectionWaiters = new Set<() => void>();
   /** The agent lifecycle last reported by the screen; the working acknowledgement fires on the edge into `working`. */
   private lastLifecycle: AgentLifecycle | undefined;
   /** The "you" message whose pickup by the agent was already acknowledged. */
@@ -280,6 +287,7 @@ export class VoiceController {
   /** Every reconnect is a new connection, and the host's registration is per connection (§4.3). */
   onConnected(): void {
     if (this.disposed) return;
+    this.wakeConnectionWaiters();
     this.reregister();
     if (this.focused) void this.refreshStatus(true);
   }
@@ -334,6 +342,7 @@ export class VoiceController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.wakeConnectionWaiters();
     this.synthesis?.abort();
     this.focused = false;
     this.wantRegistered = false;
@@ -558,11 +567,7 @@ export class VoiceController {
     try {
       // Re-arm for the next press while the host works on this one.
       this.rearm();
-      const connection = this.liveConnection();
-      if (!connection) throw new Error("Not connected.");
-      const operationId = newOperationId();
-      this.log(`transcribe.request operation=${operationId} bytes=${audio!.byteLength} durationMs=${durationMs}`);
-      const response = await connection.request(voiceTranscribe(operationId, audio!, RECORDING_MIME), { timeoutMs: TRANSCRIBE_TIMEOUT_MS });
+      const response = await this.transcribe(audio!, durationMs);
       const transcript = response.voice?.transcript;
       // The host single-lines the transcript (§4.4); a newline here would submit mid-text, so it is never trusted to.
       text = (transcript?.text ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim();
@@ -602,6 +607,46 @@ export class VoiceController {
       this.fail("input", error);
     }
     this.setPhaseIfAlive("idle");
+  }
+
+  /**
+   * VOICE_TRANSCRIBE, sent once more from the same bytes when the connection
+   * drops before the answer (or was already down): transcription has no side
+   * effects, so a repeat costs only host time. A host refusal or a timeout on a
+   * live connection is not retried.
+   */
+  private async transcribe(audio: Uint8Array, durationMs: number) {
+    for (let retried = false; ; retried = true) {
+      const connection = this.liveConnection();
+      try {
+        if (!connection) throw new ConnectionClosedError("Not connected.");
+        const operationId = newOperationId();
+        this.log(`transcribe.request operation=${operationId} bytes=${audio.byteLength} durationMs=${durationMs}${retried ? " retry=true" : ""}`);
+        return await connection.request(voiceTranscribe(operationId, audio, RECORDING_MIME), { timeoutMs: TRANSCRIBE_TIMEOUT_MS });
+      } catch (error) {
+        if (retried || this.disposed || !(error instanceof ConnectionClosedError)) throw error;
+        this.log(`transcribe.waiting-for-connection ${diagnosticError(error)}`);
+        if (!(await this.waitForConnection())) throw error;
+      }
+    }
+  }
+
+  /** True once a connection is live again; false on dispose or after TRANSCRIBE_RECONNECT_WAIT_MS. */
+  private waitForConnection(): Promise<boolean> {
+    if (this.liveConnection()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = () => {
+        this.connectionWaiters.delete(done);
+        this.backgroundTimer.clear(timer);
+        resolve(!this.disposed && this.liveConnection() !== null);
+      };
+      const timer = this.backgroundTimer.set(TRANSCRIBE_RECONNECT_WAIT_MS, done);
+      this.connectionWaiters.add(done);
+    });
+  }
+
+  private wakeConnectionWaiters(): void {
+    for (const wake of [...this.connectionWaiters]) wake();
   }
 
   /**

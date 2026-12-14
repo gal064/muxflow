@@ -56,12 +56,54 @@ const LIST_MAX_HEIGHT: f32 = 448.;
 const VIEWPORT_LIMIT: f32 = 0.55;
 const MAX_QUERY_LENGTH: usize = 256;
 
-/// The overlay's two groups, after search: snoozed sessions by wake time, then
-/// every other session, newest first. A search ranks within each group.
-pub fn grouped<'a>(
-    entries: &'a [HistoryEntry],
-    query: &str,
-) -> (Vec<&'a HistoryEntry>, Vec<&'a HistoryEntry>) {
+/// The overlay's groups, in drawing order.
+#[derive(Default)]
+pub struct Groups<'a> {
+    pub snoozed: Vec<&'a HistoryEntry>,
+    pub running: Vec<&'a HistoryEntry>,
+    pub recent: Vec<&'a HistoryEntry>,
+}
+
+impl<'a> Groups<'a> {
+    fn rows(&self) -> impl Iterator<Item = &'a HistoryEntry> + '_ {
+        self.snoozed
+            .iter()
+            .chain(&self.running)
+            .chain(&self.recent)
+            .copied()
+    }
+
+    /// The scrolled child that draws `row`: rows count the headings above
+    /// them, one per non-empty group.
+    fn child_index(&self, row: usize) -> usize {
+        let mut start = 0;
+        let mut headings = 0;
+        for group in [&self.snoozed, &self.running, &self.recent] {
+            if group.is_empty() {
+                continue;
+            }
+            headings += 1;
+            start += group.len();
+            if row < start {
+                break;
+            }
+        }
+        row + headings
+    }
+
+    /// The child to scroll to for `row`: moving up onto the first row of a
+    /// group shows its heading too.
+    fn scroll_target(&self, row: usize, up: bool) -> usize {
+        let child = self.child_index(row);
+        let starts_group = row == 0 || child - self.child_index(row - 1) == 2;
+        if up && starts_group { child - 1 } else { child }
+    }
+}
+
+/// The overlay's three groups, after search: snoozed sessions by wake time,
+/// then running ones, then the rest, both newest first. A search ranks within
+/// each group.
+pub fn grouped<'a>(entries: &'a [HistoryEntry], query: &str) -> Groups<'a> {
     let query = query.trim();
     let mut scored: Vec<(i64, &HistoryEntry)> = entries
         .iter()
@@ -79,15 +121,22 @@ pub fn grouped<'a>(
         .collect();
     // Stable: equal scores keep the host's newest-first order.
     scored.sort_by_key(|(score, _)| Reverse(*score));
-    let (snoozed, sessions): (Vec<_>, Vec<_>) = scored
-        .into_iter()
-        .map(|(_, entry)| entry)
-        .partition(|entry| entry.snoozed_until_unix_millis != 0);
-    let mut snoozed = snoozed;
-    if query.is_empty() {
-        snoozed.sort_by_key(|entry| entry.snoozed_until_unix_millis);
+    let mut groups = Groups::default();
+    for (_, entry) in scored {
+        if entry.snoozed_until_unix_millis != 0 {
+            groups.snoozed.push(entry);
+        } else if entry.running {
+            groups.running.push(entry);
+        } else {
+            groups.recent.push(entry);
+        }
     }
-    (snoozed, sessions)
+    if query.is_empty() {
+        groups
+            .snoozed
+            .sort_by_key(|entry| entry.snoozed_until_unix_millis);
+    }
+    groups
 }
 
 /// "running", "woke", "14:05", "yesterday", "Mon", "12 Oct" or "12 Oct 2025".
@@ -121,8 +170,11 @@ where
 }
 
 fn meta(entry: &HistoryEntry, now: &DateTime<Local>) -> String {
+    // Running rows sit under their own heading, so they need no word.
     let when = if entry.snoozed_until_unix_millis != 0 {
         snooze::wake_label(entry.snoozed_until_unix_millis, now)
+    } else if entry.running {
+        String::new()
     } else {
         when(entry, now)
     };
@@ -131,6 +183,18 @@ fn meta(entry: &HistoryEntry, now: &DateTime<Local>) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// A row's label for screen readers: focus stays in the search field, so the
+/// group heading is not read with the row, and a running one says so.
+fn spoken(entry: &HistoryEntry, now: &DateTime<Local>) -> String {
+    let meta = meta(entry, now);
+    let running = if entry.running { "running" } else { "" };
+    [entry_title(entry).as_str(), meta.as_str(), running]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The live agent behind a running entry.
@@ -229,8 +293,7 @@ impl HistoryOverlay {
     fn ordered(&self, cx: &App) -> Vec<HistoryEntry> {
         let (_, entries) = self.entries(cx);
         let query = self.input.read(cx).value().to_string();
-        let (snoozed, sessions) = grouped(&entries, &query);
-        snoozed.into_iter().chain(sessions).cloned().collect()
+        grouped(&entries, &query).rows().cloned().collect()
     }
 
     fn active_index(&self, rows: &[HistoryEntry]) -> Option<usize> {
@@ -250,7 +313,10 @@ impl HistoryOverlay {
             return;
         }
         cx.stop_propagation();
-        let rows = self.ordered(cx);
+        let (_, entries) = self.entries(cx);
+        let query = self.input.read(cx).value().to_string();
+        let groups = grouped(&entries, &query);
+        let rows: Vec<HistoryEntry> = groups.rows().cloned().collect();
         let Some(index) = self.active_index(&rows) else {
             return;
         };
@@ -261,7 +327,8 @@ impl HistoryOverlay {
             rows[next].adapter_id.clone(),
             rows[next].native_session_id.clone(),
         ));
-        self.scroll.scroll_to_item(next);
+        self.scroll
+            .scroll_to_item(groups.scroll_target(next, delta < 0));
         cx.notify();
     }
 
@@ -304,7 +371,7 @@ impl HistoryOverlay {
         h_flex()
             .id(SharedString::from(format!("history-row-{key}")))
             .role(Role::ListBoxOption)
-            .aria_label(SharedString::from(format!("{title}, {}", meta(entry, now))))
+            .aria_label(SharedString::from(spoken(entry, now)))
             .aria_selected(selected)
             .flex_none()
             .min_h(ui(32.))
@@ -402,12 +469,8 @@ impl Render for HistoryOverlay {
         let now = Local::now();
         let query = self.input.read(cx).value().trim().to_owned();
         let (loaded, entries) = self.entries(cx);
-        let (snoozed, sessions) = grouped(&entries, &query);
-        let ordered: Vec<HistoryEntry> = snoozed
-            .iter()
-            .chain(&sessions)
-            .map(|e| (*e).clone())
-            .collect();
+        let groups = grouped(&entries, &query);
+        let ordered: Vec<HistoryEntry> = groups.rows().cloned().collect();
         let active = self.active_index(&ordered);
         let max_height = ui(LIST_MAX_HEIGHT)
             .to_pixels(window.rem_size())
@@ -427,15 +490,20 @@ impl Render for HistoryOverlay {
                 .into_any_element()
         };
         let mut body: Vec<AnyElement> = Vec::new();
-        let snoozed_count = snoozed.len();
-        for (index, entry) in ordered.iter().enumerate() {
-            if index == 0 && snoozed_count > 0 {
-                body.push(label("history-snoozed", "Snoozed"));
+        let mut index = 0;
+        for (id, text, group) in [
+            ("history-snoozed", "Snoozed", &groups.snoozed),
+            ("history-running", "Running", &groups.running),
+            ("history-recent", "Recent", &groups.recent),
+        ] {
+            if group.is_empty() {
+                continue;
             }
-            if index == snoozed_count && !sessions.is_empty() {
-                body.push(label("history-sessions", "Sessions"));
+            body.push(label(id, text));
+            for entry in group {
+                body.push(self.render_row(index, entry, Some(index) == active, &query, &now, cx));
+                index += 1;
             }
-            body.push(self.render_row(index, entry, Some(index) == active, &query, &now, cx));
         }
         let empty: SharedString = match self.host(cx) {
             None => "This host is not connected.".into(),
@@ -688,17 +756,111 @@ mod tests {
         group.iter().map(|entry| entry.title.clone()).collect()
     }
 
+    fn running(title: &str, workspace: &str, last_active: i64) -> HistoryEntry {
+        HistoryEntry {
+            running: true,
+            ..entry(title, workspace, last_active, 0)
+        }
+    }
+
     #[test]
-    fn snoozed_sessions_come_first_by_wake_time() {
+    fn snoozed_then_running_then_recent() {
         let entries = [
+            running("Pitch deck", "personal", 40),
             entry("Wrapped link bug", "muxflow", 30, 0),
             entry("Docs link checker", "site", 20, 900),
+            running("Reconnect lag", "muxflow", 15),
+            HistoryEntry {
+                woke: true,
+                ..entry("Woke placeholder", "muxflow", 12, 0)
+            },
             entry("Release notes", "muxflow", 10, 0),
             entry("Voice cleanup", "muxflow", 5, 100),
         ];
-        let (snoozed, sessions) = grouped(&entries, "");
-        assert_eq!(titles(&snoozed), ["Voice cleanup", "Docs link checker"]);
-        assert_eq!(titles(&sessions), ["Wrapped link bug", "Release notes"]);
+        let groups = grouped(&entries, "");
+        assert_eq!(
+            titles(&groups.snoozed),
+            ["Voice cleanup", "Docs link checker"]
+        );
+        assert_eq!(titles(&groups.running), ["Pitch deck", "Reconnect lag"]);
+        assert_eq!(
+            titles(&groups.recent),
+            ["Wrapped link bug", "Woke placeholder", "Release notes"]
+        );
+        let rows: Vec<_> = groups.rows().map(|entry| entry.title.as_str()).collect();
+        assert_eq!(
+            rows,
+            [
+                "Voice cleanup",
+                "Docs link checker",
+                "Pitch deck",
+                "Reconnect lag",
+                "Wrapped link bug",
+                "Woke placeholder",
+                "Release notes",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_scrolls_to_its_child_past_the_headings() {
+        let entries = [
+            running("Pitch deck", "personal", 40),
+            entry("Wrapped link bug", "muxflow", 30, 0),
+            entry("Voice cleanup", "muxflow", 5, 100),
+        ];
+        let groups = grouped(&entries, "");
+        // Snoozed heading, Voice cleanup, Running heading, Pitch deck,
+        // Recent heading, Wrapped link bug.
+        assert_eq!(
+            (0..3)
+                .map(|row| groups.child_index(row))
+                .collect::<Vec<_>>(),
+            [1, 3, 5]
+        );
+        // Up onto a group's first row shows its heading; down, or within a
+        // group, scrolls to the row itself.
+        assert_eq!(groups.scroll_target(0, true), 0);
+        assert_eq!(groups.scroll_target(1, true), 2);
+        assert_eq!(groups.scroll_target(1, false), 3);
+        let recent_only = [entry("Release notes", "muxflow", 10, 0)];
+        assert_eq!(grouped(&recent_only, "").child_index(0), 1);
+        let two_recent = [
+            entry("Release notes", "muxflow", 10, 0),
+            entry("Wrapped link bug", "muxflow", 5, 0),
+        ];
+        assert_eq!(grouped(&two_recent, "").scroll_target(1, true), 2);
+    }
+
+    #[test]
+    fn a_search_keeps_running_sessions_in_their_group() {
+        let entries = [
+            entry("Reconnect notes", "muxflow", 30, 0),
+            running("Reconnect lag", "muxflow", 20),
+        ];
+        let groups = grouped(&entries, "reconnect");
+        assert_eq!(titles(&groups.running), ["Reconnect lag"]);
+        assert_eq!(titles(&groups.recent), ["Reconnect notes"]);
+        assert!(groups.snoozed.is_empty());
+    }
+
+    #[test]
+    fn a_running_row_names_only_its_workspace() {
+        assert_eq!(meta(&running("x", "muxflow", 0), &Local::now()), "muxflow");
+        assert_eq!(meta(&running("x", "", 0), &Local::now()), "");
+    }
+
+    #[test]
+    fn a_running_row_still_says_running_to_screen_readers() {
+        let now = Local::now();
+        assert_eq!(
+            spoken(&running("Pitch deck", "personal", 0), &now),
+            "Pitch deck, personal, running"
+        );
+        assert_eq!(
+            spoken(&running("Pitch deck", "", 0), &now),
+            "Pitch deck, running"
+        );
     }
 
     #[test]
@@ -711,10 +873,11 @@ mod tests {
                 ..entry("Git panel hunks", "muxflow", 10, 0)
             },
         ];
-        assert_eq!(titles(&grouped(&entries, "link").1), ["Wrapped link bug"]);
-        assert_eq!(titles(&grouped(&entries, "site").1), ["Release notes"]);
-        assert_eq!(titles(&grouped(&entries, "codex").1), ["Git panel hunks"]);
-        assert!(grouped(&entries, "zzz").1.is_empty());
+        let recent = |query: &str| titles(&grouped(&entries, query).recent);
+        assert_eq!(recent("link"), ["Wrapped link bug"]);
+        assert_eq!(recent("site"), ["Release notes"]);
+        assert_eq!(recent("codex"), ["Git panel hunks"]);
+        assert!(recent("zzz").is_empty());
     }
 
     #[test]
