@@ -158,6 +158,7 @@ fn owned_master_expires_after_the_zero_lease_warm_window() {
         state.leases = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -380,6 +381,7 @@ fn shutdown_cancels_a_check_on_a_nonresponsive_control_socket() {
         let mut state = master.coordination.state.lock().unwrap();
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -492,6 +494,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity: owned_identity,
         }),
@@ -559,6 +562,7 @@ fn finished_owned_master_is_reaped_and_forgotten() {
         state.generation = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -585,6 +589,7 @@ fn failed_owned_validation_terminates_child_and_removes_only_its_socket() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity,
         }),
@@ -619,6 +624,7 @@ fn reaper_waits_while_owned_master_validation_temporarily_moves_the_child() {
         state.generation = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -675,6 +681,7 @@ fn owned_shutdown_does_not_unlink_a_replacement_socket_inode() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity: owned_identity,
         }),
@@ -856,6 +863,7 @@ fn control_socket_rejects_regular_files_and_symlinks() {
 
 #[test]
 fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
+    let wake = Instant::now();
     let temporary = tempfile::tempdir().unwrap();
     let socket = temporary.path().join("discard-owned.sock");
     let _listener = UnixListener::bind(&socket).unwrap();
@@ -865,13 +873,19 @@ fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity,
         }),
         needs_probe: false,
     };
 
-    discard_owned_master(&master);
+    discard_owned_master(&master, wake);
+    assert!(
+        socket.exists(),
+        "a new master opened during the probe must survive"
+    );
+    discard_owned_master(&master, Instant::now() + Duration::from_secs(1));
 
     assert!(matches!(
         master.coordination.state.lock().unwrap().lifecycle,
@@ -905,7 +919,7 @@ fn discarding_leaves_an_external_master_alone() {
         needs_probe: false,
     };
 
-    discard_owned_master(&master);
+    discard_owned_master(&master, Instant::now() + Duration::from_secs(1));
 
     assert!(matches!(
         master.coordination.state.lock().unwrap().lifecycle,

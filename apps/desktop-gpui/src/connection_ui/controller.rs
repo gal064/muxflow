@@ -92,6 +92,18 @@ pub fn user_facing_bridge_failure(detail: &str) -> &str {
         .map_or(detail, |marker| &detail[..marker])
 }
 
+fn ssh_connect_timeout(message: &str) -> bool {
+    // ProxyJump can append the outer client's close diagnostics after the timeout.
+    message
+        .strip_prefix("OpenSSH control master failed: ")
+        .is_some_and(|stderr| {
+            stderr.lines().any(|line| {
+                (line.starts_with("ssh: connect to host ") || line.starts_with("Connection to "))
+                    && line.ends_with("timed out")
+            })
+        })
+}
+
 /// The bridge supervisor says one of these for every failure of that stage,
 /// and it is the only thing separating "no helper" from "cannot be reached".
 static HANDSHAKE_FAILURE: LazyLock<Regex> =
@@ -173,8 +185,7 @@ struct TopologyBurst {
 #[derive(Clone, Copy)]
 enum WakeRecovery {
     Retiring,
-    FirstConnect,
-    Retrying,
+    Reconnecting,
 }
 
 /// One native bridge, from `start_terminal` to `stop_terminal`.
@@ -1223,8 +1234,10 @@ impl ConnectionController {
         if !self.resume_dedupe.admit(self.backend.now_ms()) || !self.profiles_hydrated {
             return;
         }
-        // Only a link that does not answer costs a rebuild, of every host:
-        // they all slept through the same suspend.
+        // Only bridges present at wake slept through the suspend. A manual
+        // reconnect during the probe or master cleanup already replaced its bridge.
+        let before_epoch = self.links.next_epoch;
+        let resumed_at = std::time::Instant::now();
         let profile_id = self.active_profile_id();
         let connected = self
             .active_host_state()
@@ -1242,7 +1255,7 @@ impl ConnectionController {
             })
             .filter(|_| connected);
         let Some((client_id, token, epoch)) = probe else {
-            self.rebuild_after_resume(trigger, "skipped", cx);
+            self.rebuild_after_resume(trigger, "skipped", before_epoch, resumed_at, cx);
             return;
         };
         let answer = self.backend.probe_link(client_id);
@@ -1268,7 +1281,13 @@ impl ConnectionController {
                         this.incident("resume.linkAlive", json!({ "trigger": trigger.name() }));
                     }
                     ResumeProbeOutcome::Dead => {
-                        this.rebuild_after_resume(trigger, outcome.name(), cx);
+                        this.rebuild_after_resume(
+                            trigger,
+                            outcome.name(),
+                            before_epoch,
+                            resumed_at,
+                            cx,
+                        );
                     }
                 }
             });
@@ -1280,21 +1299,31 @@ impl ConnectionController {
         &mut self,
         trigger: ResumeTrigger,
         probe: &str,
+        epoch: u64,
+        resumed_at: std::time::Instant,
         cx: &mut Context<Self>,
     ) {
         self.incident(
             "reconnect.desktopResume",
             json!({ "trigger": trigger.name(), "probe": probe }),
         );
-        for runtime in self.runtimes.values_mut() {
-            if let Some(bridge) = &mut runtime.bridge
+        for profile_id in self.links.order.clone() {
+            if self
+                .links
+                .link(&profile_id)
+                .is_some_and(|link| link.connection_epoch >= epoch)
+            {
+                continue;
+            }
+            if let Some(bridge) = self
+                .runtimes
+                .get_mut(&profile_id)
+                .and_then(|runtime| runtime.bridge.as_mut())
                 && bridge.client_id.is_some()
                 && matches!(bridge.key.0, ConnectionSpec::Ssh { .. })
             {
                 bridge.wake = Some(WakeRecovery::Retiring);
             }
-        }
-        for profile_id in self.links.order.clone() {
             self.dispatch(HostLinksAction::Detail {
                 profile_id,
                 detail: String::new(),
@@ -1303,11 +1332,11 @@ impl ConnectionController {
         cx.notify();
         // The SSH master outlives the suspend and still answers locally, but
         // its TCP connection did not. Fresh masters reconnect at once.
-        let discard = self.backend.discard_ssh_masters();
+        let discard = self.backend.discard_ssh_masters(resumed_at);
         cx.spawn(async move |this, cx| {
             let _ = discard.await;
             let _ = this.update(cx, |this, cx| {
-                this.dispatch(HostLinksAction::ReconnectAll);
+                this.dispatch(HostLinksAction::ReconnectBefore { epoch });
                 this.settle_with_resume(true, cx);
             });
         })
@@ -1683,7 +1712,7 @@ impl ConnectionController {
             terminal_epoch: 0,
             acks: DeliveryAcks::default(),
             recovering_flow_stall: false,
-            wake: (after_resume && started.is_ok()).then_some(WakeRecovery::FirstConnect),
+            wake: (after_resume && started.is_ok()).then_some(WakeRecovery::Reconnecting),
             topology_burst: None,
             mode_attempt: 0,
             mode_pending: false,
@@ -1983,18 +2012,16 @@ impl ConnectionController {
         {
             bridge.mode_attempt += 1;
             bridge.mode_pending = false;
-            bridge.wake = match (bridge.wake, error) {
-                (Some(WakeRecovery::Retiring), Some("host bridge closed")) => bridge.wake,
-                // The first timeout is followed by an immediate retry.
-                (Some(WakeRecovery::FirstConnect), Some(message))
-                    if message.starts_with("OpenSSH control master failed:")
-                        && message.ends_with("timed out") =>
-                {
-                    Some(WakeRecovery::Retrying)
-                }
-                _ => None,
+            // A sleeping network can outlast several SSH attempts. Keep the
+            // progress strip until this bridge connects or a different error arrives.
+            expected = match (bridge.wake, error) {
+                (Some(WakeRecovery::Retiring), Some("host bridge closed")) => true,
+                (Some(_), Some(message)) => ssh_connect_timeout(message),
+                _ => false,
             };
-            expected = bridge.wake.is_some();
+            if !expected {
+                bridge.wake = None;
+            }
         }
         self.dispatch(HostLinksAction::Client {
             profile_id: profile_id.to_owned(),

@@ -150,7 +150,9 @@ pub enum HostLinksAction {
     Reconnect {
         profile_id: String,
     },
-    ReconnectAll,
+    ReconnectBefore {
+        epoch: u64,
+    },
     Client {
         profile_id: String,
         client_id: Option<String>,
@@ -249,9 +251,14 @@ pub fn host_links_reducer(state: &mut HostLinksState, action: HostLinksAction) {
         } => add_link(state, profile_id, connection),
         HostLinksAction::Remove { profile_id } => remove_link(state, &profile_id),
         HostLinksAction::Reconnect { profile_id } => bump_epoch(state, &profile_id),
-        HostLinksAction::ReconnectAll => {
+        HostLinksAction::ReconnectBefore { epoch } => {
             for profile_id in state.order.clone() {
-                bump_epoch(state, &profile_id);
+                if state
+                    .link(&profile_id)
+                    .is_some_and(|link| link.connection_epoch < epoch)
+                {
+                    bump_epoch(state, &profile_id);
+                }
             }
         }
         HostLinksAction::Client {
@@ -648,9 +655,10 @@ mod tests {
     }
 
     #[test]
-    fn reconnects_every_link_at_once_with_distinct_fresh_epochs() {
+    fn reconnects_every_older_link_with_distinct_fresh_epochs() {
         let mut state = two_hosts();
-        host_links_reducer(&mut state, HostLinksAction::ReconnectAll);
+        let epoch = state.next_epoch;
+        host_links_reducer(&mut state, HostLinksAction::ReconnectBefore { epoch });
         let epochs: Vec<u64> = state
             .order
             .iter()

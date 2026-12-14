@@ -263,7 +263,7 @@ impl ConnectionBackend for Fake {
         async move { answer }.boxed()
     }
 
-    fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>> {
+    fn discard_ssh_masters(&self, _: std::time::Instant) -> BoxFuture<'static, Result<(), String>> {
         let mut state = self.state();
         state.discards += 1;
         if let Some(wait) = state.hold_discard.take() {
@@ -1533,6 +1533,8 @@ fn only_the_retiring_ssh_bridge_closes_silently_on_wake(cx: &mut TestAppContext)
     let close = "host bridge closed";
     harness.publish(cx, 0, vec![error_frame(close), state_frame("disconnected")]);
     assert_eq!(detail(&harness, cx), "");
+    harness.publish(cx, 0, vec![error_frame(CONNECT_TIMEOUT)]);
+    assert_eq!(detail(&harness, cx), "");
     assert!(
         harness
             .fake
@@ -1562,6 +1564,39 @@ const CONNECT_TIMEOUT: &str =
     "OpenSSH control master failed: ssh: connect to host qa-host port 22: Operation timed out";
 
 #[gpui_kit::test]
+fn a_wake_probe_does_not_restart_a_manually_reconnected_peer(cx: &mut TestAppContext) {
+    let harness = two_shown_hosts(cx);
+    harness.publish(cx, 0, vec![state_frame("connected")]);
+    harness.fake.state().hold_link_probes = true;
+    harness.update(cx, |state, cx| state.desktop_resumed(cx));
+    harness.update(cx, |state, cx| state.reconnect_host("remote-a", cx));
+    harness.publish(cx, 2, vec![error_frame(CONNECT_TIMEOUT)]);
+    cx.executor()
+        .advance_clock(Duration::from_millis(RESUME_PROBE_TIMEOUT_MS));
+    cx.run_until_parked();
+    assert_eq!(harness.fake.bridge_count(), 4);
+    harness.read(cx, |state| {
+        assert_eq!(
+            state.links.link("remote-a").unwrap().detail,
+            CONNECT_TIMEOUT
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn finishing_wake_cleanup_preserves_a_manual_reconnect(cx: &mut TestAppContext) {
+    let (release, wait) = oneshot::channel();
+    let harness = ssh_host(cx, |fake| fake.state().hold_discard = Some(wait));
+    harness.update(cx, |state, cx| state.desktop_resumed(cx));
+    harness.update(cx, |state, cx| state.reconnect(cx));
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(harness.fake.state().bridges.len(), 2);
+    harness.publish(cx, 1, vec![error_frame(CONNECT_TIMEOUT)]);
+    assert_eq!(detail(&harness, cx), CONNECT_TIMEOUT);
+}
+
+#[gpui_kit::test]
 fn a_manual_reconnect_during_resume_shows_its_first_timeout(cx: &mut TestAppContext) {
     let harness = ssh_host(cx, |_| {});
     harness.update(cx, |state, cx| state.desktop_resumed(cx));
@@ -1583,11 +1618,44 @@ fn a_manual_reconnect_during_resume_shows_its_first_timeout(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn wake_timeouts_are_journaled_and_recovery_ends_on_connect(cx: &mut TestAppContext) {
+    let harness = ssh_host(cx, |_| {});
+    harness.update(cx, |state, cx| state.desktop_resumed(cx));
+    for _ in 0..3 {
+        harness.publish(
+            cx,
+            1,
+            vec![
+                error_frame(CONNECT_TIMEOUT),
+                state_frame("disconnected"),
+                state_frame("reconnecting"),
+            ],
+        );
+        assert!(harness.read(cx, |state| state.resuming()));
+        assert_eq!(detail(&harness, cx), "");
+    }
+    assert_eq!(
+        harness
+            .fake
+            .incident_kinds()
+            .iter()
+            .filter(|kind| *kind == "link.bridgeDown")
+            .count(),
+        1
+    );
+    harness.publish(cx, 1, vec![state_frame("connected")]);
+    assert!(!harness.read(cx, |state| state.resuming()));
+    harness.publish(cx, 1, vec![error_frame(CONNECT_TIMEOUT)]);
+    assert_eq!(detail(&harness, cx), CONNECT_TIMEOUT);
+}
+
+#[gpui_kit::test]
 fn the_first_real_replacement_error_surfaces_during_resume(cx: &mut TestAppContext) {
     for error in [
         REFUSED,
         "host bridge closed",
         "Permission denied (publickey)",
+        "OpenSSH control master failed: authentication timed out",
     ] {
         let harness = ssh_host(cx, |_| {});
         harness.update(cx, |state, cx| state.desktop_resumed(cx));
@@ -2197,7 +2265,7 @@ mod surface {
     }
 
     #[gpui_kit::test]
-    fn wake_strip_shows_progress_until_the_retry_fails(cx: &mut TestAppContext) {
+    fn wake_strip_keeps_progress_across_timeouts_and_shows_auth_failure(cx: &mut TestAppContext) {
         let harness = ssh_host(cx, |_| {});
         let mut visual = open(cx, &harness);
         harness
@@ -2211,13 +2279,22 @@ mod surface {
         visual.run_until_parked();
         let title = "Reconnecting to tmux…";
         assert_eq!(role_of(&mut visual, title), Some(Role::Status));
-        let timeout = CONNECT_TIMEOUT;
-        harness.publish_visual(&mut visual, 1, error_frame(timeout));
-        harness.publish_visual(&mut visual, 1, state_frame("reconnecting"));
-        assert_eq!(role_of(&mut visual, title), Some(Role::Status));
-        harness.publish_visual(&mut visual, 1, error_frame(timeout));
+        for timeout in [
+            CONNECT_TIMEOUT,
+            CONNECT_TIMEOUT,
+            "OpenSSH control master failed: ssh: connect to host jump port 22: Connection timed out\r\nkex_exchange_identification: Connection closed by remote host",
+            "OpenSSH control master failed: Connection timed out during banner exchange\r\nConnection to qa-host port 22 timed out",
+        ] {
+            harness.publish_visual(&mut visual, 1, error_frame(timeout));
+            harness.publish_visual(&mut visual, 1, state_frame("disconnected"));
+            assert_eq!(role_of(&mut visual, title), Some(Role::Status));
+            harness.publish_visual(&mut visual, 1, state_frame("reconnecting"));
+            assert_eq!(role_of(&mut visual, title), Some(Role::Status));
+        }
+        let denied = "OpenSSH control master failed: Permission denied (publickey)";
+        harness.publish_visual(&mut visual, 1, error_frame(denied));
         assert_eq!(
-            role_of(&mut visual, &format!("{title} {timeout}")),
+            role_of(&mut visual, &format!("{title} {denied}")),
             Some(Role::Status)
         );
     }

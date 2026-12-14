@@ -219,7 +219,10 @@ pub trait ConnectionBackend: TerminalBackend {
         bytes: u64,
     ) -> BoxFuture<'static, Result<(), String>>;
     fn probe_link(&self, client_id: String) -> BoxFuture<'static, Result<(), String>>;
-    fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>>;
+    fn discard_ssh_masters(
+        &self,
+        resumed_at: std::time::Instant,
+    ) -> BoxFuture<'static, Result<(), String>>;
     fn probe_helper(
         &self,
         connection: ConnectionSpec,
@@ -619,8 +622,11 @@ impl ConnectionBackend for NativeBackend {
         spawned(async move { connection::probe_terminal_link(client_id, &clients).await })
     }
 
-    fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>> {
-        spawned(connection::discard_ssh_masters())
+    fn discard_ssh_masters(
+        &self,
+        resumed_at: std::time::Instant,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        spawned(connection::discard_ssh_masters(resumed_at))
     }
 
     fn probe_helper(

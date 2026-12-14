@@ -1117,8 +1117,8 @@ pub async fn probe_terminal_link(
 }
 
 /// A resume whose probe found the link dead reconnects over fresh SSH masters.
-pub async fn discard_ssh_masters() -> Result<(), String> {
-    crate::platform::spawn_blocking(discard_owned_control_masters)
+pub async fn discard_ssh_masters(resumed_at: Instant) -> Result<(), String> {
+    crate::platform::spawn_blocking(move || discard_owned_control_masters(resumed_at))
         .await
         .map_err(|error| format!("SSH master discard task failed: {error}"))
 }

@@ -261,7 +261,7 @@ impl ConnectionBackend for FakeHost {
         async { Ok(()) }.boxed()
     }
 
-    fn discard_ssh_masters(&self) -> BoxFuture<'static, Result<(), String>> {
+    fn discard_ssh_masters(&self, _: std::time::Instant) -> BoxFuture<'static, Result<(), String>> {
         async { Ok(()) }.boxed()
     }
 

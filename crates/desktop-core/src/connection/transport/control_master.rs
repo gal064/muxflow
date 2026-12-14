@@ -71,6 +71,7 @@ enum MasterProcess {
 }
 
 struct OwnedMaster {
+    started_at: Instant,
     child: Child,
     socket_identity: SocketIdentity,
 }
@@ -645,6 +646,7 @@ fn establish_control_master(
     cancelled: &dyn Fn() -> bool,
     after_resume: bool,
 ) -> Result<(MasterProcess, bool), String> {
+    let started_at = Instant::now();
     let mut command = master_command(config_path, after_resume);
     // `ControlPersist=no`, overriding any value in the user's ssh_config:
     // `ControlPersist` makes OpenSSH daemonize once the socket is up, so
@@ -696,6 +698,7 @@ fn establish_control_master(
                         );
                         return Ok((
                             MasterProcess::Owned(OwnedMaster {
+                                started_at,
                                 child,
                                 socket_identity,
                             }),
@@ -931,7 +934,8 @@ fn close_master(master: &SshMaster) {
     }
 }
 
-/// Kills every master this process owns so the next lease opens a new one.
+/// Discard owned masters that predate the wake. A new connection opened
+/// while the probe was running has already replaced the sleeping one.
 ///
 /// After a suspend the master process is still running and still answers
 /// `-O check` — that is a local round trip to the socket — but the TCP
@@ -941,7 +945,7 @@ fn close_master(master: &SshMaster) {
 /// restart never shows: quitting kills the master. A resume that already
 /// found the link dead pays for the same fresh connection here instead.
 /// External masters belong to another process and are left alone.
-pub(crate) fn discard_owned_control_masters() {
+pub(crate) fn discard_owned_control_masters(resumed_at: Instant) {
     let masters: Vec<_> = ssh_masters()
         .lock()
         .unwrap()
@@ -950,18 +954,18 @@ pub(crate) fn discard_owned_control_masters() {
         .cloned()
         .collect();
     for master in masters {
-        discard_owned_master(&master);
+        discard_owned_master(&master, resumed_at);
     }
 }
 
-fn discard_owned_master(master: &SshMaster) {
+fn discard_owned_master(master: &SshMaster, resumed_at: Instant) {
     let mut state = master.coordination.state.lock().unwrap();
     if !matches!(
-        state.lifecycle,
+        &state.lifecycle,
         MasterLifecycle::Ready {
-            process: MasterProcess::Owned(_),
+            process: MasterProcess::Owned(owned),
             ..
-        }
+        } if owned.started_at < resumed_at
     ) {
         return;
     }
