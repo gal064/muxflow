@@ -39,6 +39,7 @@ export function startAppUpdateCheck(): void {
   let previous = AppState.currentState;
   startUpdateCheck({
     runningVersion,
+    runningIsRc: process.env.EXPO_PUBLIC_MUXFLOW_RC === "true",
     fetchManifest,
     now: () => Date.now(),
     onForeground: (callback) => {

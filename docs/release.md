@@ -171,6 +171,8 @@ commit it, push the branch, then tag that commit with `vX.Y.Z-rc.N` and push the
 tag. Add `-ios` or `-ios-internal` to the RC tag when needed. Review the generated draft and publish it as a pre-release for direct
 downloads. This repository is public, so a published RC is public too. It does
 not replace the stable release or trigger the apps' stable update prompt.
+Once the stable release ships, desktop and Android RC builds offer it even
+when the numeric version is unchanged. iOS testers update through TestFlight.
 
 Install a published RC with the same Linux/macOS installer as production,
 pinning its release tag:

@@ -18,6 +18,19 @@ describe("evaluateManifest", () => {
     expect(evaluateManifest("0.1.10", { version: "0.1.9" })).toBeNull();
   });
 
+  it("offers a matching stable version only to an RC and never downgrades", () => {
+    const stable = { version: "0.2.0", tag: "v0.2.0-ios" };
+    expect(evaluateManifest("0.2.0", stable, true)).toEqual({ version: "0.2.0" });
+    expect(evaluateManifest("0.2.0", stable, false)).toBeNull();
+    expect(evaluateManifest("0.2.1", stable, true)).toBeNull();
+  });
+
+  it("never offers an RC", () => {
+    const rc = { version: "0.2.0", tag: "v0.2.0-rc.2-ios-internal" };
+    expect(evaluateManifest("0.1.9", rc)).toBeNull();
+    expect(evaluateManifest("0.2.0", rc, true)).toBeNull();
+  });
+
   it("understands only a strict version", () => {
     for (const version of ["0.2", "0.2.0.1", "v0.2.0", "0.2.0-rc.1", "", 2]) {
       expect(() => evaluateManifest("0.1.0", { version })).toThrow();
@@ -39,6 +52,7 @@ describe("startUpdateCheck", () => {
     const store = createStore<UpdateState>(() => ({ update: null, downloading: false }));
     const deps = {
       runningVersion: "0.1.0",
+      runningIsRc: false,
       fetchManifest: vi.fn(async () => {
         const answer = answers.shift();
         if (answer instanceof Error) throw answer;
@@ -50,6 +64,13 @@ describe("startUpdateCheck", () => {
     };
     return { deps, store, advance: (ms: number) => { clock += ms; }, foreground: () => foreground?.() };
   }
+
+  it("offers stable on launch when running an RC of the same version", async () => {
+    const { deps, store } = harness([{ version: "0.1.0", tag: "v0.1.0" }]);
+    startUpdateCheck({ ...deps, runningIsRc: true }, store);
+    await flush();
+    expect(store.getState().update).toEqual({ version: "0.1.0" });
+  });
 
   it("checks at launch and again on a foreground a day later", async () => {
     const { deps, store, advance, foreground } = harness([{ version: "0.1.0" }, { version: "0.2.0" }]);
