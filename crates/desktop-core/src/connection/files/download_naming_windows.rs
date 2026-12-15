@@ -1,6 +1,5 @@
 use std::{
     ffi::{OsStr, OsString},
-    fs::File,
     path::Path,
 };
 
@@ -49,7 +48,7 @@ pub(super) fn suggest_non_colliding_name(
     })
 }
 
-pub(super) fn directory_name_max(_directory: &File) -> Result<usize, String> {
+pub(super) fn directory_name_max() -> Result<usize, String> {
     Ok(255)
 }
 

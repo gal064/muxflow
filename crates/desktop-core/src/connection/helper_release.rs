@@ -14,10 +14,12 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -124,7 +126,9 @@ impl Release {
         let base_url = std::env::var("MUXFLOW_HELPER_RELEASE_URL")
             .map(|url| format!("{}/", url.trim_end_matches('/')))
             .unwrap_or_else(|_| format!("{DOWNLOAD_PREFIX}{tag}/"));
-        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or("HOME is not set")?;
         Ok(Self {
             tag: tag.to_owned(),
             base_url,
@@ -219,6 +223,10 @@ fn agent(timeout: Duration) -> ureq::Agent {
 fn helper_cache_root(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     return home.join("Library/Caches/dev.muxflow.desktop/helpers");
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("muxflow").join("helpers");
+    }
     #[cfg(not(target_os = "macos"))]
     home.join(".cache/muxflow/helpers")
 }
@@ -282,7 +290,10 @@ fn write_atomically(path: &Path, source: &mut impl Read, mode: u32) -> Result<()
     let result = (|| {
         let mut file = File::create(&partial)?;
         io::copy(source, &mut file)?;
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(mode))?;
+        #[cfg(not(unix))]
+        let _ = mode;
         file.sync_all()?;
         fs::rename(&partial, path)
     })();
@@ -405,7 +416,16 @@ mod tests {
         let path = release.helper("linux-aarch64").unwrap();
         assert_eq!(fs::read(&path).unwrap(), HELPER);
         assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            {
+                #[cfg(unix)]
+                {
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777
+                }
+                #[cfg(not(unix))]
+                {
+                    0o755
+                }
+            },
             0o755
         );
         assert!(

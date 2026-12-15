@@ -166,8 +166,11 @@ fn percent_decode(text: &str) -> Result<String, String> {
 }
 
 pub fn basename(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    let name = &trimmed[trimmed.rfind('/').map_or(0, |slash| slash + 1)..];
+    // Windows paths from drag-and-drop or the clipboard use backslashes;
+    // remote POSIX paths keep slashes, so accept both on Windows.
+    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    let trimmed = path.trim_end_matches(separators);
+    let name = &trimmed[trimmed.rfind(separators).map_or(0, |slash| slash + 1)..];
     if name.is_empty() {
         "upload".into()
     } else {

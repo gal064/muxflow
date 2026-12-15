@@ -41,23 +41,17 @@ impl ReservedDestination {
             .parent()
             .ok_or("download destination has no parent")?
             .to_owned();
-        let directory = File::open(&directory_path)
+        let directory_metadata = fs::metadata(&directory_path)
             .map_err(|error| format!("destination parent is unavailable: {error}"))?;
-        if !directory
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .is_dir()
-        {
+        if !directory_metadata.is_dir() {
             return Err("destination parent is not a directory".into());
         }
-        let directory_identity =
-            identity(&directory.metadata().map_err(|error| error.to_string())?);
+        let directory_identity = identity(&directory_metadata);
         let requested = path
             .file_name()
             .ok_or("download destination has no basename")?;
         let reserved = reserve_name(
             &reservations,
-            &directory,
             directory_identity,
             &directory_path,
             requested,

@@ -1,16 +1,12 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
-use super::{
-    download_manager::DownloadCollisionPolicy,
-    download_naming::{directory_name_max, first_free_name},
-};
+use super::{download_manager::DownloadCollisionPolicy, download_naming::first_free_name};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct FileIdentity {
@@ -123,6 +119,14 @@ impl DestinationReservations {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.state
+            .lock()
+            .map(|state| state.entries.len())
+            .unwrap_or(0)
+    }
+
     pub(super) fn contains_display_path(&self, path: &Path) -> bool {
         self.state
             .lock()
@@ -133,14 +137,13 @@ impl DestinationReservations {
 
 pub(super) fn reserve_name(
     reservations: &Arc<DestinationReservations>,
-    directory: &File,
     directory_identity: FileIdentity,
     directory_path: &Path,
     requested: &OsStr,
     collision: DownloadCollisionPolicy,
     mut inspect: impl FnMut(&OsStr) -> Result<Option<InspectedDestination>, String>,
 ) -> Result<ReservedName, String> {
-    let name_max = directory_name_max(directory)?;
+    let name_max = super::download_naming::directory_name_max()?;
     if requested.to_string_lossy().encode_utf16().count() > name_max {
         return Err("destination basename exceeds filesystem NAME_MAX".into());
     }

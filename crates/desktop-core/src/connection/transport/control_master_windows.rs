@@ -32,6 +32,7 @@ impl SshLease {
 
     pub(in crate::connection) fn require_revalidation(&self) {}
 
+    #[allow(dead_code)]
     pub(in crate::connection) fn control_socket(&self) -> Option<&Path> {
         None
     }
@@ -40,11 +41,12 @@ impl SshLease {
 pub(in crate::connection) fn acquire_control_master(
     connection: &ConnectionSpec,
 ) -> Result<Option<SshLease>, String> {
-    acquire_control_master_cancellable(connection, || false)
+    acquire_control_master_cancellable(connection, false, || false)
 }
 
 pub(in crate::connection) fn acquire_control_master_cancellable(
     connection: &ConnectionSpec,
+    _after_resume: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<SshLease>, String> {
     let ConnectionSpec::Ssh {
@@ -65,6 +67,7 @@ pub(in crate::connection) fn acquire_control_master_cancellable(
     }))
 }
 
+#[allow(dead_code)]
 pub(in crate::connection) fn acquire_control_master_for_socket(
     target: &str,
     config_path: Option<&str>,
@@ -81,6 +84,7 @@ pub(in crate::connection) fn acquire_control_master_for_socket(
     })
 }
 
+#[allow(dead_code)]
 pub(in crate::connection) fn ssh_profile_control_socket(
     profile_id: &str,
     target: &str,
@@ -105,7 +109,7 @@ pub(in crate::connection) fn ssh_profile_control_socket(
     Ok(std::env::temp_dir().join(format!("{safe}.sock")))
 }
 
-pub(crate) fn discard_owned_control_masters() {}
+pub(crate) fn discard_owned_control_masters(_resumed_at: std::time::Instant) {}
 
 pub fn spawn_orphan_reaper() {}
 

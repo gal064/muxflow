@@ -42,8 +42,14 @@ pub mod files;
 pub mod git;
 pub mod git_content;
 use git_content::GitContentReads;
+#[cfg(windows)]
+mod helper_cli_windows;
 pub mod history;
 pub mod ports;
+#[cfg(not(windows))]
+pub mod remote_desktop;
+#[cfg(windows)]
+#[path = "connection/remote_desktop_windows.rs"]
 pub mod remote_desktop;
 pub mod tmux_action;
 pub mod workspace_restore;
@@ -142,9 +148,10 @@ pub mod helper;
 mod helper_release;
 mod transport;
 use transport::{
-    SshLease, acquire_control_master, acquire_control_master_for_socket,
-    discard_owned_control_masters, host_helper_path, ssh_profile_control_socket,
+    SshLease, acquire_control_master, discard_owned_control_masters, host_helper_path,
 };
+#[cfg(not(windows))]
+use transport::{acquire_control_master_for_socket, ssh_profile_control_socket};
 pub use transport::{close_all_control_masters, spawn_orphan_reaper};
 
 /// One answer, as the reader delivers it to the thread that is waiting.

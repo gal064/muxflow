@@ -51,6 +51,7 @@ fn remote_measurements() -> Option<&'static Mutex<RemoteMeasurementSnapshot>> {
     Some(VALUE.get_or_init(|| Mutex::new(RemoteMeasurementSnapshot::default())))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) enum RemoteOperation {
     ControlMasterEnsureAttempt,
     ControlMasterCheckAttempt,

@@ -37,6 +37,9 @@ jobs:
       - name: Windows desktop compile
         shell: pwsh
         run: cargo check --locked -p muxflow-gpui
+      - name: Windows desktop-core tests
+        shell: pwsh
+        run: cargo test --locked -p desktop-core --lib
       - name: Windows package
         shell: pwsh
         run: ./release/windows/build-package.ps1

@@ -538,7 +538,9 @@ fn validate(value: &PersistedAppState) -> Result<(), String> {
         validate_text("tab resource", &tab.resource, false)?;
         if let Some(root_path) = tab.root_path.as_deref() {
             validate_text("tab root path", root_path, false)?;
-            if !std::path::Path::new(root_path).is_absolute() {
+            // Root paths name directories on the remote host. A Windows client
+            // manages Linux/macOS hosts, whose absolute paths start with `/`.
+            if !std::path::Path::new(root_path).is_absolute() && !root_path.starts_with('/') {
                 return Err("tab root path must be absolute".into());
             }
         }

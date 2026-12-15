@@ -137,7 +137,9 @@ For Android, install the APK from the
 The Windows build is a remote-first client. It manages tmux sessions on Linux,
 macOS, or WSL2 through OpenSSH and does not start a local `muxflow-host` or
 local tmux server. Install the Windows OpenSSH Client, make sure `ssh
-<host>` works in PowerShell, and install `muxflow-host` on each remote host.
+<host>` works in PowerShell, and use **Check helper** / **Install helper** in
+Muxflow to install the matching `muxflow-host` on each remote host; the
+release build downloads it from the upstream release tag it was built from.
 The client uses the same SSH keys, agent, and config aliases as OpenSSH.
 
 Windows-specific build and connection notes are in

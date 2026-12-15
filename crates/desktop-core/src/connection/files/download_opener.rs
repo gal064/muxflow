@@ -53,32 +53,69 @@ fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 fn open_with_default_application(path: &Path) -> Result<(), String> {
-    open_with_explorer(path, false)
+    if !path.exists() {
+        return Err("the download is no longer where it was saved".into());
+    }
+    shell_open(path.as_os_str(), None)
 }
 
 #[cfg(windows)]
 fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
-    open_with_explorer(path, true)
+    if !path.exists() {
+        return Err("the download is no longer where it was saved".into());
+    }
+    let parameters = format!("/select,\"{}\"", path.display());
+    shell_open(std::ffi::OsStr::new("explorer.exe"), Some(&parameters))
 }
 
+/// Opens a file with its default application, or opens `explorer.exe` with
+/// arguments, through the user's shell. Unlike spawning `explorer.exe <file>`
+/// this launches the file's registered application rather than a folder window.
 #[cfg(windows)]
-fn open_with_explorer(path: &Path, reveal: bool) -> Result<(), String> {
-    use std::process::{Command, Stdio};
+fn shell_open(file: &std::ffi::OsStr, parameters: Option<&str>) -> Result<(), String> {
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
 
-    let mut command = Command::new("explorer.exe");
-    if reveal {
-        command.arg(format!("/select,{}", path.display()));
-    } else {
-        command.arg(path);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
-        .spawn()
-        .map_err(|error| format!("could not open the download with Explorer: {error}"))?;
-    Ok(())
+
+    fn wide(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().chain(Some(0)).collect()
+    }
+
+    let operation = wide(OsStr::new("open"));
+    let file = wide(file);
+    let parameters = parameters.map(|value| wide(OsStr::new(value)));
+    // SW_SHOWNORMAL = 1; ShellExecuteW returns a value above 32 on success.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            parameters
+                .as_ref()
+                .map_or(std::ptr::null(), |value| value.as_ptr()),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not open the download (ShellExecuteW returned {})",
+            result as isize
+        ))
+    }
 }
 
 #[cfg(all(not(target_os = "macos"), not(windows)))]

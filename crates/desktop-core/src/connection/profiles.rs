@@ -205,6 +205,7 @@ impl ProfileStore {
         if !next.profiles.iter().any(|item| item.id == profile_id) {
             return Err(format!("host profile {profile_id} does not exist"));
         }
+        #[cfg(not(windows))]
         if next.profiles.len() == 1 {
             return Err("the last host profile cannot be deleted".into());
         }
@@ -390,6 +391,7 @@ mod tests {
     #[test]
     fn windows_can_start_with_no_saved_hosts() {
         let root = std::env::temp_dir().join(format!("muxflow-empty-profiles-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
         let store = ProfileStore::load(root.join("profiles.json")).unwrap();
         let value = list_host_profiles(&store).unwrap();
         assert!(value["profiles"].as_array().is_some_and(Vec::is_empty));
@@ -423,7 +425,7 @@ mod tests {
         store
             .delete_profile_transactionally("ssh-remote-linux")
             .unwrap();
-        let reloaded = ProfileStore::load(path).unwrap();
+        let reloaded = ProfileStore::load(path.clone()).unwrap();
         let value = reloaded.value.lock().unwrap();
         assert!(
             !value
@@ -431,22 +433,32 @@ mod tests {
                 .iter()
                 .any(|item| item.id == "ssh-remote-linux")
         );
-        assert_eq!(value.last_profile_id.as_deref(), Some("local"));
-        drop(value);
-
-        assert!(
-            store
-                .delete_profile_transactionally("ssh-remote-linux")
-                .unwrap_err()
-                .contains("does not exist")
-        );
-        // Emptying the list would make the file itself invalid.
-        assert!(
-            store
-                .delete_profile_transactionally("local")
-                .unwrap_err()
-                .contains("last host profile")
-        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(value.last_profile_id.as_deref(), Some("local"));
+            drop(value);
+            assert!(
+                store
+                    .delete_profile_transactionally("ssh-remote-linux")
+                    .unwrap_err()
+                    .contains("does not exist")
+            );
+            // Emptying the list would make the file itself invalid.
+            assert!(
+                store
+                    .delete_profile_transactionally("local")
+                    .unwrap_err()
+                    .contains("last host profile")
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(value.last_profile_id, None);
+            assert!(value.profiles.is_empty());
+            drop(value);
+            let reloaded = ProfileStore::load(path).unwrap();
+            assert!(reloaded.value.lock().unwrap().profiles.is_empty());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -503,10 +515,13 @@ mod tests {
         store
             .save_profile_transactionally(ssh_profile("ssh-work", None, true))
             .unwrap();
+        #[cfg(not(windows))]
         assert_eq!(
             store.value.lock().unwrap().last_profile_id.as_deref(),
             Some("local")
         );
+        #[cfg(windows)]
+        assert_eq!(store.value.lock().unwrap().last_profile_id, None);
 
         assert!(
             store
@@ -538,7 +553,10 @@ mod tests {
             let path = root.join("profiles.json");
             fs::write(&path, contents).unwrap();
             let store = ProfileStore::load(path.clone()).unwrap();
+            #[cfg(not(windows))]
             assert_eq!(store.value.lock().unwrap().profiles[0].id, "local");
+            #[cfg(windows)]
+            assert!(store.value.lock().unwrap().profiles.is_empty());
             let recovery = store.recovery.lock().unwrap().clone().unwrap();
             assert!(PathBuf::from(&recovery.preserved_path).exists());
             assert!(!path.exists());

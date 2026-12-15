@@ -11,6 +11,10 @@ use std::{
 
 #[cfg(not(windows))]
 use std::os::fd::{AsRawFd, RawFd};
+#[cfg(windows)]
+pub(super) trait AsRawFd {}
+#[cfg(windows)]
+impl<T: ?Sized> AsRawFd for T {}
 
 use tmux_agent_protocol::{v1, write_frame_sync};
 

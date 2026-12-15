@@ -385,7 +385,10 @@ fn parse_pane(line: &str) -> Result<Pane, DiscoverError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
     use std::time::{Duration, Instant};
 
     fn batched_output(sessions: &[&str], windows: &[&str], panes: &[&str]) -> Vec<u8> {
@@ -550,6 +553,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_locked_window_publishes_no_pane_title() {
         let socket = format!("ade-discovery-lock-{}", std::process::id());

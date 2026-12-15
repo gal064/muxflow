@@ -102,12 +102,24 @@ pub fn install(window: &mut Window, cx: &mut App) {
     open_confirmation(
         Confirmation {
             title: "Update Muxflow".into(),
-            detail: format!(
-                "Install Muxflow {} and restart? Port forwards and file transfers in progress will stop.",
-                offered.version
-            )
+            detail: if cfg!(windows) {
+                format!(
+                    "Download Muxflow {} for Windows from the release page?",
+                    offered.version
+                )
+            } else {
+                format!(
+                    "Install Muxflow {} and restart? Port forwards and file transfers in progress will stop.",
+                    offered.version
+                )
+            }
             .into(),
-            confirm_label: "Update and restart".into(),
+            confirm_label: if cfg!(windows) {
+                "Open release page"
+            } else {
+                "Update and restart"
+            }
+            .into(),
             destructive: false,
             on_confirm: Rc::new(move |_, cx| run_install(offered.clone(), cx)),
         },
@@ -117,6 +129,11 @@ pub fn install(window: &mut Window, cx: &mut App) {
 }
 
 fn run_install(update: AvailableUpdate, cx: &mut App) {
+    // The Windows build is a portable zip with no installer script.
+    if cfg!(windows) {
+        cx.open_url(&update.url);
+        return;
+    }
     let state = cx.global_mut::<Update>();
     if std::mem::replace(&mut state.installing, true) {
         return;

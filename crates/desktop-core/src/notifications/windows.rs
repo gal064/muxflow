@@ -28,13 +28,14 @@ impl NativeNotifications {
 
     pub fn notify(
         &self,
+        tag: &str,
         title: &str,
         body: &str,
         _route: NotificationRoute,
         _request_action: bool,
         _present_in_foreground: bool,
     ) -> Result<NotificationReceipt, String> {
-        show_toast(title, body)?;
+        show_toast(tag, title, body)?;
         Ok(NotificationReceipt {
             id: NEXT_RECEIPT.fetch_add(1, Ordering::Relaxed),
             // Portable desktop toasts do not have a registered COM activator.
@@ -43,8 +44,12 @@ impl NativeNotifications {
         })
     }
 
+    pub fn withdraw(&self, tag: &str) {
+        let _ = run_toast_script(WITHDRAW_SCRIPT, tag, "", "");
+    }
+
     pub fn send_test_notification(&self) -> Result<NotificationReceipt, String> {
-        show_toast(TEST_TITLE, TEST_BODY)?;
+        show_toast("muxflow-test", TEST_TITLE, TEST_BODY)?;
         Ok(NotificationReceipt {
             id: NEXT_RECEIPT.fetch_add(1, Ordering::Relaxed),
             actionable: false,
@@ -58,20 +63,46 @@ impl NativeNotifications {
     }
 }
 
-/// Uses the WinRT toast API through the PowerShell that ships with Windows.
-/// Environment variables carry the user text so shell quoting cannot turn a
-/// notification payload into PowerShell source code.
-fn show_toast(title: &str, body: &str) -> Result<(), String> {
-    let script = r#"
+const SHOW_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $title = [System.Security.SecurityElement]::Escape($env:MUXFLOW_TOAST_TITLE)
 $body = [System.Security.SecurityElement]::Escape($env:MUXFLOW_TOAST_BODY)
+$tag = $env:MUXFLOW_TOAST_TAG
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$title</text><text>$body</text></binding></visual></toast>")
 $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]::new($xml)
+$toast.Tag = $tag
+$toast.Group = 'muxflow'
 $notifier = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]::CreateToastNotifier('Muxflow')
 $notifier.Show($toast)
 "#;
+
+const WITHDRAW_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$history = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]::History
+try { $history.Remove($env:MUXFLOW_TOAST_TAG, 'muxflow') } catch {}
+"#;
+
+/// Toast tags are limited to 16 characters; keep a stable, distinct key.
+fn toast_tag(tag: &str) -> String {
+    if tag.len() <= 16 {
+        tag.to_owned()
+    } else {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in tag.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{:016x}", hash)
+    }
+}
+
+fn run_toast_script(
+    script: &'static str,
+    tag: &str,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
     let status = Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -81,6 +112,7 @@ $notifier.Show($toast)
             "-Command",
             script,
         ])
+        .env("MUXFLOW_TOAST_TAG", toast_tag(tag))
         .env("MUXFLOW_TOAST_TITLE", title)
         .env("MUXFLOW_TOAST_BODY", body)
         .status()
@@ -90,6 +122,13 @@ $notifier.Show($toast)
     } else {
         Err(format!("Windows notification service exited with {status}"))
     }
+}
+
+/// Uses the WinRT toast API through the PowerShell that ships with Windows.
+/// Environment variables carry the user text so shell quoting cannot turn a
+/// notification payload into PowerShell source code.
+fn show_toast(tag: &str, title: &str, body: &str) -> Result<(), String> {
+    run_toast_script(SHOW_SCRIPT, tag, title, body)
 }
 
 #[cfg(test)]

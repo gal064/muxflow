@@ -103,7 +103,7 @@ fn append_body_bounded(path: &PathBuf, body: &str, max_file_bytes: u64) -> Resul
         rotate_recent_complete_lines(path, max_file_bytes)?;
     }
     let mut options = OpenOptions::new();
-    options.create(true).append(true).read(true);
+    options.create(true).write(true).read(true);
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options
@@ -136,6 +136,8 @@ fn append_body_bounded(path: &PathBuf, body: &str, max_file_bytes: u64) -> Resul
                 .map_err(|error| format!("truncate partial performance log record: {error}"))?;
         }
     }
+    file.seek(SeekFrom::End(0))
+        .map_err(|error| format!("seek performance log for append: {error}"))?;
     writeln!(file, "{body}").map_err(|error| format!("write performance log: {error}"))
 }
 

@@ -3,9 +3,6 @@
 
 use std::{future::Future, pin::pin};
 
-#[cfg(windows)]
-use std::time::Instant;
-
 use futures::future::{Either, select};
 
 pub const RESUME_GAP_MS: u64 = 15_000;
@@ -134,13 +131,14 @@ impl ResumeDedupe {
 pub fn suspend_aware_now_ms() -> u64 {
     #[cfg(windows)]
     {
-        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        return START
-            .get_or_init(Instant::now)
-            .elapsed()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX);
+        // GetTickCount64 counts milliseconds since boot including time spent
+        // suspended, which Rust's Instant (QPC) does not guarantee on Windows.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetTickCount64() -> u64;
+        }
+        // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+        return unsafe { GetTickCount64() };
     }
 
     #[cfg(not(windows))]

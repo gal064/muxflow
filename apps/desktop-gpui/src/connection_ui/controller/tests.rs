@@ -404,7 +404,14 @@ fn ssh_profile(id: &str, target: &str, shown: bool) -> Value {
 }
 
 fn local_profile(shown: bool) -> Value {
-    json!({ "id": "local", "label": "Local", "connection": { "mode": "local" }, "shown": shown })
+    // The Windows client is remote-first and rejects Local profiles; keep the
+    // same host id and label over SSH so these controller tests exercise the
+    // same multi-host flows against the fake backend.
+    if cfg!(windows) {
+        json!({ "id": "local", "label": "Local", "connection": { "mode": "ssh", "profileId": "local", "target": "local" }, "shown": shown })
+    } else {
+        json!({ "id": "local", "label": "Local", "connection": { "mode": "local" }, "shown": shown })
+    }
 }
 
 struct Harness {
@@ -534,6 +541,7 @@ fn a_saved_profile_from_the_tauri_file_is_the_first_bridge(cx: &mut TestAppConte
     });
 }
 
+#[cfg(not(windows))]
 #[gpui_kit::test]
 fn a_local_connect_reports_its_routine_status_and_saves_the_host(cx: &mut TestAppContext) {
     let harness = two_shown_hosts(cx);
@@ -1042,6 +1050,7 @@ fn ignores_an_error_that_is_not_a_handshake(cx: &mut TestAppContext) {
     assert_eq!(harness.helper(cx), HelperUpgradeState::Idle);
 }
 
+#[cfg(not(windows))]
 #[gpui_kit::test]
 fn ignores_a_handshake_failure_from_a_local_bridge(cx: &mut TestAppContext) {
     let harness = two_shown_hosts(cx);
@@ -1450,6 +1459,7 @@ fn a_stall_outside_the_live_epoch_restarts_nothing(cx: &mut TestAppContext) {
 
 // Resume from sleep.
 
+#[cfg(not(windows))]
 #[gpui_kit::test]
 fn rebuilds_every_link_when_the_active_link_does_not_answer_and_none_when_it_does(
     cx: &mut TestAppContext,
@@ -2246,10 +2256,11 @@ mod surface {
     fn the_host_row_is_a_named_button_that_follows_the_phase(cx: &mut TestAppContext) {
         let harness = two_shown_hosts(cx);
         let mut visual = open(cx, &harness);
+        let mode = if cfg!(windows) { "ssh" } else { "local" };
         assert_eq!(
             role_of(
                 &mut visual,
-                "Host Local over local, disconnected. Open the host menu."
+                &format!("Host Local over {mode}, disconnected. Open the host menu.")
             ),
             Some(Role::Button)
         );
@@ -2258,7 +2269,7 @@ mod surface {
         assert_eq!(
             role_of(
                 &mut visual,
-                "Host Local over local, connected. Open the host menu."
+                &format!("Host Local over {mode}, connected. Open the host menu.")
             ),
             Some(Role::Button)
         );

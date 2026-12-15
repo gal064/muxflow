@@ -1,8 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use std::{fs::File, os::fd::FromRawFd};
 use std::{
-    fs::File,
     io::Cursor,
-    os::fd::FromRawFd,
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -263,8 +263,10 @@ fn only_the_first_retry_of_a_run_is_immediate() {
     }
 }
 
+#[cfg(unix)]
 const TEST_EPOCH: u64 = 7;
 
+#[cfg(unix)]
 fn os_pipe() -> (File, File) {
     let mut fds = [0; 2];
     // SAFETY: pipe initializes both descriptors on success.
@@ -279,6 +281,7 @@ fn os_pipe() -> (File, File) {
 /// `host_requests` is everything the loop writes back through the client's own
 /// control writer, so a resync request can be read and answered with the request
 /// ID the loop actually chose.
+#[cfg(unix)]
 struct StreamHarness {
     host: Option<File>,
     host_requests: File,
@@ -287,6 +290,7 @@ struct StreamHarness {
     run: Option<thread::JoinHandle<Result<(), String>>>,
 }
 
+#[cfg(unix)]
 impl StreamHarness {
     fn start(from_sequence: u64) -> Self {
         let (request_read, request_write) = os_pipe();
@@ -463,6 +467,7 @@ impl StreamHarness {
     }
 }
 
+#[cfg(unix)]
 impl Drop for StreamHarness {
     fn drop(&mut self) {
         self.host.take();
@@ -535,6 +540,7 @@ fn resync_response(request_id: u64, accepted_sequence: u64) -> v1::Envelope {
 /// A resync used to end the run and cost a full transport reconnect. It now
 /// resumes the same connection at the barrier the host handed back, and does so
 /// as many times as the host makes it necessary.
+#[cfg(unix)]
 #[test]
 fn a_resync_barrier_resumes_the_same_run_instead_of_reconnecting() {
     let mut harness = StreamHarness::start(0);
@@ -594,6 +600,7 @@ fn a_resync_barrier_resumes_the_same_run_instead_of_reconnecting() {
 
 /// A missed mode change is recovered with the topology, before the link is
 /// writable again. The two frames share one host sequence.
+#[cfg(unix)]
 #[test]
 fn resync_restores_the_host_agent_mode() {
     let mut harness = StreamHarness::start(0);
@@ -619,6 +626,7 @@ fn resync_restores_the_host_agent_mode() {
 
 /// Chat and history events reach the renderer as ordered frames, in the
 /// order the host sent them, with the event the host sent inside.
+#[cfg(unix)]
 #[test]
 fn chat_and_history_events_are_forwarded_as_ordered_frames() {
     let mut harness = StreamHarness::start(0);
@@ -673,6 +681,7 @@ fn chat_and_history_events_are_forwarded_as_ordered_frames() {
     assert_eq!(harness.finish(), Err("chat event omitted payload".into()));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_host_requested_resync_preserves_its_exact_reason_for_the_journal() {
     let mut harness = StreamHarness::start(0);
@@ -695,6 +704,7 @@ fn a_host_requested_resync_preserves_its_exact_reason_for_the_journal() {
 /// The host reserved delivery credit for every quarantined event and only
 /// releases it against this client's cumulative acknowledgement. Resuming in
 /// place means nothing else ever will.
+#[cfg(unix)]
 #[test]
 fn credit_for_quarantined_events_is_acknowledged_at_the_barrier() {
     let mut harness = StreamHarness::start(0);
@@ -732,6 +742,7 @@ fn attach_answer(refusal: Option<&str>) -> v1::Envelope {
 /// order they were written, so nothing waits for the attach's answer: the
 /// connection reports itself live, and a request made through it is written
 /// and answered, while the attach is still outstanding.
+#[cfg(unix)]
 #[test]
 fn a_connection_is_usable_before_its_attach_is_answered() {
     let (mut harness, clock) = StreamHarness::connect();
@@ -768,6 +779,7 @@ fn a_connection_is_usable_before_its_attach_is_answered() {
 
 /// Answered late, a refused attach still ends the connection with the
 /// host's reason, as it did when the handshake waited for it.
+#[cfg(unix)]
 #[test]
 fn a_refused_attach_still_fails_the_connection() {
     let (mut harness, clock) = StreamHarness::connect();
@@ -783,6 +795,7 @@ fn a_refused_attach_still_fails_the_connection() {
 /// What the host sends ahead of the attach's answer — the attach's own seeds
 /// and topology among it — is forwarded in order by the ordinary read loop,
 /// including the scoped seed a recovery event asks for.
+#[cfg(unix)]
 #[test]
 fn events_ahead_of_the_attach_answer_are_forwarded_in_order() {
     let (mut harness, _) = StreamHarness::connect();
