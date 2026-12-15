@@ -1,7 +1,8 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dimensions, Keyboard, Platform, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useStore } from "zustand";
 
 import { agentTitle, noAdapterWired } from "../../src/features/agents/agentViews";
 import { markSeenIfNeeded } from "../../src/features/agents/markSeen";
@@ -15,8 +16,10 @@ import { EmptyState } from "../../src/ui/components/EmptyState";
 import { useSession } from "../../src/ui/hooks";
 import { QuickCreateBar } from "../../src/features/terminal/QuickCreateBar";
 import { WorkspaceActionsSheet } from "../../src/features/terminal/WorkspaceActionsSheet";
-import { snoozeBlocked, wakeLabel } from "../../src/features/history/historyModel";
-import { historyClient } from "../../src/features/history/historyRuntime";
+import type { HistoryEntry } from "../../src/protocol/gen/history_pb";
+import { snoozeBlocked, wakeLabel, wokeEntries } from "../../src/features/history/historyModel";
+import { historyClient, historyStore } from "../../src/features/history/historyRuntime";
+import { useResumeSession } from "../../src/features/history/ui/useResumeSession";
 import { SnoozeSheet } from "../../src/features/history/ui/SnoozeSheet";
 import { refusalText } from "../../src/features/chat/refusals";
 
@@ -34,13 +37,20 @@ export default function AgentsScreen() {
   const windows = useSession((s) => s.windows);
   const [refreshing, setRefreshing] = useState(false);
   const [actionsFor, setActionsFor] = useState<Agent | null>(null);
-  const [snoozeFor, setSnoozeFor] = useState<Agent | null>(null);
+  const [snoozeFor, setSnoozeFor] = useState<SnoozeTarget | null>(null);
+  const historyEntries = useStore(historyStore, (s) => s.entries);
+  const woke = useMemo(() => (connected ? wokeEntries(historyEntries) : []), [connected, historyEntries]);
+  const { busyKey: wokeBusyKey, open: resume } = useResumeSession();
   // iOS cannot present a modal while another is still sliding away: the
   // Snooze sheet waits for the actions sheet to finish closing there.
-  const snoozeAfterActions = useRef<Agent | null>(null);
+  const snoozeAfterActions = useRef<SnoozeTarget | null>(null);
   const openSnooze = useCallback((agent: Agent) => {
-    if (Platform.OS === "ios") snoozeAfterActions.current = agent;
-    else setSnoozeFor(agent);
+    const target = { adapterId: agent.adapterId, nativeSessionId: agent.nativeSessionId, title: agentTitle({ adapters, windows }, agent), running: true };
+    if (Platform.OS === "ios") snoozeAfterActions.current = target;
+    else setSnoozeFor(target);
+  }, [adapters, windows]);
+  const snoozeWoke = useCallback((entry: HistoryEntry) => {
+    setSnoozeFor({ adapterId: entry.adapterId, nativeSessionId: entry.nativeSessionId, title: entry.title || "Untitled session", running: false });
   }, []);
   const actionsClosed = useCallback(() => {
     const agent = snoozeAfterActions.current;
@@ -98,10 +108,10 @@ export default function AgentsScreen() {
     router.push(paneRoute(sessionStore.getState(), agent.route.paneId, agent.route.sessionId, true));
   }, [router]);
 
-  const snooze = useCallback(async (agent: Agent, untilMs: number) => {
+  const snooze = useCallback(async (target: SnoozeTarget, untilMs: number) => {
     setSnoozeFor(null);
     try {
-      await historyClient.snooze({ adapterId: agent.adapterId, nativeSessionId: agent.nativeSessionId }, untilMs);
+      await historyClient.snooze({ adapterId: target.adapterId, nativeSessionId: target.nativeSessionId }, untilMs);
       toast(`Snoozed until ${wakeLabel(untilMs, Date.now())}.`);
     } catch (error) {
       toast(`Couldn't snooze: ${refusalText(error)}`);
@@ -122,7 +132,7 @@ export default function AgentsScreen() {
 
   return (
     <>
-      <AgentList empty={connected ? empty : null} onLayout={onLayout} onLongPress={setActionsFor} onOpen={open} onRefresh={onRefresh} onTalk={talk} refreshing={refreshing} />
+      <AgentList empty={connected ? empty : null} onLayout={onLayout} onLongPress={setActionsFor} onOpen={open} onRefresh={onRefresh} onResume={(entry) => void resume(entry)} onSnooze={snoozeWoke} onTalk={talk} refreshing={refreshing} woke={woke} wokeBusyKey={wokeBusyKey} />
       <QuickCreateBar />
       <WorkspaceActionsSheet
         onClosed={actionsClosed}
@@ -142,9 +152,18 @@ export default function AgentsScreen() {
         now={Date.now()}
         onDismiss={() => setSnoozeFor(null)}
         onPick={(untilMs) => { if (snoozeFor) void snooze(snoozeFor, untilMs); }}
-        title={snoozeFor ? agentTitle({ adapters, windows }, snoozeFor) : undefined}
+        running={snoozeFor?.running ?? true}
+        title={snoozeFor?.title}
         visible={snoozeFor !== null}
       />
     </>
   );
+}
+
+/** What the Snooze sheet is for: a running agent, whose pane closes, or a woke session, which only gets a new wake time. */
+interface SnoozeTarget {
+  adapterId: string;
+  nativeSessionId: string;
+  title: string;
+  running: boolean;
 }

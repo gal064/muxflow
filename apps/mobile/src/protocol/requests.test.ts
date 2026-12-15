@@ -4,7 +4,7 @@ import { CollisionPolicy, GitDiffTarget, GitSummaryBase, Operation, TmuxActionKi
 import { HistoryAction } from "./gen/history_pb";
 import {
   agentDiagnostics, cancelTerminalUpload, chatAnswer, chatClose, chatInterrupt, chatLoadOlder, chatOpen, chatRewind, chatSend, chatSetOptions, chatSideFork,
-  closeTmuxTarget, commitTerminalUpload, createSession, createWindow, gitBranches, gitBranchSummary, gitDiff, gitStatus, historyList, historyResume, historySnooze, historyWake, prepareTerminalUpload, resolveTerminalFile, setPinnedTarget,
+  closeTmuxTarget, commitTerminalUpload, createSession, createWindow, gitBranches, gitBranchSummary, gitDiff, gitStatus, historyList, historyResume, historySnooze, prepareTerminalUpload, resolveTerminalFile, setPinnedTarget,
   UPLOAD_CHUNK_BYTES, voiceProvision, voiceSession, voiceSpeak, voiceStatus, voiceTranscribe, writeTerminalUploadChunk,
 } from "./requests";
 
@@ -287,6 +287,5 @@ describe("history request builders", () => {
     expect(historyResume(entry, topology).history).toMatchObject({ action: HistoryAction.RESUME, ...entry, ...topology });
     expect(historySnooze(entry, 1_800_000_000_000n, topology).history)
       .toMatchObject({ action: HistoryAction.SNOOZE, ...entry, ...topology, snoozeUntilUnixMillis: 1_800_000_000_000n });
-    expect(historyWake(entry).history).toMatchObject({ action: HistoryAction.WAKE, ...entry, snoozeUntilUnixMillis: 0n });
   });
 });

@@ -236,13 +236,19 @@ fn a_snooze_survives_a_restart_and_wakes_once_due() {
 }
 
 #[test]
-fn wake_now_leaves_a_placeholder_without_a_notification() {
+fn a_woke_session_can_be_snoozed_again() {
     let (_directory, history) = store();
     history.observe(vec![seen("s1", "Fix tests", 1)]);
-    history.snooze("claude-code", "s1", i64::MAX).unwrap();
-    let event = history.wake("claude-code", "s1").unwrap();
-    assert!(event.woke.is_empty());
+    history.snooze("claude-code", "s1", 5).unwrap();
+    history.observe(Vec::new());
+    history.maintain(10).unwrap();
     assert!(history.lookup("claude-code", "s1").unwrap().woke);
+
+    let event = history.snooze("claude-code", "s1", 100).unwrap();
+    assert!(event.woke.is_empty());
+    let entry = history.lookup("claude-code", "s1").unwrap();
+    assert!(!entry.woke && !entry.running);
+    assert_eq!(entry.snoozed_until_unix_millis, 100);
 }
 
 #[test]

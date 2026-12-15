@@ -636,10 +636,6 @@ export function historySnooze(target: HistoryTarget, snoozeUntilUnixMillis: bigi
   return history(HistoryAction.SNOOZE, { ...target, ...topology, snoozeUntilUnixMillis });
 }
 
-export function historyWake(target: HistoryTarget): Request {
-  return history(HistoryAction.WAKE, target);
-}
-
 /** A fresh file-service operation id (UUID where the runtime has one). */
 export function newOperationId(): string {
   const crypto = globalThis.crypto as { randomUUID?: () => string } | undefined;

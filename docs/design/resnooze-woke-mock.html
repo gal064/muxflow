@@ -1,0 +1,315 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muxflow — woke rows on the phone, and re-snooze</title>
+<style>
+:root{
+  --page:#1f2329;--bg:#282c34;--raised:#2c313a;--hair:#313640;--border:#3e4451;--hover:#2f343e;--sel:#353b45;
+  --ink-strong:#ffffff;--ink:#c4c8c6;--dim:#a4abb6;--faint:#7f8794;
+  --accent:#7aa6da;--wash:#7aa6da22;--working:#f0c674;--ok:#28c840;--danger:#cc6566;
+  --ui:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace;
+  color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--ink);font:14px/1.6 var(--ui);margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding:36px 16px 64px;display:flex;flex-direction:column;gap:34px}
+h1{font-size:24px;font-weight:600;color:var(--ink-strong);margin:0}
+h2{font-size:17px;font-weight:600;color:var(--ink-strong);margin:0 0 6px}
+h3{font-size:13px;font-weight:600;color:var(--ink-strong);margin:0 0 10px;display:flex;gap:8px;align-items:center}
+p{margin:0;max-width:80ch;color:var(--dim)}
+ul{margin:6px 0 0;padding-left:18px;color:var(--dim);max-width:80ch}
+b{color:var(--ink-strong);font-weight:600}
+code{font-family:var(--mono);font-size:12px;background:var(--raised);border:1px solid var(--hair);border-radius:4px;padding:0 4px}
+.tag{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;border-radius:4px;padding:1px 6px}
+.tag.now{background:#cc656633;color:var(--danger)}.tag.fix{background:#7aa6da33;color:var(--accent)}.tag.same{background:#a4abb633;color:var(--dim)}
+.grid{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;margin-top:14px}
+.cap{font-size:12px;color:var(--faint);margin-top:10px;max-width:320px}
+
+/* ---------- phone ---------- */
+.ph{width:320px;height:640px;background:var(--bg);border:1px solid var(--border);border-radius:30px;overflow:hidden;display:flex;flex-direction:column;position:relative}
+.sb{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:11px;color:var(--dim)}
+.nav{display:flex;align-items:center;gap:10px;padding:6px 16px 8px}
+.nav .t{font-size:17px;font-weight:600;color:var(--ink-strong)}
+.nav .sp{flex:1}
+.nav .ic{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--dim)}
+.nav .ic svg{width:18px;height:18px}
+.nav .back{color:var(--accent);font-size:15px}
+.tabs{display:flex;margin:0 16px 4px;background:var(--raised);border-radius:999px;padding:3px}
+.tabs span{flex:1;text-align:center;font-size:13px;font-weight:600;color:var(--dim);padding:5px 0;border-radius:999px}
+.tabs .on{background:var(--wash);color:var(--accent)}
+.sc{flex:1;overflow:hidden;padding:6px 0;display:flex;flex-direction:column}
+.gh{display:flex;align-items:baseline;padding:12px 16px 6px;font-size:13px;font-weight:600;color:var(--dim)}
+.gh .c{margin-left:auto;font-family:var(--mono);font-size:11px;font-weight:400}
+.ag{display:flex;align-items:center;gap:12px;padding:9px 16px}
+.av{width:32px;height:32px;border-radius:9px;background:var(--raised);border:1px solid var(--border);display:grid;place-items:center;font:600 11px var(--mono);color:var(--dim);flex:none;position:relative}
+.av .d{position:absolute;right:-3px;bottom:-3px;width:10px;height:10px;border-radius:50%;border:2px solid var(--bg)}
+.d.w{background:var(--working)}.d.ok{background:var(--ok)}.d.idle{background:var(--border)}
+.ag .tx{flex:1;min-width:0}
+.ag .n{font-size:15px;color:var(--ink-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag .m{font-size:12.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wk .m{color:var(--accent)}
+.wk .m span{color:var(--dim)}
+.d.sl{background:var(--bg);border:1.5px dashed var(--faint)!important;width:11px;height:11px}
+.sleep{width:9px;height:9px;border:1.5px dashed var(--faint);border-radius:3px;flex:none}
+.qc{display:flex;gap:8px;padding:10px 12px 22px;border-top:1px solid var(--hair)}
+.qc span{flex:1;text-align:center;border:1px solid var(--border);border-radius:10px;padding:9px 0;font-size:13px;color:var(--ink)}
+
+/* phone History, at HistoryView's metrics */
+.htop{display:flex;align-items:center;gap:8px;padding:8px 12px 6px}
+.search{flex:1;border:1px solid var(--border);border-radius:16px;min-height:36px;padding:0 12px;display:flex;align-items:center;font-size:13.5px;color:var(--faint)}
+.seg{display:flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.seg span{font-size:11.5px;color:var(--dim);padding:9px 9px}
+.seg .on{background:var(--wash);color:var(--accent);font-weight:600}
+.hl{padding:0 8px;display:flex;flex-direction:column;gap:2px}
+.hh{font-size:11.5px;font-weight:600;letter-spacing:.05em;color:var(--faint);padding:10px 8px 2px}
+.hr{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 8px;border-radius:7px;border:1px solid transparent}
+.hr.wk{background:var(--wash);border-color:var(--accent)}
+.chip{width:22px;height:22px;border-radius:5px;background:var(--raised);border:1px solid var(--border);display:grid;place-items:center;font:600 9px var(--mono);color:var(--dim);flex:none}
+.hr .n{flex:1;min-width:0;font-size:14px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hr .m{font-size:11.5px;color:var(--dim);flex:none}
+.hr.wk .m{color:var(--accent);font-weight:600}
+.pb{border:1px solid var(--border);border-radius:5px;min-height:32px;padding:0 8px;display:flex;align-items:center;font-size:11.5px;color:var(--dim);flex:none}
+.pb.new{border-color:var(--accent);color:var(--accent)}
+.ib2{width:40px;height:40px;display:grid;place-items:center;color:var(--dim);flex:none;margin:0 -4px}
+.ib2 svg{width:18px;height:18px}
+.ib2.new{color:var(--dim)}
+
+/* phone sheet */
+.dim{position:absolute;inset:0;background:#0009}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--raised);border-radius:16px 16px 0 0;padding:10px 18px 26px}
+.grab{width:36px;height:4px;border-radius:2px;background:var(--border);margin:0 auto 10px}
+.sheet .st{font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:4px}
+.sheet .help{font-size:13px;line-height:18px;color:var(--dim);padding-bottom:6px}
+.sheet .help.new{color:var(--accent)}
+.sheet .a{min-height:50px;display:flex;align-items:center;font-size:15px;color:var(--ink-strong);border-top:1px solid var(--hair)}
+.sheet .a:first-of-type{border-top:0}
+
+/* ---------- desktop ---------- */
+.ov{width:620px;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:0 18px 50px #0008;position:relative}
+.ov .in{margin:9px;height:36px;border:1px solid var(--accent);border-radius:6px;display:flex;align-items:center;gap:9px;padding:0 11px;font-size:13px;color:var(--faint)}
+.ov .res{padding:0 5px 5px;display:flex;flex-direction:column}
+.ov .lab{font-size:11.5px;font-weight:600;color:var(--faint);padding:8px 9px 2px;letter-spacing:.04em}
+.dr{display:flex;align-items:center;gap:9px;min-height:32px;padding:0 9px;border-radius:6px;border:1px solid transparent;font-size:13px}
+.dr.sel{background:var(--wash);border-color:var(--accent);color:var(--ink-strong)}
+.dr .mk{width:16px;height:16px;border-radius:4px;background:var(--raised);border:1px solid var(--border);font:600 8px var(--mono);color:var(--dim);display:grid;place-items:center;flex:none}
+.dr .ti{flex:none;max-width:50%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dr .me{flex:1;min-width:0;font-size:12.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gb{font-size:11.5px;color:var(--dim);padding:2px 7px;border-radius:5px;flex:none}
+.gb:hover,.gb.hot{background:var(--hover);color:var(--ink)}
+.gb.new{color:var(--accent)}
+.gi{width:22px;height:22px;border-radius:5px;display:grid;place-items:center;color:var(--dim);flex:none}
+.gi svg{width:14px;height:14px}
+.gi:hover,.gi.hot{background:var(--hover);color:var(--ink)}
+.gi.new{color:var(--dim)}
+.ov .foot{display:flex;gap:14px;padding:8px 14px;border-top:1px solid var(--hair);font-size:11.5px;color:var(--dim)}
+.pop{position:absolute;background:var(--raised);border:1px solid var(--border);border-radius:7px;box-shadow:0 10px 30px #0009;padding:4px;width:200px;font-size:13px}
+.pop .sec{font-size:11px;color:var(--faint);padding:4px 9px 2px}
+.pop .it{padding:5px 9px;border-radius:5px;color:var(--ink)}
+.pop .it.on{background:var(--sel);color:var(--ink-strong)}
+.pop hr{border:0;border-top:1px solid var(--hair);margin:4px 0}
+.side{width:300px;background:var(--bg);border:1px solid var(--hair);border-radius:8px;padding:6px 6px 8px}
+.side .lab{font-size:11.5px;font-weight:600;color:var(--faint);padding:4px 6px 6px}
+.srow{display:flex;align-items:center;gap:8px;min-height:26px;white-space:nowrap;padding:5px 8px;border-radius:6px;font-size:12.5px}
+.srow .s{margin-left:auto;font-size:11.5px;color:var(--faint)}
+.swoke{margin:0 0 4px;border:1px solid var(--accent);background:var(--wash);gap:6px}
+.swoke .s{color:var(--accent);font-size:12px}
+.sgh{display:flex;align-items:baseline;font-size:11.5px;font-weight:600;color:var(--faint);padding:8px 8px 2px}
+.sgh .c{margin-left:auto;font-family:var(--mono);font-weight:400}
+.swk .s{color:var(--accent)}
+.dot.sl{background:none;border:1.2px dashed var(--faint);width:8px;height:8px}
+.dot{width:7px;height:7px;border-radius:50%;flex:none}
+.dot.w{background:var(--working)}.dot.ok{background:var(--ok)}.dot.idle{background:var(--border)}
+</style>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="2" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path stroke-width="1.5" d="m19.2 13.5 1.3 1-.2 1.4-1.6.6a8 8 0 0 1-1.2 1.6l.2 1.7-1.3.7-1.3-1a8 8 0 0 1-2 .5l-.7 1.5H11L10.3 20a8 8 0 0 1-2-.5l-1.3 1-1.3-.7.2-1.7a8 8 0 0 1-1.2-1.6L3 15.9l-.2-1.4 1.3-1a8 8 0 0 1 0-2l-1.3-1L3 9.1l1.6-.6A8 8 0 0 1 5.9 7l-.2-1.7L7 4.5l1.3 1a8 8 0 0 1 2-.5l.7-1.5h1.5l.7 1.5a8 8 0 0 1 2 .5l1.3-1 1.3.7-.2 1.7a8 8 0 0 1 1.2 1.6l1.6.6.2 1.4-1.3 1a8 8 0 0 1 0 2Z"/></symbol>
+  <symbol id="moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 8.8a3 3 0 0 1 6 0c0 2.3.7 3 1.1 3.5H1.3c.4-.5 1.1-1.2 1.1-3.5Z"/><path d="M4.2 14.3a1.2 1.2 0 0 0 2.4 0"/><path d="M10.4 6.7h1.6l-1.6 2h1.6"/><path d="M12.4 1.8h2.3l-2.3 2.9h2.3"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+</svg>
+
+<div class="wrap">
+  <div>
+    <h1>Woke sessions on the phone, and re-snooze</h1>
+    <p><b>1.</b> Woke sessions get their own <b>Woke</b> section at the top of the Agents view on both apps. Today the phone shows only a toast, and desktop shows them as headless cards. <b>2.</b> Each Woke row has a snooze button (a bell with z's) to put it back to sleep. Today you have to resume a woke session before you can snooze it again. <b>3.</b> History gets simpler: Wake now and the phone's All / Snoozed filter go, because tapping a snoozed row already wakes and resumes it. Re-snooze needs no host change. Mocks use sample data.</p>
+  </div>
+
+  <section>
+    <h2>The snooze icon</h2>
+    <p>Our own 16-unit glyph in the app's 1.4 stroke: the existing notification bell, shifted left, with two z's. It is drawn for Muxflow, not taken from an icon site. The same SVG is added to the desktop (<code>Glyph::Snooze</code>) and the phone (<code>SnoozeIcon</code>).</p>
+    <div class="grid" style="align-items:center;gap:36px">
+      <span style="color:var(--ink);display:inline-grid"><svg width="96" height="96"><use href="#moon"/></svg></span>
+      <span style="color:var(--ink);display:inline-grid"><svg width="36" height="36"><use href="#moon"/></svg></span>
+      <span style="color:var(--dim);display:inline-grid"><svg width="20" height="20"><use href="#moon"/></svg></span>
+      <span style="color:var(--dim);display:inline-grid"><svg width="14" height="14"><use href="#moon"/></svg></span>
+      <span class="cap" style="margin:0">96, 36, 20 (phone) and 14 px (desktop)</span>
+    </div>
+  </section>
+
+  <!-- ============ PHONE · AGENTS ============ -->
+  <section>
+    <h2>Phone · Agents tab</h2>
+    <p>A Woke section comes first in every ordering. Tapping a row resumes the session and opens its terminal. The bell sits where a running row's Talk button would be and opens the Snooze sheet. Snoozed sessions that haven't woken yet stay in History.</p>
+    <div class="grid">
+      <div>
+        <h3><span class="tag now">Now</span></h3>
+        <div class="ph">
+          <div class="sb"><span>09:02</span><span>●●● ▮</span></div>
+          <div class="nav"><span class="t">Agents</span><span class="sp"></span><span class="ic"><svg><use href="#clock"/></svg></span><span class="ic"><svg><use href="#gear"/></svg></span></div>
+          <div class="tabs"><span class="on">Priority</span><span>Workspace</span><span>Pinned</span></div>
+          <div class="sc">
+            <div class="gh">Needs you<span class="c">1</span></div>
+            <div class="ag"><div class="av">CC<span class="d w"></span></div><div class="tx"><div class="n">Review PRs 73 and 74</div><div class="m">muxflow · working 3m</div></div></div>
+            <div class="gh">Idle<span class="c">2</span></div>
+            <div class="ag"><div class="av">CX<span class="d ok"></span></div><div class="tx"><div class="n">Codex chat parity</div><div class="m">muxflow · done</div></div></div>
+            <div class="ag"><div class="av">CC<span class="d idle"></span></div><div class="tx"><div class="n">Fix settings race</div><div class="m">checksum · idle</div></div></div>
+          </div>
+          <div class="qc"><span>New agent</span><span>New terminal</span></div>
+        </div>
+        <p class="cap">"Docs link checker" woke at 09:00. The phone showed a toast and nothing else: to find it you have to open History.</p>
+      </div>
+
+      <div>
+        <h3><span class="tag fix">Proposed</span></h3>
+        <div class="ph">
+          <div class="sb"><span>09:02</span><span>●●● ▮</span></div>
+          <div class="nav"><span class="t">Agents</span><span class="sp"></span><span class="ic"><svg><use href="#clock"/></svg></span><span class="ic"><svg><use href="#gear"/></svg></span></div>
+          <div class="tabs"><span class="on">Priority</span><span>Workspace</span><span>Pinned</span></div>
+          <div class="sc">
+            <div class="gh">Woke<span class="c">2</span></div>
+            <div class="ag wk"><div class="av">CC<span class="d sl"></span></div><div class="tx"><div class="n">Docs link checker</div><div class="m"><span>muxflow</span> · tap to resume</div></div><span class="ib2"><svg><use href="#moon"/></svg></span></div>
+            <div class="ag wk"><div class="av">CX<span class="d sl"></span></div><div class="tx"><div class="n">Flaky e2e triage</div><div class="m"><span>checksum</span> · tap to resume</div></div><span class="ib2"><svg><use href="#moon"/></svg></span></div>
+            <div class="gh">Needs you<span class="c">1</span></div>
+            <div class="ag"><div class="av">CC<span class="d w"></span></div><div class="tx"><div class="n">Review PRs 73 and 74</div><div class="m">muxflow · working 3m</div></div></div>
+            <div class="gh">Idle<span class="c">2</span></div>
+            <div class="ag"><div class="av">CX<span class="d ok"></span></div><div class="tx"><div class="n">Codex chat parity</div><div class="m">muxflow · done</div></div></div>
+            <div class="ag"><div class="av">CC<span class="d idle"></span></div><div class="tx"><div class="n">Fix settings race</div><div class="m">checksum · idle</div></div></div>
+          </div>
+          <div class="qc"><span>New agent</span><span>New terminal</span></div>
+        </div>
+        <p class="cap">Rows are ordinary agent rows with a dashed sleep mark, and "tap to resume" is in accent. The bell is a 40 dp button labelled "Snooze &lt;title&gt;" for accessibility, and "Snooze" is also an accessibility action on the row.</p>
+      </div>
+
+      <div>
+        <h3><span class="tag fix">Proposed</span> after tapping the bell</h3>
+        <div class="ph">
+          <div class="sb"><span>09:02</span><span>●●● ▮</span></div>
+          <div class="nav"><span class="t">Agents</span><span class="sp"></span><span class="ic"><svg><use href="#clock"/></svg></span><span class="ic"><svg><use href="#gear"/></svg></span></div>
+          <div class="tabs"><span class="on">Priority</span><span>Workspace</span><span>Pinned</span></div>
+          <div class="sc">
+            <div class="gh">Woke<span class="c">2</span></div>
+            <div class="ag wk"><div class="av">CC<span class="d sl"></span></div><div class="tx"><div class="n">Docs link checker</div><div class="m"><span>muxflow</span> · tap to resume</div></div><span class="ib2"><svg><use href="#moon"/></svg></span></div>
+          </div>
+          <div class="dim"></div>
+          <div class="sheet">
+            <div class="grab"></div>
+            <div class="st">Snooze Docs link checker</div>
+            <div class="help">Sets a new wake time. It comes back in History when it wakes.</div>
+            <div class="a">In 1 hour</div><div class="a">In 3 hours</div><div class="a">Tomorrow, 09:00</div><div class="a">Monday, 09:00</div>
+          </div>
+        </div>
+        <p class="cap">The existing Snooze sheet. Only the help line changes for a woke session, because nothing is running to close. After a pick, the toast says "Snoozed until tomorrow 09:00." and the row leaves the Woke section.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ DESKTOP · AGENTS ============ -->
+  <section>
+    <h2>Desktop · Agents list</h2>
+    <p>The same Woke section. Each row has the bell as a ghost icon button with a "Snooze" tooltip, and it opens the same Snooze menu as an agent row: the times from Settings, then "Pick a time…". Clicking the row still resumes the session.</p>
+    <div class="grid">
+      <div>
+        <h3><span class="tag now">Now</span></h3>
+        <div class="side">
+          <div class="lab">AGENTS</div>
+          <div class="srow swoke"><span class="dot idle"></span>Docs link checker<span class="s">Woke · click to resume</span></div>
+          <div class="srow swoke"><span class="dot idle"></span>Flaky e2e triage<span class="s">Woke · click to resume</span></div>
+          <div class="sgh">Needs you<span class="c">1</span></div>
+          <div class="srow"><span class="dot w"></span>Review PRs 73 and 74<span class="s">3m</span></div>
+          <div class="sgh">Idle<span class="c">2</span></div>
+          <div class="srow"><span class="dot ok"></span>Codex chat parity<span class="s">done</span></div>
+          <div class="srow"><span class="dot idle"></span>Fix settings race<span class="s">idle</span></div>
+        </div>
+        <p class="cap">Woke sessions are bordered cards above the list, with no heading and no way to snooze them again.</p>
+      </div>
+      <div>
+        <h3><span class="tag fix">Proposed</span> Snooze menu open</h3>
+        <div class="side" style="position:relative">
+          <div class="lab">AGENTS</div>
+          <div class="sgh">Woke<span class="c">2</span></div>
+          <div class="srow swk"><span class="dot sl"></span>Docs link checker<span class="s">click to resume</span><span class="gi hot"><svg><use href="#moon"/></svg></span></div>
+          <div class="srow swk"><span class="dot sl"></span>Flaky e2e triage<span class="s">click to resume</span><span class="gi"><svg><use href="#moon"/></svg></span></div>
+          <div class="sgh">Needs you<span class="c">1</span></div>
+          <div class="srow"><span class="dot w"></span>Review PRs 73 and 74<span class="s">3m</span></div>
+          <div class="sgh">Idle<span class="c">2</span></div>
+          <div class="srow"><span class="dot ok"></span>Codex chat parity<span class="s">done</span></div>
+          <div class="srow"><span class="dot idle"></span>Fix settings race<span class="s">idle</span></div>
+          <div class="pop" style="top:60px;left:290px">
+            <div class="sec">Wake</div>
+            <div class="it">In 1 hour</div><div class="it">In 3 hours</div><div class="it on">Tomorrow, 09:00</div><div class="it">Monday, 09:00</div>
+            <hr><div class="it">Pick a time…</div>
+          </div>
+        </div>
+        <p class="cap">The bell is a 22 px ghost icon button, always visible on Woke rows.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ HISTORY ============ -->
+  <section>
+    <h2>History, both apps</h2>
+    <p>Simpler: <b>Wake now</b> goes, because tapping or clicking a snoozed row already wakes and resumes it. The phone's <b>All / Snoozed</b> filter goes too, because snoozed sessions already come first in their own group and desktop History has no filter. No snooze buttons here.</p>
+    <div class="grid">
+      <div>
+        <h3><span class="tag now">Now</span> phone</h3>
+        <div class="ph" style="height:440px">
+          <div class="sb"><span>09:02</span><span>●●● ▮</span></div>
+          <div class="nav"><span class="back">‹ Agents</span><span class="sp"></span><span class="t" style="margin-right:auto;margin-left:-40px">History</span></div>
+          <div class="htop"><div class="search">Search sessions</div><div class="seg"><span class="on">All</span><span>Snoozed</span></div></div>
+          <div class="sc"><div class="hl">
+            <div class="hh">SNOOZED</div>
+            <div class="hr"><span class="chip">CC</span><span class="sleep"></span><span class="n">Release notes draft</span><span class="m">14:00</span><span class="pb">Wake now</span></div>
+            <div class="hr"><span class="chip">CX</span><span class="sleep"></span><span class="n">Flaky e2e triage</span><span class="m">Mon 09:00</span><span class="pb">Wake now</span></div>
+            <div class="hh">RUNNING</div>
+            <div class="hr"><span class="chip">CC</span><span class="n">Review PRs 73 and 74</span></div>
+            <div class="hh">RECENT</div>
+            <div class="hr"><span class="chip">CX</span><span class="n">File links on mobile</span><span class="m">yesterday</span></div>
+          </div></div>
+        </div>
+      </div>
+      <div>
+        <h3><span class="tag fix">Proposed</span> phone</h3>
+        <div class="ph" style="height:440px">
+          <div class="sb"><span>09:02</span><span>●●● ▮</span></div>
+          <div class="nav"><span class="back">‹ Agents</span><span class="sp"></span><span class="t" style="margin-right:auto;margin-left:-40px">History</span></div>
+          <div class="htop"><div class="search">Search sessions</div></div>
+          <div class="sc"><div class="hl">
+            <div class="hh">SNOOZED</div>
+            <div class="hr"><span class="chip">CC</span><span class="sleep"></span><span class="n">Release notes draft</span><span class="m">14:00</span></div>
+            <div class="hr"><span class="chip">CX</span><span class="sleep"></span><span class="n">Flaky e2e triage</span><span class="m">Mon 09:00</span></div>
+            <div class="hh">RUNNING</div>
+            <div class="hr"><span class="chip">CC</span><span class="n">Review PRs 73 and 74</span></div>
+            <div class="hh">RECENT</div>
+            <div class="hr"><span class="chip">CX</span><span class="n">File links on mobile</span><span class="m">yesterday</span></div>
+          </div></div>
+        </div>
+        <p class="cap">A snoozed row's accessibility hint becomes "Wakes and resumes it".</p>
+      </div>
+      <div>
+        <h3><span class="tag fix">Proposed</span> desktop</h3>
+        <div class="ov" style="width:460px">
+          <div class="in"><svg width="12" height="12"><use href="#search"/></svg>Search sessions</div>
+          <div class="res">
+            <div class="lab">SNOOZED</div>
+            <div class="dr sel"><span class="mk">CC</span><span class="ti">Release notes draft</span><span class="me">14:00 · muxflow</span></div>
+            <div class="dr"><span class="mk">CX</span><span class="ti">Flaky e2e triage</span><span class="me">Mon 09:00 · checksum</span></div>
+            <div class="lab">RUNNING</div>
+            <div class="dr"><span class="mk">CC</span><span class="ti">Review PRs 73 and 74</span><span class="me">running · muxflow</span></div>
+            <div class="lab">RECENT</div>
+            <div class="dr"><span class="mk">CX</span><span class="ti">File links on mobile</span><span class="me">yesterday · muxflow</span></div>
+          </div>
+          <div class="foot"><span>↵ Open or resume</span><span>Esc Close</span></div>
+        </div>
+        <p class="cap">"Wake now" is gone. Enter or a click wakes and resumes the session.</p>
+      </div>
+    </div>
+  </section>
+</div>

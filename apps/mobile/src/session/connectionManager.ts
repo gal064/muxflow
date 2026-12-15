@@ -48,6 +48,9 @@ const toasts = new Set<(message: string) => void>();
 
 bindChat(() => control, (message) => toast(message));
 bindHistory(() => control, (message) => toast(message));
+// Listed for as long as the app runs, as the desktop does: the Agents tab's
+// Woke section reads it, not only the History screen.
+historyClient.watch();
 
 /** The SSH module (§6.1) plugs in here; QA uses a dev TCP pipe. */
 export function setTransportFactory(f: TransportFactory): void {

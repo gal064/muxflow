@@ -777,7 +777,7 @@ fn row_title(row: &AgentListRow, session_label: &str) -> String {
     )
 }
 
-fn row_action(
+pub(super) fn row_action(
     id: SharedString,
     icon: &'static [u8],
     label: &'static str,
@@ -1244,9 +1244,15 @@ impl RenderOnce for AgentsList {
                 .child(text)
                 .into_any_element()
         };
-        // Snoozed sessions whose time came, above everything: nothing runs
-        // until one is clicked.
-        let mut body: Vec<AnyElement> = super::history_view::woke_rows(cx);
+        // Snoozed sessions whose time came, in a Woke group above everything:
+        // nothing runs until one is clicked.
+        let mut body: Vec<AnyElement> = Vec::new();
+        let woke = super::history_view::woke_rows(cx);
+        if !woke.is_empty() {
+            let mut children = vec![heading("Woke".into(), woke.len(), None, None, cx)];
+            children.extend(woke);
+            body.push(group_box(children));
+        }
         if rows.is_empty() {
             // Under the filter this list is not the whole host, so it must not
             // claim to be: the bell still counts every agent.

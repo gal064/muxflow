@@ -1,4 +1,4 @@
-//! The History overlay, the woke placeholders at the top of the Agents list,
+//! The History overlay, the Woke section at the top of the Agents list,
 //! and the Snooze menu (docs/design/chat-mock.html, "History" and
 //! "Snooze"). The overlay follows Quick Open: a search field, rows in groups,
 //! arrows and Enter.
@@ -12,10 +12,9 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
     component::{
-        Icon, Sizable, WindowExt,
-        button::{Button, ButtonVariants},
-        h_flex,
+        Icon, Sizable, WindowExt, h_flex,
         input::{Input, InputEvent, InputState, MoveDown, MoveUp},
+        menu::DropdownMenu,
         v_flex,
     },
     div,
@@ -31,11 +30,12 @@ use crate::{
         },
         quick_open::quick_open_score,
     },
-    context_menu::{Entry, Item},
+    context_menu::{Entry, Item, fill},
     theme::{
         self,
         metrics::{
-            RADIUS_CONTROL, RADIUS_PANEL, TYPE_LABEL, TYPE_MENU, TYPE_META, TYPE_SECONDARY, ui,
+            RADIUS_CONTROL, RADIUS_PANEL, TYPE_LABEL, TYPE_MENU, TYPE_META, TYPE_ROW,
+            TYPE_SECONDARY, WEIGHT_ROW, ui,
         },
     },
     ui::icons::Glyph,
@@ -48,7 +48,7 @@ use super::{
     model::{AgentRecord, DisplayState, Lifecycle, display_state},
     open_pane, report,
     snooze::{self, WakeTime},
-    view::agent_mark,
+    view::{agent_mark, row_action},
 };
 
 const WIDTH: f32 = 680.;
@@ -186,11 +186,18 @@ fn meta(entry: &HistoryEntry, now: &DateTime<Local>) -> String {
 }
 
 /// A row's label for screen readers: focus stays in the search field, so the
-/// group heading is not read with the row, and a running one says so.
+/// group heading is not read with the row. A running one says so, and a
+/// snoozed one says that opening it wakes it.
 fn spoken(entry: &HistoryEntry, now: &DateTime<Local>) -> String {
     let meta = meta(entry, now);
-    let running = if entry.running { "running" } else { "" };
-    [entry_title(entry).as_str(), meta.as_str(), running]
+    let state = if entry.running {
+        "running"
+    } else if entry.snoozed_until_unix_millis != 0 {
+        "snoozed, opening wakes and resumes it"
+    } else {
+        ""
+    };
+    [entry_title(entry).as_str(), meta.as_str(), state]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -349,7 +356,6 @@ impl HistoryOverlay {
 
     fn render_row(
         &self,
-        index: usize,
         entry: &HistoryEntry,
         selected: bool,
         query: &str,
@@ -363,11 +369,8 @@ impl HistoryOverlay {
             .map_or(DisplayState::Idle, display_state);
         let title = entry_title(entry);
         let key = format!("{}-{}", entry.adapter_id, entry.native_session_id);
-        let snoozed = entry.snoozed_until_unix_millis != 0;
         let chosen = entry.clone();
         let hovered = (entry.adapter_id.clone(), entry.native_session_id.clone());
-        let woken = entry.clone();
-        let profile = self.profile_id.clone();
         h_flex()
             .id(SharedString::from(format!("history-row-{key}")))
             .role(Role::ListBoxOption)
@@ -422,19 +425,6 @@ impl HistoryOverlay {
                     .text_size(ui(TYPE_SECONDARY))
                     .child(meta(entry, now)),
             )
-            .when(snoozed, |row| {
-                row.child(
-                    Button::new(SharedString::from(format!("history-wake-{index}")))
-                        .label("Wake now")
-                        .xsmall()
-                        .ghost()
-                        .tab_stop(false)
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            history::wake(&profile, &woken, cx);
-                        }),
-                )
-            })
             .test_support()
             .into_any_element()
     }
@@ -501,7 +491,7 @@ impl Render for HistoryOverlay {
             }
             body.push(label(id, text));
             for entry in group {
-                body.push(self.render_row(index, entry, Some(index) == active, &query, &now, cx));
+                body.push(self.render_row(entry, Some(index) == active, &query, &now, cx));
                 index += 1;
             }
         }
@@ -594,8 +584,8 @@ impl Render for HistoryOverlay {
     }
 }
 
-/// The woke placeholders, for the top of the Agents list: one per session
-/// whose snooze ended on a shown host. Clicking one resumes it.
+/// The Agents list's Woke section rows: one per session whose snooze ended on
+/// a shown host. Clicking one resumes it; its bell snoozes it again.
 pub fn woke_rows(cx: &App) -> Vec<AnyElement> {
     let (Some(history), Some(agents)) = (cx.try_global::<History>(), cx.try_global::<Agents>())
     else {
@@ -612,35 +602,33 @@ pub fn woke_rows(cx: &App) -> Vec<AnyElement> {
         .map(|(profile, entry)| {
             let title = entry_title(entry);
             let key = format!("{profile}-{}-{}", entry.adapter_id, entry.native_session_id);
-            let (profile, target) = (profile.to_owned(), entry.clone());
-            h_flex()
+            let (resumed, target) = (profile.to_owned(), entry.clone());
+            let snoozed = SnoozeTarget::Woke(profile.to_owned(), entry.clone());
+            let row = h_flex()
                 .id(SharedString::from(format!("agent-woke-{key}")))
                 .test_support()
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!(
                     "{title}, woke, click to resume"
                 )))
-                .mx(ui(5.))
-                .mb(ui(4.))
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(ui(6.))
-                .px(ui(7.))
-                .py(ui(5.))
+                .p(ui(7.))
                 .rounded(ui(RADIUS_CONTROL))
-                .border_1()
-                .border_color(colors.accent)
-                .bg(colors.accent_wash)
-                .text_size(ui(crate::theme::metrics::TYPE_ROW))
+                .text_size(ui(TYPE_ROW))
+                .font_weight(FontWeight(WEIGHT_ROW))
                 .text_color(colors.chrome_ink)
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.chrome_hover))
-                .on_click(move |_, _, cx| history::resume(&profile, &target, cx))
+                .on_click(move |_, _, cx| history::resume(&resumed, &target, cx))
                 .child(agent_mark(
                     &entry.adapter_id,
                     DisplayState::Idle,
                     glyphs,
                     colors.chrome_dim,
-                    colors.accent_wash,
+                    colors.chrome_bg,
                     false,
                     cx,
                 ))
@@ -650,7 +638,26 @@ pub fn woke_rows(cx: &App) -> Vec<AnyElement> {
                         .flex_none()
                         .text_size(ui(12.))
                         .text_color(colors.accent)
-                        .child("Woke · click to resume"),
+                        .child("click to resume"),
+                );
+            h_flex()
+                .id(SharedString::from(format!("agent-woke-item-{key}")))
+                .role(Role::ListItem)
+                .w_full()
+                .mb(ui(1.))
+                .items_center()
+                .child(row)
+                .child(
+                    row_action(
+                        format!("agent-woke-snooze-{key}").into(),
+                        Glyph::Snooze.svg(),
+                        "Snooze",
+                        false,
+                        colors.chrome_dim,
+                    )
+                    .dropdown_menu(move |menu, window, cx| {
+                        fill(menu, &snooze_times(&snoozed, cx), window, cx)
+                    }),
                 )
                 .into_any_element()
         })
@@ -671,29 +678,52 @@ pub fn can_snooze(agent: &AgentRecord, cx: &App) -> bool {
         })
 }
 
-/// The Snooze submenu for an agent: the wake times Settings lists, then a
-/// time typed in.
-pub fn snooze_entry(agent: &AgentRecord, cx: &App) -> Entry {
-    let disabled = !can_snooze(agent, cx);
+/// What a Snooze menu acts on: a running agent, whose pane closes, or a woke
+/// session on a host, which only gets a new wake time.
+#[derive(Clone)]
+enum SnoozeTarget {
+    Agent(AgentRecord),
+    Woke(String, HistoryEntry),
+}
+
+impl SnoozeTarget {
+    fn snooze(&self, time: WakeTime, cx: &mut App) {
+        let (until, label) = (snooze::wake_from_now(time), snooze::label(time));
+        match self {
+            Self::Agent(agent) => history::snooze(agent, until, label, cx),
+            Self::Woke(profile, entry) => history::snooze_woke(profile, entry, until, label, cx),
+        }
+    }
+}
+
+/// The Snooze menu's items: the wake times Settings lists, then a time typed
+/// in.
+fn snooze_times(target: &SnoozeTarget, cx: &App) -> Vec<Entry> {
     let mut entries: Vec<Entry> = snooze::menu_times(&crate::settings::get(cx).snooze_times)
         .into_iter()
         .map(|time| {
-            let agent = agent.clone();
-            Item::new(snooze::label(time), move |_, cx| {
-                snooze_at(&agent, time, cx);
-            })
-            .into()
+            let target = target.clone();
+            Item::new(snooze::label(time), move |_, cx| target.snooze(time, cx)).into()
         })
         .collect();
-    let agent = agent.clone();
+    let target = target.clone();
     entries.push(Entry::Separator);
     entries.push(
         Item::new("Pick a time…", move |window, cx| {
-            pick_time(&agent, window, cx)
+            pick_time(&target, window, cx)
         })
         .into(),
     );
-    Entry::submenu("Snooze", entries, disabled)
+    entries
+}
+
+/// The Snooze submenu for an agent.
+pub fn snooze_entry(agent: &AgentRecord, cx: &App) -> Entry {
+    Entry::submenu(
+        "Snooze",
+        snooze_times(&SnoozeTarget::Agent(agent.clone()), cx),
+        !can_snooze(agent, cx),
+    )
 }
 
 /// The Snooze submenu for a terminal tab's agent, when the tab holds exactly
@@ -709,19 +739,15 @@ pub fn snooze_entry_for_window(profile_id: &str, window_id: &str, cx: &App) -> O
     in_window.next().is_none().then(|| snooze_entry(&agent, cx))
 }
 
-fn snooze_at(agent: &AgentRecord, time: WakeTime, cx: &mut App) {
-    history::snooze(agent, snooze::wake_from_now(time), snooze::label(time), cx);
-}
-
-fn pick_time(agent: &AgentRecord, window: &mut Window, cx: &mut App) {
-    let agent = agent.clone();
+fn pick_time(target: &SnoozeTarget, window: &mut Window, cx: &mut App) {
+    let target = target.clone();
     open_text_prompt(
         TextPromptRequest {
             title: "Snooze until".into(),
             label: "A time such as 18:30, 45m, tomorrow 09:00 or fri 14:00".into(),
             initial_value: String::new(),
             submit: std::rc::Rc::new(move |text, _, cx| match snooze::parse(&text) {
-                Some(time) => snooze_at(&agent, time, cx),
+                Some(time) => target.snooze(time, cx),
                 None => report(
                     cx,
                     format!(

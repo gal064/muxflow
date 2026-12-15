@@ -1,16 +1,16 @@
 // Session history and snooze (docs/design/chat-plan.md §4, history.proto).
-// The phone lists when the History screen opens and again after every
-// SESSION_HISTORY event while it is open; search is local.
+// The phone lists for as long as it is connected, and again after every
+// SESSION_HISTORY event; search is local.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Request, Response } from "../../protocol/gen/envelope_pb";
 import type { HistoryEntry, HistoryEvent } from "../../protocol/gen/history_pb";
-import { historyList, historyResume, historySnooze, historyWake, type HistoryTarget, type HistoryTopology } from "../../protocol/requests";
+import { historyList, historyResume, historySnooze, type HistoryTarget, type HistoryTopology } from "../../protocol/requests";
 
 export interface HistoryState {
   entries: HistoryEntry[];
   generation: bigint;
-  /** A LIST has answered since the screen opened. */
+  /** A LIST has answered on this connection. */
   loaded: boolean;
   loading: boolean;
   /** Why the last LIST failed; empty when it did not. */
@@ -118,11 +118,6 @@ export class HistoryClient {
 
   async snooze(target: HistoryTarget, untilMs: number): Promise<void> {
     await this.request(historySnooze(target, BigInt(Math.round(untilMs)), this.options.topology()));
-    if (this.watchers > 0) void this.list();
-  }
-
-  async wake(target: HistoryTarget): Promise<void> {
-    await this.request(historyWake(target));
     if (this.watchers > 0) void this.list();
   }
 

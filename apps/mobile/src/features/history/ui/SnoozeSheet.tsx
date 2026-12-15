@@ -10,11 +10,11 @@ import { snoozeChoices } from "../historyModel";
  * back at a chosen time. The desktop's default intervals; picking a time of
  * your own is the desktop's.
  */
-export function SnoozeSheet({ visible, title, now, onDismiss, onPick }: { visible: boolean; title: string | undefined; now: number; onDismiss: () => void; onPick: (untilMs: number, label: string) => void }) {
+export function SnoozeSheet({ visible, title, now, running = true, onDismiss, onPick }: { visible: boolean; title: string | undefined; now: number; /** False for a woke session: nothing runs, so nothing closes. */ running?: boolean; onDismiss: () => void; onPick: (untilMs: number, label: string) => void }) {
   const choices = snoozeChoices(now);
   return (
     <Sheet onDismiss={onDismiss} title={title ? `Snooze ${title}` : "Snooze"} visible={visible}>
-      <Text style={styles.help}>Closes the session now. It comes back in History when it wakes.</Text>
+      <Text style={styles.help}>{running ? "Closes the session now. It comes back in History when it wakes." : "Sets a new wake time. It comes back in History when it wakes."}</Text>
       {choices.map((choice, index) => (
         <Pressable accessibilityRole="button" key={choice.label} onPress={() => onPick(choice.untilMs, choice.label)} style={({ pressed }) => [styles.action, index > 0 && styles.divided, pressed && styles.pressed]}>
           <Text style={styles.label}>{choice.label}</Text>

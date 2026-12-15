@@ -127,3 +127,19 @@ export function ArrowUpIcon({ size = 24, color }: { size?: number; color: string
     </Svg>
   );
 }
+
+/** Snooze: a bell with two z's. The desktop's `Glyph::Snooze`, on its 16-unit grid. */
+export function SnoozeIcon({ size = 20, color }: { size?: number; color: string }) {
+  return (
+    <Svg height={size} viewBox="0 0 16 16" width={size}>
+      <Path
+        d="M2.4 8.8a3 3 0 0 1 6 0c0 2.3.7 3 1.1 3.5H1.3c.4-.5 1.1-1.2 1.1-3.5ZM4.2 14.3a1.2 1.2 0 0 0 2.4 0M10.4 6.7h1.6l-1.6 2h1.6M12.4 1.8h2.3l-2.3 2.9h2.3"
+        fill="none"
+        stroke={color}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.4"
+      />
+    </Svg>
+  );
+}

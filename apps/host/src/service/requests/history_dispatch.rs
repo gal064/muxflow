@@ -88,10 +88,6 @@ fn dispatch(
             Some(snooze(&request, &entry, generation, topology_baseline)?),
             Default::default(),
         ),
-        Action::Wake => (
-            Some(store.wake(&entry.adapter_id, &entry.native_session_id)?),
-            Default::default(),
-        ),
         Action::List | Action::Unspecified => unreachable!("answered above"),
     };
     let generation = event.as_ref().map_or(0, |event| event.generation);

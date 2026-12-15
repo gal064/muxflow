@@ -5,17 +5,26 @@ import { Operation, ResponseSchema } from "../../protocol/gen/envelope_pb";
 import { HistoryAction, HistoryEntrySchema, HistoryEventSchema, type HistoryEntry } from "../../protocol/gen/history_pb";
 import { FakeConnection } from "../voice/testing";
 import { createHistoryStore, HistoryClient } from "./HistoryClient";
-import { fuzzyMatch, historyMeta, historyRows, historySections, snoozeBlocked, snoozeChoices, wakeLabel, whenLabel } from "./historyModel";
+import { fuzzyMatch, historyMeta, historyRows, historySections, snoozeBlocked, snoozeChoices, wakeLabel, whenLabel, wokeEntries } from "./historyModel";
 
 import { at, historyEntries, NOW } from "./testing";
 
 const provider = (adapterId: string) => (adapterId === "codex" ? "Codex" : "Claude Code");
 
 describe("history rows", () => {
-  it("lists every session in the host's order, or the snoozed ones", () => {
+  it("lists every session in the host's order", () => {
     const entries = historyEntries();
-    expect(historyRows(entries, "all", "", provider).map((entry) => entry.nativeSessionId)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
-    expect(historyRows(entries, "snoozed", "", provider).map((entry) => entry.nativeSessionId)).toEqual(["s3"]);
+    expect(historyRows(entries, "", provider).map((entry) => entry.nativeSessionId)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
+  });
+
+  it("puts only woke sessions that are not running in the Woke section", () => {
+    const entries = [
+      ...historyEntries(),
+      create(HistoryEntrySchema, { nativeSessionId: "s6", woke: true }),
+      create(HistoryEntrySchema, { nativeSessionId: "s7", woke: true, running: true }),
+      create(HistoryEntrySchema, { nativeSessionId: "s8", woke: true }),
+    ];
+    expect(wokeEntries(entries).map((entry) => entry.nativeSessionId)).toEqual(["s6", "s8"]);
   });
 
   it("groups All as the desktop does: snoozed by wake time, then running, then the rest", () => {
@@ -26,7 +35,7 @@ describe("history rows", () => {
       entry({ nativeSessionId: "s7", title: "Pitch deck", running: true, lastActiveAtUnixMillis: at(-5) }),
       entry({ nativeSessionId: "s8", title: "Woken link fix", woke: true, lastActiveAtUnixMillis: at(-6) }),
     ];
-    const ids = (query: string) => historySections(historyRows(entries, "all", query, provider), query)
+    const ids = (query: string) => historySections(historyRows(entries, query, provider), query)
       .map((section) => [section.title, section.rows.map((row) => row.nativeSessionId)]);
     expect(ids("")).toEqual([
       ["Snoozed", ["s6", "s3"]],
@@ -46,9 +55,9 @@ describe("history rows", () => {
 
   it("searches titles first, then workspace and provider, fuzzily", () => {
     const entries = historyEntries();
-    expect(historyRows(entries, "all", "link", provider).map((entry) => entry.nativeSessionId)).toEqual(["s1", "s2", "s3", "s5"]);
-    expect(historyRows(entries, "all", "site", provider).map((entry) => entry.nativeSessionId)).toEqual(["s3", "s4"]);
-    expect(historyRows(entries, "all", "codex", provider).map((entry) => entry.nativeSessionId)).toEqual(["s2"]);
+    expect(historyRows(entries, "link", provider).map((entry) => entry.nativeSessionId)).toEqual(["s1", "s2", "s3", "s5"]);
+    expect(historyRows(entries, "site", provider).map((entry) => entry.nativeSessionId)).toEqual(["s3", "s4"]);
+    expect(historyRows(entries, "codex", provider).map((entry) => entry.nativeSessionId)).toEqual(["s2"]);
     expect(fuzzyMatch("Wrapped link bug", "wlb")).toBe(true);
     expect(fuzzyMatch("Wrapped link bug", "bw")).toBe(false);
   });
@@ -136,11 +145,9 @@ describe("HistoryClient", () => {
     expect(woke).toEqual(["Docs link checker"]);
     expect(await client.resume({ adapterId: "claude", nativeSessionId: "s4" })).toEqual({ sessionId: "$2", windowId: "@3", paneId: "%8" });
     await client.snooze({ adapterId: "claude", nativeSessionId: "s4" }, 1_800_000_000_000);
-    await client.wake({ adapterId: "claude", nativeSessionId: "s3" });
-    const [resume, snooze, wake] = connection.of(Operation.SESSION_HISTORY).map((request) => request.history!);
+    const [resume, snooze] = connection.of(Operation.SESSION_HISTORY).map((request) => request.history!);
     expect(resume).toMatchObject({ action: HistoryAction.RESUME, nativeSessionId: "s4", expectedServerIdentity: "server-a", expectedTopologyGeneration: 7n });
     expect(snooze).toMatchObject({ action: HistoryAction.SNOOZE, snoozeUntilUnixMillis: 1_800_000_000_000n, expectedTopologyGeneration: 7n });
-    expect(wake).toMatchObject({ action: HistoryAction.WAKE, nativeSessionId: "s3" });
   });
 
   it("keeps the refusal of a LIST for the screen", async () => {
