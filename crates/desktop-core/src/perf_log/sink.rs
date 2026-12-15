@@ -2,10 +2,12 @@ use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 use serde::Deserialize;
 
@@ -100,11 +102,11 @@ fn append_body_bounded(path: &PathBuf, body: &str, max_file_bytes: u64) -> Resul
     if length.saturating_add(maximum_append) > max_file_bytes {
         rotate_recent_complete_lines(path, max_file_bytes)?;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true).read(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
         .open(path)
         .map_err(|error| format!("open performance log: {error}"))?;
     // A retry after an interrupted write removes the incomplete record. Merely
@@ -206,11 +208,11 @@ fn rotate_recent_complete_lines(path: &PathBuf, max_file_bytes: u64) -> Result<(
         .sync_all()
         .map_err(|error| format!("sync reset performance log for rotation: {error}"))?;
     drop(active);
-    let mut backup = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
+    let mut backup_options = OpenOptions::new();
+    backup_options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    backup_options.mode(0o600);
+    let mut backup = backup_options
         .open(&temporary)
         .map_err(|error| format!("open rotated performance log: {error}"))?;
     if let Err(error) = backup.write_all(&recent).and_then(|()| backup.sync_all()) {
@@ -228,7 +230,9 @@ fn rotate_recent_complete_lines(path: &PathBuf, max_file_bytes: u64) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::{append_body, append_body_bounded, contract, suffixed_path};
-    use std::{fs, io::Write, os::unix::fs::MetadataExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    use std::{fs, io::Write};
     use uuid::Uuid;
 
     #[test]
@@ -299,6 +303,7 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_complete_bounded_log_rotates_by_atomic_rename() {
         let path = std::env::temp_dir().join(format!("ade-perf-rename-{}.jsonl", Uuid::new_v4()));

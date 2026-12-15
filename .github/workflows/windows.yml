@@ -1,0 +1,35 @@
+name: windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'windows/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+      - name: Rust formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: Windows compile
+        shell: pwsh
+        run: cargo check --locked -p muxflow-gpui
+      - name: Windows package
+        shell: pwsh
+        run: ./release/windows/build-package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muxflow-windows-x86_64
+          path: tmp/release/*windows-x86_64.zip*
+          if-no-files-found: error

@@ -9,6 +9,10 @@ use std::{
 
 use super::ConnectionSpec;
 
+#[cfg(windows)]
+#[path = "transport/control_master_windows.rs"]
+mod control_master;
+#[cfg(not(windows))]
 mod control_master;
 pub(crate) use control_master::discard_owned_control_masters;
 pub(super) use control_master::{

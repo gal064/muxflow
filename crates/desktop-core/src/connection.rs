@@ -110,6 +110,13 @@ pub enum ConnectionSpec {
 
 impl ConnectionSpec {
     pub fn validate(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        if matches!(self, Self::Local) {
+            return Err(
+                "local connections are unavailable on Windows; add an SSH host running Muxflow Host"
+                    .into(),
+            );
+        }
         if let Self::Ssh {
             target,
             config_path,

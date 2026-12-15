@@ -96,7 +96,7 @@ Hold to talk to an agent from your phone. Replies come back as voice messages, w
 
 ### Cross platform
 
-macOS, Linux, and Android. iOS is coming soon.
+macOS, Linux, Windows, and Android. iOS is coming soon.
 
 </td>
 <td width="50%" valign="middle"><img src="docs/assets/social-preview.png" alt="Muxflow" width="100%" /></td>
@@ -197,8 +197,10 @@ cargo build -p muxflow-host
 cargo run -p muxflow-gpui
 ```
 
-Package builds: `pnpm release:linux -- x86_64`, `pnpm release:macos`, and
-`pnpm mobile:apk:release`. Details are in the
+Package builds: `pnpm release:linux -- x86_64`, `pnpm release:macos`,
+`powershell -ExecutionPolicy Bypass -File release/windows/build-package.ps1`,
+and `pnpm mobile:apk:release`. Windows is a remote-first client and connects
+to Linux, macOS, or WSL2 hosts over OpenSSH. Details are in the
 [release guide](./docs/release.md).
 
 ## Documentation

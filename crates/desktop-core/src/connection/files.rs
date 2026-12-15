@@ -9,12 +9,20 @@ use tmux_agent_protocol::v1;
 pub(crate) mod bulk_pool;
 pub(crate) mod bulk_protocol;
 mod cleanup;
+#[cfg(not(windows))]
+mod clipboard_staging;
+#[cfg(windows)]
+#[path = "files/clipboard_staging_windows.rs"]
 mod clipboard_staging;
 mod destination_lease;
 pub mod download_manager;
 mod download_naming;
 pub mod download_opener;
 mod local_destination;
+#[cfg(not(windows))]
+mod local_staging;
+#[cfg(windows)]
+#[path = "files/local_staging_windows.rs"]
 mod local_staging;
 #[cfg(test)]
 mod manager_acceptance;

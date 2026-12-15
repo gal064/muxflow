@@ -3,6 +3,9 @@
 
 use std::{future::Future, pin::pin};
 
+#[cfg(windows)]
+use std::time::Instant;
+
 use futures::future::{Either, select};
 
 pub const RESUME_GAP_MS: u64 = 15_000;
@@ -129,53 +132,75 @@ impl ResumeDedupe {
 /// Milliseconds on a clock that keeps counting through a suspend, which
 /// `Instant` does not on Linux.
 pub fn suspend_aware_now_ms() -> u64 {
-    #[cfg(target_os = "linux")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
-    #[cfg(not(target_os = "linux"))]
-    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `time` is a valid, writable timespec for the duration of the call.
-    let status = unsafe { libc::clock_gettime(CLOCK, &mut time) };
-    if status != 0 {
-        return 0;
+    #[cfg(windows)]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        return START
+            .get_or_init(Instant::now)
+            .elapsed()
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX);
     }
-    (time.tv_sec as u64) * 1_000 + (time.tv_nsec as u64) / 1_000_000
+
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "linux")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+        #[cfg(not(target_os = "linux"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` is a valid, writable timespec for the duration of the call.
+        let status = unsafe { libc::clock_gettime(CLOCK, &mut time) };
+        if status != 0 {
+            return 0;
+        }
+        (time.tv_sec as u64) * 1_000 + (time.tv_nsec as u64) / 1_000_000
+    }
 }
 
 /// Replaces the browser's `navigator.onLine`: an interface that is up, running,
 /// not loopback and has an address. A failed query reads as online, like the
 /// browser's own default.
 pub fn network_online() -> bool {
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `head` is a valid out pointer; a zero return hands us a list we
-    // free below.
-    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+    #[cfg(windows)]
+    {
         return true;
     }
-    let mut online = false;
-    let mut cursor = head;
-    while !cursor.is_null() {
-        // SAFETY: `cursor` walks the list getifaddrs returned, not yet freed.
-        let entry = unsafe { &*cursor };
-        let flags = entry.ifa_flags as libc::c_int;
-        let usable = flags & libc::IFF_UP != 0
-            && flags & libc::IFF_RUNNING != 0
-            && flags & libc::IFF_LOOPBACK == 0;
-        // SAFETY: a non-null `ifa_addr` points at a sockaddr owned by the list.
-        let family = (!entry.ifa_addr.is_null())
-            .then(|| unsafe { (*entry.ifa_addr).sa_family } as libc::c_int);
-        if usable && matches!(family, Some(libc::AF_INET | libc::AF_INET6)) {
-            online = true;
-            break;
+
+    #[cfg(not(windows))]
+    {
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: `head` is a valid out pointer; a zero return hands us a list we
+        // free below.
+        if unsafe { libc::getifaddrs(&mut head) } != 0 {
+            return true;
         }
-        cursor = entry.ifa_next;
+        let mut online = false;
+        let mut cursor = head;
+        while !cursor.is_null() {
+            // SAFETY: `cursor` walks the list getifaddrs returned, not yet freed.
+            let entry = unsafe { &*cursor };
+            let flags = entry.ifa_flags as libc::c_int;
+            let usable = flags & libc::IFF_UP != 0
+                && flags & libc::IFF_RUNNING != 0
+                && flags & libc::IFF_LOOPBACK == 0;
+            // SAFETY: a non-null `ifa_addr` points at a sockaddr owned by the list.
+            let family = (!entry.ifa_addr.is_null())
+                .then(|| unsafe { (*entry.ifa_addr).sa_family } as libc::c_int);
+            if usable && matches!(family, Some(libc::AF_INET | libc::AF_INET6)) {
+                online = true;
+                break;
+            }
+            cursor = entry.ifa_next;
+        }
+        // SAFETY: `head` came from a successful getifaddrs and is freed once.
+        unsafe { libc::freeifaddrs(head) };
+        online
     }
-    // SAFETY: `head` came from a successful getifaddrs and is freed once.
-    unsafe { libc::freeifaddrs(head) };
-    online
 }
 
 #[cfg(test)]

@@ -115,7 +115,30 @@ pub async fn read_native_terminal_clipboard() -> Result<Option<Value>, String> {
             .map_err(|error| format!("native clipboard worker failed: {error}"))?
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    Ok(None)
+    {
+        #[cfg(windows)]
+        {
+            return crate::platform::spawn_blocking(read_windows_clipboard)
+                .await
+                .map_err(|error| format!("native clipboard worker failed: {error}"))?;
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_clipboard() -> Result<Option<Value>, String> {
+    use clipboard_rs::{Clipboard, ContentFormat};
+
+    with_clipboard(|clipboard| {
+        if !clipboard.has(ContentFormat::Text) {
+            return Ok(None);
+        }
+        let text = clipboard
+            .get_text()
+            .map_err(|error| format!("read native clipboard text: {error}"))?;
+        native_clipboard_text(text)
+    })
 }
 
 /// How long a Wayland paste waits for the app that owns the clipboard to hand
@@ -548,7 +571,7 @@ fn file_path_url(raw: &str) -> Option<String> {
 /// Bound a native clipboard text read to the same size the host accepts for a
 /// single terminal input request, so an oversized paste is refused with a
 /// message here instead of being rejected further down the bridge.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 fn native_clipboard_text(text: String) -> Result<Option<Value>, String> {
     if text.is_empty() {
         return Ok(None);

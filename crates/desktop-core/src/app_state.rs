@@ -1,10 +1,12 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -455,11 +457,13 @@ fn load_value(path: &Path) -> Result<PersistedAppState, String> {
 fn write_private_atomic(path: &Path, value: &PersistedAppState) -> Result<(), String> {
     let parent = path.parent().ok_or("app-state path has no parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
     let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     let temporary = path.with_extension(format!("{}.partial", Uuid::new_v4()));
     fs::write(&temporary, data).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
     if let Err(error) = fs::rename(&temporary, path) {
@@ -846,6 +850,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn app_state_round_trips_atomically_with_private_permissions() {
         let root = std::env::temp_dir().join(format!("ade-app-state-{}", Uuid::new_v4()));

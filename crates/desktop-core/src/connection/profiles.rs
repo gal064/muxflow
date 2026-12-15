@@ -1,4 +1,7 @@
-use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
+use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -31,16 +34,36 @@ impl Default for PersistedProfiles {
     fn default() -> Self {
         Self {
             schema_version: 1,
-            profiles: vec![HostProfile {
-                id: "local".into(),
-                label: "Local".into(),
-                connection: ConnectionSpec::Local,
-                letter: None,
-                shown: true,
-            }],
-            last_profile_id: Some("local".into()),
+            profiles: default_profiles(),
+            last_profile_id: default_last_profile_id(),
         }
     }
+}
+
+#[cfg(not(windows))]
+fn default_profiles() -> Vec<HostProfile> {
+    vec![HostProfile {
+        id: "local".into(),
+        label: "Local".into(),
+        connection: ConnectionSpec::Local,
+        letter: None,
+        shown: true,
+    }]
+}
+
+#[cfg(windows)]
+fn default_profiles() -> Vec<HostProfile> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn default_last_profile_id() -> Option<String> {
+    Some("local".into())
+}
+
+#[cfg(windows)]
+fn default_last_profile_id() -> Option<String> {
+    None
 }
 
 pub struct ProfileStore {
@@ -104,6 +127,7 @@ impl ProfileStore {
     fn persist(&self, value: &PersistedProfiles) -> Result<(), String> {
         let parent = self.path.parent().ok_or("profile path has no parent")?;
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
         let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
@@ -112,6 +136,7 @@ impl ProfileStore {
             .with_extension(format!("{}.partial", Uuid::new_v4()));
         let result: Result<(), String> = (|| {
             fs::write(&temporary, data).map_err(|error| error.to_string())?;
+            #[cfg(unix)]
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
                 .map_err(|error| error.to_string())?;
             fs::rename(&temporary, &self.path).map_err(|error| error.to_string())?;
@@ -289,6 +314,7 @@ pub fn delete_host_profile(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn persistence_is_atomic_private_and_secret_free() {
         let root = std::env::temp_dir().join(format!("ade-profiles-{}", Uuid::new_v4()));
