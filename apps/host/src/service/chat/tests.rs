@@ -2850,7 +2850,6 @@ async fn refusals_name_their_reason_over_the_wire() {
             history(v1::HistoryAction::Snooze),
             "history_invalid_request",
         ),
-        (history(v1::HistoryAction::Wake), "history_invalid_request"),
     ] {
         let request_id = client.send(request).await;
         let response = client.answer(request_id).await;

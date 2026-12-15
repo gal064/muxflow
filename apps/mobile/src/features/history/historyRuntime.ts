@@ -24,7 +24,7 @@ export const historyClient = new HistoryClient({
     return { expectedServerIdentity: state.serverIdentity, expectedTopologyGeneration: state.topologyGeneration };
   },
   onWoke: (entries) => {
-    for (const entry of entries) say(`${entry.title || "A snoozed session"} woke up. Resume it from History.`);
+    for (const entry of entries) say(`${entry.title || "A snoozed session"} woke up. It's at the top of Agents.`);
   },
   log,
 });

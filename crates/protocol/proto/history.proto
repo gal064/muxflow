@@ -15,8 +15,9 @@ enum HistoryAction {
   HISTORY_ACTION_RESUME = 2;
   // Closes the session until `snooze_until_unix_millis`.
   HISTORY_ACTION_SNOOZE = 3;
-  // Ends a snooze now.
-  HISTORY_ACTION_WAKE = 4;
+  // 4 was WAKE, removed: opening a snoozed session resumes it.
+  reserved 4;
+  reserved "HISTORY_ACTION_WAKE";
 }
 
 // One recorded session, named by `adapter_id` and `native_session_id`.
@@ -41,7 +42,7 @@ message HistoryEntry {
 
 message HistoryRequest {
   HistoryAction action = 1;
-  // RESUME, SNOOZE and WAKE: the entry.
+  // RESUME and SNOOZE: the entry.
   string adapter_id = 2;
   string native_session_id = 3;
   // SNOOZE.

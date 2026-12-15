@@ -1,7 +1,7 @@
 //! Session history and snooze (docs/design/chat-plan.md §5 E): each shown
 //! host's record of the sessions it has seen, listed when the host connects
-//! and again whenever it says its history changed, and the three actions on a
-//! session: resume, snooze and wake. The overlay and the Agents list's woke
+//! and again whenever it says its history changed, and the two actions on a
+//! session: resume and snooze. The overlay and the Agents list's woke
 //! rows draw it (`history_view`).
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
@@ -365,46 +365,72 @@ pub fn snooze(agent: &AgentRecord, until: i64, label: String, cx: &mut App) {
         }
         Err(error) => return report(cx, error),
     };
-    let name = agent.display_name.clone();
-    act(
+    let request = request(
+        HistoryAction::Snooze,
+        &agent.adapter_id,
+        &agent.native_session_id,
+        &scope,
+    );
+    send_snooze(
         &agent.host_profile_id,
-        scope.clone(),
+        scope,
         HistoryRequest {
             snooze_until_unix_millis: until,
-            ..request(
-                HistoryAction::Snooze,
-                &agent.adapter_id,
-                &agent.native_session_id,
-                &scope,
-            )
+            ..request
         },
-        move |answer, cx| match answer {
-            Ok(_) => report(cx, format!("Snoozed {name}: {}.", label.to_lowercase())),
-            Err(error) => report(cx, error),
-        },
+        agent.display_name.clone(),
+        label,
         cx,
     );
 }
 
-/// Ends a snooze now; the session becomes a woke placeholder.
-pub fn wake(profile_id: &str, entry: &HistoryEntry, cx: &mut App) {
+/// Puts a woke session back to sleep until `until`. Nothing runs, so nothing
+/// closes.
+pub fn snooze_woke(
+    profile_id: &str,
+    entry: &HistoryEntry,
+    until: i64,
+    label: String,
+    cx: &mut App,
+) {
     let scope = match scoped(profile_id, cx) {
         Ok(scope) => scope,
         Err(error) => return report(cx, error),
     };
+    let request = request(
+        HistoryAction::Snooze,
+        &entry.adapter_id,
+        &entry.native_session_id,
+        &scope,
+    );
+    send_snooze(
+        profile_id,
+        scope,
+        HistoryRequest {
+            snooze_until_unix_millis: until,
+            ..request
+        },
+        entry_title(entry),
+        label,
+        cx,
+    );
+}
+
+fn send_snooze(
+    profile_id: &str,
+    scope: RequestScope,
+    request: HistoryRequest,
+    name: String,
+    label: String,
+    cx: &mut App,
+) {
     act(
         profile_id,
-        scope.clone(),
-        request(
-            HistoryAction::Wake,
-            &entry.adapter_id,
-            &entry.native_session_id,
-            &scope,
-        ),
-        |answer, cx| {
-            if let Err(error) = answer {
-                report(cx, error);
-            }
+        scope,
+        request,
+        move |answer, cx| match answer {
+            Ok(_) => report(cx, format!("Snoozed {name}: {}.", label.to_lowercase())),
+            Err(error) => report(cx, error),
         },
         cx,
     );

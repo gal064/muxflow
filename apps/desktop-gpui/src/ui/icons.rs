@@ -25,6 +25,7 @@ pub enum Glyph {
     SidebarLeft,
     PanelRight,
     Bell,
+    Snooze,
     Plus,
     Minus,
     Settings,
@@ -56,6 +57,10 @@ impl Glyph {
             ),
             Self::Bell => glyph!(
                 r#"<path d="M4 6.75a4 4 0 0 1 8 0c0 3 .9 4 1.4 4.5H2.6C3.1 10.75 4 9.75 4 6.75Z"/><path d="M6.6 13.2a1.6 1.6 0 0 0 2.8 0"/>"#
+            ),
+            // The bell, moved left, with two z's: snooze.
+            Self::Snooze => glyph!(
+                r#"<path d="M2.4 8.8a3 3 0 0 1 6 0c0 2.3.7 3 1.1 3.5H1.3c.4-.5 1.1-1.2 1.1-3.5Z"/><path d="M4.2 14.3a1.2 1.2 0 0 0 2.4 0"/><path d="M10.4 6.7h1.6l-1.6 2h1.6"/><path d="M12.4 1.8h2.3l-2.3 2.9h2.3"/>"#
             ),
             Self::Plus => glyph!(r#"<path d="M8 3.75v8.5M3.75 8h8.5"/>"#),
             // `plus` with one stroke taken away, so stage and unstage read as a pair.
@@ -123,10 +128,11 @@ mod tests {
 
     use super::*;
 
-    const ALL: [Glyph; 21] = [
+    const ALL: [Glyph; 22] = [
         Glyph::SidebarLeft,
         Glyph::PanelRight,
         Glyph::Bell,
+        Glyph::Snooze,
         Glyph::Plus,
         Glyph::Minus,
         Glyph::Settings,

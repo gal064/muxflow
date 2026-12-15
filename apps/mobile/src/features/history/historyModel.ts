@@ -1,25 +1,24 @@
-// The History screen's rows and the Snooze menu's times (docs/design/chat-plan.md
-// §1, the History and Snooze sections of chat-mock.html). Pure.
+// The History screen's rows, the Agents tab's Woke section and the Snooze
+// menu's times (docs/design/chat-plan.md §1, the History and Snooze sections
+// of chat-mock.html, resnooze-woke-mock.html). Pure.
 
 import type { HistoryEntry } from "../../protocol/gen/history_pb";
 
-export type HistoryFilter = "all" | "snoozed";
-
-export function isSnoozed(entry: HistoryEntry): boolean {
-  return entry.snoozedUntilUnixMillis > 0n || entry.woke;
+/** Sessions whose snooze ended and that have not run since, in the host's order. */
+export function wokeEntries(entries: readonly HistoryEntry[]): HistoryEntry[] {
+  return entries.filter((entry) => entry.woke && !entry.running);
 }
 
 /**
- * The rows for `filter` and `query`, in the host's order (newest first).
+ * The rows for `query`, in the host's order (newest first).
  * Search matches the title, the workspace and the provider, as a fuzzy
  * subsequence; a match inside the title ranks first.
  */
-export function historyRows(entries: readonly HistoryEntry[], filter: HistoryFilter, query: string, providerName: (adapterId: string) => string): HistoryEntry[] {
-  const shown = filter === "snoozed" ? entries.filter(isSnoozed) : [...entries];
+export function historyRows(entries: readonly HistoryEntry[], query: string, providerName: (adapterId: string) => string): HistoryEntry[] {
   const needle = query.trim().toLowerCase();
-  if (!needle) return shown;
+  if (!needle) return [...entries];
   const scored: { entry: HistoryEntry; rank: number; index: number }[] = [];
-  shown.forEach((entry, index) => {
+  entries.forEach((entry, index) => {
     const fields = [entry.title, entry.workspaceName, providerName(entry.adapterId)];
     const rank = fields.findIndex((field) => fuzzyMatch(field, needle));
     if (rank >= 0) scored.push({ entry, rank, index });

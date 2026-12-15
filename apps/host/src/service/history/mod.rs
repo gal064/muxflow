@@ -360,21 +360,6 @@ impl History {
         })
     }
 
-    /// Ends a snooze now. The session becomes a woke placeholder, as at its
-    /// wake time; no notification, since someone asked for it.
-    pub(crate) fn wake(
-        &self,
-        adapter_id: &str,
-        native_session_id: &str,
-    ) -> Result<v1::HistoryEvent, Refusal> {
-        self.change(adapter_id, native_session_id, |entry| {
-            if entry.snoozed_until != 0 {
-                entry.snoozed_until = 0;
-                entry.woke = true;
-            }
-        })
-    }
-
     /// Claims a resume of the session, so a second one is refused until its
     /// agent reports in. False when one is under way.
     pub(crate) fn claim_resume(&self, adapter_id: &str, native_session_id: &str, now: i64) -> bool {

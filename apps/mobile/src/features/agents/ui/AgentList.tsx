@@ -1,7 +1,8 @@
 import { useMemo, type ReactElement } from "react";
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 import { useStore } from "zustand";
 
+import type { HistoryEntry } from "../../../protocol/gen/history_pb";
 import { prefsStore } from "../../../store/prefsStore";
 import type { AgentDisplayState } from "../../../store/selectors";
 import type { Agent } from "../../../store/sessionStore";
@@ -10,8 +11,9 @@ import { ListRow } from "../../../ui/components/ListRow";
 import { StatusPill } from "../../../ui/components/StatusPill";
 import { useSession } from "../../../ui/hooks";
 import { colors, fonts, metrics, radii, typeScale } from "../../../ui/tokens";
-import { MicIcon } from "../../../ui/components/MediaIcons";
+import { MicIcon, SnoozeIcon } from "../../../ui/components/MediaIcons";
 import { useAnimationsAllowed } from "../../../ui/useAnimationsAllowed";
+import { entryKey } from "../../history/ui/HistoryView";
 import { NotificationsOffBanner } from "../../notifications/ui/NotificationsOffBanner";
 import { AGENT_LIST_MODES, buildAgentListItems, type AgentListItem, type AgentListMode } from "../agentListModel";
 import { waitingColor } from "../agentViews";
@@ -28,10 +30,16 @@ interface AgentListProps {
   onRefresh(): void;
   empty: ReactElement | null;
   onLayout?(event: LayoutChangeEvent): void;
+  /** Sessions whose snooze ended, drawn first as the Woke section. */
+  woke: HistoryEntry[];
+  /** The woke session being resumed. */
+  wokeBusyKey: string | undefined;
+  onResume(entry: HistoryEntry): void;
+  onSnooze(entry: HistoryEntry): void;
 }
 
 /** The Agents tab's list (design.md §9.3.1): the desktop's two orders, headed, and the priority order split by pin. */
-export function AgentList({ onOpen, onLongPress, onTalk, refreshing, onRefresh, empty, onLayout }: AgentListProps) {
+export function AgentList({ onOpen, onLongPress, onTalk, refreshing, onRefresh, empty, onLayout, woke, wokeBusyKey, onResume, onSnooze }: AgentListProps) {
   const agents = useSession((s) => s.agents);
   const sessions = useSession((s) => s.sessions);
   const windows = useSession((s) => s.windows);
@@ -59,6 +67,7 @@ export function AgentList({ onOpen, onLongPress, onTalk, refreshing, onRefresh, 
         <>
           <NotificationsOffBanner />
           {items.length > 0 ? <ModeToggle mode={mode} onChange={(next) => prefsStore.getState().setAgentListMode(next)} /> : null}
+          {woke.length > 0 ? <WokeSection busyKey={wokeBusyKey} entries={woke} onResume={onResume} onSnooze={onSnooze} /> : null}
         </>
       }
       onLayout={onLayout}
@@ -125,6 +134,50 @@ function Item({ item, items, index, onOpen, onLongPress, onTalk, animate }: { it
       );
     }
   }
+}
+
+/**
+ * Woke (resnooze-woke-mock.html): sessions whose snooze ended, above every
+ * group. A tap resumes one; its bell snoozes it again. The desktop draws the
+ * same section.
+ */
+function WokeSection({ entries, busyKey, onResume, onSnooze }: { entries: HistoryEntry[]; busyKey: string | undefined; onResume(entry: HistoryEntry): void; onSnooze(entry: HistoryEntry): void }) {
+  const rowHeight = metrics.agentRowHeight;
+  return (
+    <>
+      <GroupHeading afterDivider={false} count={entries.length} label="Woke" />
+      {entries.map((entry) => {
+        const title = entry.title || "Untitled session";
+        const busy = busyKey === entryKey(entry);
+        return (
+          <View key={entryKey(entry)} style={{ height: rowHeight }}>
+            <ListRow
+              accessibilityLabel={[title, "woke", entry.workspaceName, "tap to resume"].filter(Boolean).join(", ")}
+              disabled={busy}
+              edgeColor={colors.accent}
+              height={rowHeight}
+              leading={<AgentMark adapterId={entry.adapterId} animate={false} state="idle" />}
+              onPress={() => onResume(entry)}
+              subtitle={[entry.workspaceName, "tap to resume"].filter(Boolean).join(" · ")}
+              title={title}
+              trailing={busy ? <ActivityIndicator color={colors.accent} size="small" /> : <View style={styles.talkSpace} />}
+            />
+            {busy ? null : (
+              <Pressable
+                accessibilityLabel={`Snooze ${title}`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => onSnooze(entry)}
+                style={({ pressed }) => [styles.talk, { top: (rowHeight - 40) / 2 }, pressed && styles.talkPressed]}
+              >
+                <SnoozeIcon color={colors.chromeDim} size={20} />
+              </Pressable>
+            )}
+          </View>
+        );
+      })}
+    </>
+  );
 }
 
 function TalkButton({ onPress, rowHeight }: { onPress(): void; rowHeight: number }) {
