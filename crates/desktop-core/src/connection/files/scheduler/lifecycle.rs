@@ -274,7 +274,9 @@ fn terminate_process(process_id: u32) {
 #[cfg(windows)]
 fn terminate_process(process_id: u32) {
     let process_id = process_id.to_string();
-    let _ = std::process::Command::new("taskkill.exe")
+    let mut command = std::process::Command::new("taskkill.exe");
+    crate::platform::hide_console(&mut command);
+    let _ = command
         .args(["/PID", process_id.as_str(), "/T", "/F"])
         .status();
 }

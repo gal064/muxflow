@@ -242,6 +242,7 @@ pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
 
 fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command {
     let mut command = Command::new("ssh");
+    crate::platform::hide_console(&mut command);
     if let Some(path) = config_path {
         command.arg("-F").arg(ssh_config_path_arg(path));
     }

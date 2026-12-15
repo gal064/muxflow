@@ -47,6 +47,7 @@ impl Ssh {
 
     fn base_command(&self) -> Command {
         let mut command = Command::new("ssh");
+        crate::platform::hide_console(&mut command);
         if let Some(config) = &self.config {
             command.arg("-F").arg(config);
         }
@@ -421,7 +422,7 @@ mod tests {
     #[test]
     fn rejects_unsafe_targets_and_paths() {
         assert!(validate_target("workbox").is_ok());
-        assert!(validate_target("user@host.example").is_ok());
+        assert!(validate_target("user@example.com").is_ok());
         assert!(validate_target("-oProxyCommand=bad").is_err());
         assert!(validate_target("host name").is_err());
         assert!(validate_target("").is_err());

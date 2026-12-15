@@ -72,6 +72,12 @@ downloads and verifies the matching helper from the embedded release tag.
 
 ## Windows-specific behavior
 
+- `muxflow.exe` is built as a GUI-subsystem executable. It starts without a
+  console window, and the `ssh`, PowerShell toast, and `taskkill` child
+  processes are created with `CREATE_NO_WINDOW`, so closing a terminal cannot
+  end the app and background children do not flash console windows.
+- Links in Markdown, chat, and terminal output open in the default browser
+  through `ShellExecuteW`.
 - Downloads open with their registered Windows application through
   `ShellExecuteW` and can be revealed and selected in File Explorer.
 - Text clipboard integration uses the Windows clipboard. Remote clipboard

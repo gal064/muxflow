@@ -103,7 +103,9 @@ fn run_toast_script(
     title: &str,
     body: &str,
 ) -> Result<(), String> {
-    let status = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    crate::platform::hide_console(&mut command);
+    let status = command
         .args([
             "-NoProfile",
             "-NonInteractive",
