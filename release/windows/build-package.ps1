@@ -39,17 +39,24 @@ if (-not (Test-Path $binary)) {
     throw "Windows desktop binary was not produced at $binary"
 }
 
-$package = Join-Path $output "muxflow-$version-windows-x86_64"
-if (Test-Path $package) { Remove-Item -Recurse -Force $package }
-New-Item -ItemType Directory -Force -Path (Join-Path $package 'bin'), (Join-Path $package 'docs') | Out-Null
-Copy-Item $binary (Join-Path $package 'bin\muxflow.exe')
-Copy-Item 'LICENSE' (Join-Path $package 'LICENSE')
-Copy-Item 'README.md' (Join-Path $package 'README.md')
-Copy-Item 'docs\windows.md' (Join-Path $package 'docs\windows.md')
+$packageName = "muxflow-$version-windows-x86_64"
+# Stage outside tmp/release so a previously extracted copy that is still
+# running never locks the folder out of a rebuild.
+$stagingRoot = Join-Path ([IO.Path]::GetTempPath()) ("muxflow-package-" + [guid]::NewGuid().ToString('N'))
+$package = Join-Path $stagingRoot $packageName
+try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $package 'bin'), (Join-Path $package 'docs') | Out-Null
+    Copy-Item $binary (Join-Path $package 'bin\muxflow.exe')
+    Copy-Item 'LICENSE' (Join-Path $package 'LICENSE')
+    Copy-Item 'README.md' (Join-Path $package 'README.md')
+    Copy-Item 'docs\windows.md' (Join-Path $package 'docs\windows.md')
 
-$archive = Join-Path $output "muxflow-$version-windows-x86_64.zip"
-if (Test-Path $archive) { Remove-Item -Force $archive }
-Compress-Archive -Path $package -DestinationPath $archive
+    $archive = Join-Path $output "$packageName.zip"
+    if (Test-Path $archive) { Remove-Item -Force $archive }
+    Compress-Archive -Path $package -DestinationPath $archive
+} finally {
+    Remove-Item -Recurse -Force $stagingRoot -ErrorAction SilentlyContinue
+}
 $sha256 = [System.Security.Cryptography.SHA256]::Create()
 try {
     $digest = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes($archive))).Replace('-', '').ToLowerInvariant()
