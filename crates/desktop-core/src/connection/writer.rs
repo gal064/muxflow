@@ -1,10 +1,5 @@
 use std::{
     io::Write,
-<<<<<<< HEAD
-    os::fd::{AsRawFd, RawFd},
-=======
-    process::ChildStdin,
->>>>>>> 088b550a (add Windows remote client compatibility)
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},

@@ -93,12 +93,8 @@ fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     launch("xdg-open", &[], path.parent().unwrap_or(path))
 }
 
-<<<<<<< HEAD
+#[cfg(not(windows))]
 fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
-=======
-#[cfg(all(not(target_os = "macos"), not(windows)))]
-fn xdg_open(target: &Path) -> Result<(), String> {
->>>>>>> 088b550a (add Windows remote client compatibility)
     use std::process::{Command, Stdio};
 
     // The opener runs detached, so a file moved or deleted since the download
@@ -119,10 +115,7 @@ fn xdg_open(target: &Path) -> Result<(), String> {
 
 /// Starts a program without waiting for it, and waits on a thread of its own:
 /// a child nobody waits for stays a zombie until the app exits.
-<<<<<<< HEAD
-=======
-#[cfg(all(not(target_os = "macos"), not(windows)))]
->>>>>>> 088b550a (add Windows remote client compatibility)
+#[cfg(not(windows))]
 fn spawn_reaped(mut command: std::process::Command) -> std::io::Result<u32> {
     let mut child = command.spawn()?;
     let pid = child.id();

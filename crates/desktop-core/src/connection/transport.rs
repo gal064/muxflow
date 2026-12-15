@@ -281,7 +281,6 @@ fn ssh_config_path_arg(path: &str) -> PathBuf {
 
 /// Options that suit the interactive control lane and only that lane.
 ///
-<<<<<<< HEAD
 /// Keystrokes are the latency-critical traffic, so the control connection
 /// wants a low-delay class; a bulk transfer is not low-delay traffic. This is
 /// a property of the master connection, so it is applied where masters are
@@ -291,15 +290,7 @@ fn ssh_config_path_arg(path: &str) -> PathBuf {
 /// deflates its side of the connection itself
 /// (`ClientHello.accept_stream_compression`), which works whatever the SSH
 /// server offers, and compressing those bytes again would be CPU for nothing.
-=======
-/// Terminal output is highly repetitive text and compresses five to ten times
-/// over, and keystrokes are the latency-critical traffic, so the control
-/// connection wants compression and a low-delay class. The bulk lane wants
-/// neither: compressing an already-compressed multi-gigabyte transfer is pure
-/// CPU cost, and a bulk transfer is not low-delay traffic. These are properties
-/// of the master connection, so they are applied where masters are created.
 #[cfg(not(windows))]
->>>>>>> 456b93df (finish Windows cross-platform compilation fixes)
 fn apply_control_lane_options(command: &mut Command) {
     command.args(["-o", "Compression=no", "-o", "IPQoS=lowdelay"]);
 }
