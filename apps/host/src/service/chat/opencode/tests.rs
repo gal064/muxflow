@@ -48,8 +48,8 @@ fn replay() -> Replay<OpenCode> {
 // `tool_call_update` pair with output under `content[0].content.text`, the real
 // `session/request_permission` and `session/set_config_option`, and the real
 // `session/load` replay that re-tells the conversation before its answer. The
-// one place no live capture was available, the elicitation's form schema, is
-// built to ACP's elicitation spec and named as such where it is used.
+// elicitation fixture was recorded with OpenCode 2.4.1 against a local
+// model stub and has its session id replaced.
 
 /// A `session/new` or `session/load` answer: the session and its real
 /// `configOptions`, a `model` and a `mode` select. There is no permission or
@@ -168,6 +168,8 @@ fn a_terminal_start_is_read_into_what_its_chat_starts_with() {
         &["serve"],
         &["auth", "login"],
         &["--bogus"],
+        &["--port", "4566"],
+        &["--hostname", "localhost"],
         &["--help"],
         &["--version"],
         &["/work"],
@@ -231,6 +233,7 @@ fn a_turn_says_what_it_said_in_one_answer() {
     );
 
     replay.client.assert_answered("u1", "What is 2+2?", "4");
+    assert_eq!(replay.client.state.usage.unwrap().used_tokens, 9656);
 }
 
 #[test]
@@ -1021,5 +1024,422 @@ fn a_child_row_shows_how_its_child_ended() {
     assert_eq!(
         row.tool.as_ref().expect("a tool row").status,
         i32::from(Status::Ok)
+    );
+}
+
+const INJECTED: &str = r#"{"id":"@_session/steering","result":{"outcome":"injected"}}"#;
+const FINISHED: &str = r#"{"id":"@session/prompt","result":{"stopReason":"end_turn"}}"#;
+const CANCELLED: &str = r#"{"id":"@session/prompt","result":{"stopReason":"cancelled"}}"#;
+const QUESTION: &str = include_str!("../fixtures/opencode-question.jsonl");
+
+fn prompts(replay: &Replay<OpenCode>) -> Vec<&str> {
+    replay
+        .written
+        .iter()
+        .filter(|written| written["method"] == "session/prompt")
+        .map(|written| written["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn send_now_never_cancels_a_running_tool_or_its_question() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Ask");
+    replay.agent(QUESTION);
+    replay.send("u2", "One");
+    replay.send("u3", "Two");
+    assert_eq!(
+        replay.last_asked("_session/steering")["params"]["prompt"][0]["text"],
+        "One"
+    );
+    let count = replay.written.len();
+    assert_eq!(
+        replay.command(SessionCommand::SendNow).unwrap_err().code,
+        "chat_turn_busy"
+    );
+    assert_eq!(replay.written.len(), count);
+    assert!(replay.client.state.pending.is_some());
+    replay.agent(INJECTED);
+    assert_eq!(
+        replay.last_asked("_session/steering")["params"]["prompt"][0]["text"],
+        "Two"
+    );
+    replay.agent(INJECTED);
+    assert!(!replay.client.items.iter().any(|item| item.queued));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    assert_eq!(
+        replay.written.last().unwrap()["result"],
+        json!({"action": "cancel"})
+    );
+    assert!(replay.client.state.pending.is_none());
+    replay.agent(CANCELLED);
+    replay.client.assert_settled();
+    assert_eq!(prompts(&replay), ["Ask"]);
+    assert!(
+        replay
+            .client
+            .items
+            .last()
+            .unwrap()
+            .text
+            .contains("before resending")
+    );
+}
+
+#[test]
+fn a_late_injection_cannot_replay_in_the_next_turn() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Start");
+    replay.send("u2", "One");
+    replay.send("u3", "Two");
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(CANCELLED);
+    assert_eq!(prompts(&replay), ["Start"]);
+    replay.agent(INJECTED);
+    assert_eq!(prompts(&replay), ["Start", "Two"]);
+    assert!(!replay.client.items.iter().any(|item| item.queued));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(CANCELLED);
+    replay.client.assert_settled();
+    assert_eq!(prompts(&replay), ["Start", "Two"]);
+}
+
+#[test]
+fn refused_follow_ups_keep_their_place_when_the_prompt_ends_first_or_last() {
+    for response in [
+        r#"{"id":"@_session/steering","result":{"outcome":"promptRequired"}}"#,
+        r#"{"id":"@_session/steering","error":{"message":"unavailable"}}"#,
+    ] {
+        for late in [true, false] {
+            let mut replay = replay();
+            open_bare(&mut replay);
+            replay.send("u1", "First");
+            replay.send("u2", "Second");
+            replay.send("u3", "Third");
+            if late {
+                replay.agent(FINISHED);
+            }
+            replay.agent(response);
+            replay.send("u4", "Fourth");
+            if !late {
+                replay.agent(FINISHED);
+            }
+            for message in ["Second", "Third", "Fourth"] {
+                assert_eq!(prompts(&replay).last(), Some(&message));
+                replay.agent(FINISHED);
+            }
+            replay.client.assert_settled();
+            assert_eq!(prompts(&replay), ["First", "Second", "Third", "Fourth"]);
+            assert!(!replay.client.items.iter().any(|item| item.queued));
+        }
+    }
+}
+
+#[test]
+fn the_queue_limit_counts_in_flight_steering() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("start", "Start");
+    for i in 0..MAX_HELD {
+        replay.send(&format!("u{i}"), "Next");
+    }
+    let err = replay
+        .command(SessionCommand::Send {
+            text: "Too many".into(),
+            item_id: "over".into(),
+            attachments: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(err.code, "chat_queue_full");
+    assert!(replay.client.item("over").is_none());
+    replay.end("");
+    assert!(replay.client.state.failure.contains("queued messages"));
+}
+
+#[test]
+fn a_load_keeps_unsent_messages_and_publishes_complete_history() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    assert!(replay.client.state.history_complete);
+    replay.disconnect();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    assert!(!replay.client.state.history_complete);
+    replay.send("u2", "Second");
+    replay.send("u3", "Third");
+    replay.agent(&chunk("user_message_chunk", "old", "First").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    assert!(replay.client.state.history_complete);
+    assert!(replay.client.item("u3").unwrap().queued);
+    assert_eq!(replay.client.items.len(), 3);
+    replay.agent(FINISHED);
+    replay.agent(FINISHED);
+    assert_eq!(prompts(&replay), ["Second", "Third"]);
+    assert!(replay.client.state.history_complete);
+}
+
+#[test]
+fn a_single_multi_select_pick_and_its_custom_addition_are_both_sent() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Ask");
+    replay.agent(QUESTION);
+    let pending = replay.client.state.pending.clone().unwrap();
+    let questions = &pending.questions;
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].header, "Color");
+    assert_eq!(questions[1].header, "Pets");
+    assert_eq!(questions[1].options[0].description, "Feline");
+    assert!(questions[1].allow_other && questions[1].multi_select);
+    replay
+        .command(SessionCommand::Answer {
+            request_id: pending.request_id,
+            answer: v1::ChatAnswer {
+                answers: vec![
+                    v1::ChatQuestionAnswer {
+                        question_id: "q0".into(),
+                        option_ids: strings(&["Blue"]),
+                        other_text: String::new(),
+                    },
+                    v1::ChatQuestionAnswer {
+                        question_id: "q1".into(),
+                        option_ids: strings(&["Cat"]),
+                        other_text: "Pony".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        replay.written.last().unwrap()["result"],
+        json!({"action":"accept","content":{"q0":"Blue","q1":["Cat"],"q1_custom":"Pony"}})
+    );
+}
+
+#[test]
+fn failed_load_stays_failed_and_rejects_sends() {
+    let mut replay = replay();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(r#"{"id":"@session/load","error":{"message":"unknown session"}}"#);
+    replay.disconnect();
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    let err = replay
+        .command(SessionCommand::Send {
+            text: "Unreachable".into(),
+            item_id: "over".into(),
+            attachments: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(err.code, "chat_unavailable");
+}
+
+#[test]
+fn a_reconnected_card_can_still_be_answered_and_its_turn_stopped() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Ask");
+    replay.agent(QUESTION);
+    replay.disconnect();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    let request_id = replay.client.state.pending.clone().unwrap().request_id;
+    replay
+        .command(SessionCommand::Answer {
+            request_id,
+            answer: v1::ChatAnswer::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        replay.written.last().unwrap()["result"],
+        json!({"action":"cancel"})
+    );
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(CANCELLED);
+    replay.client.assert_settled();
+}
+
+#[test]
+fn a_new_daemon_can_stop_an_in_progress_tool_without_its_original_request() {
+    let mut replay = replay();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(&update(json!({"sessionUpdate":"tool_call","toolCallId":"q1","title":"question","status":"pending"})).to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    assert_eq!(replay.written.last().unwrap()["method"], "session/cancel");
+    replay.agent(r#"{"id":"session/prompt:old","result":{"stopReason":"cancelled"}}"#);
+    replay.client.assert_settled();
+}
+
+#[test]
+fn a_restarted_daemon_loads_the_finished_reply_once_with_its_first_words() {
+    let mut replay = replay();
+    replay.connect(&tag("ses_t", launch(&["--model", "old"]).unwrap()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", "").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{"configOptions":[{"id":"model","currentValue":"new"}]}}"#);
+    assert_eq!(replay.client.state.options.as_ref().unwrap().model, "new");
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    replay.agent(&chunk("agent_message_chunk", "msg", "finished.").to_string());
+    replay.agent(r#"{"id":"session/prompt:old","result":{"stopReason":"end_turn"}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", "Started finished.").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    replay.client.assert_settled();
+    assert_eq!(replay.client.items.len(), 1);
+    assert_eq!(replay.client.items[0].text, "Started finished.");
+}
+
+#[test]
+fn unsupported_forms_are_never_turned_into_approval_cards() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Ask");
+    replay.agent(r#"{"id":9,"method":"elicitation/create","params":{"mode":"url"}}"#);
+    assert!(replay.client.state.pending.is_none());
+    assert_eq!(
+        replay.written.last().unwrap()["result"],
+        json!({"action":"cancel"})
+    );
+}
+
+#[test]
+fn the_confirmed_model_is_published_and_two_changes_cannot_overlap() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    let change = SessionCommand::SetOptions(v1::ChatOptions {
+        model: "archpro/Qwen3.8-Flash-Next".into(),
+        ..Default::default()
+    });
+    replay.command(change.clone()).unwrap();
+    assert!(replay.command(change).is_err());
+    replay.agent(r#"{"id":"@session/set_config_option","result":{"configOptions":[{"id":"model","currentValue":"normalized"}]}}"#);
+    assert_eq!(replay.client.state.options.unwrap().model, "normalized");
+}
+
+#[test]
+fn a_recovered_prompt_error_ends_the_turn_and_leaves_the_chat_usable() {
+    let mut replay = replay();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", "").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    replay.agent(r#"{"id":"session/prompt:old","error":{"message":"provider unavailable"}}"#);
+    replay.client.assert_settled();
+    assert_eq!(
+        replay.client.items.last().unwrap().text,
+        "provider unavailable"
+    );
+    replay.send("new", "Next");
+    assert_eq!(prompts(&replay), ["Next"]);
+}
+
+#[test]
+fn a_live_turn_that_loses_its_link_restores_the_full_reply() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Say hello");
+    replay.agent(&chunk("agent_message_chunk", "msg", "hello").to_string());
+    replay.disconnect();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", "").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", " world").to_string());
+    replay.agent(FINISHED);
+    replay.agent(&chunk("agent_message_chunk", "msg", "hello world").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    replay.client.assert_settled();
+    assert_eq!(replay.client.items[0].text, "hello world");
+}
+
+#[test]
+fn permission_answers_use_only_offered_once_options() {
+    let mut replay = replay();
+    open_bare(&mut replay);
+    replay.send("u1", "Run a command");
+    for allow in [true, false] {
+        replay.agent(r#"{"id":17,"method":"session/request_permission","params":{"options":[{"kind":"allow_always","optionId":"once"},{"kind":"allow_once","optionId":"single"}]}}"#);
+        replay
+            .command(SessionCommand::Answer {
+                request_id: "17".into(),
+                answer: v1::ChatAnswer {
+                    allow,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let outcome = &replay.written.last().unwrap()["result"]["outcome"];
+        if allow {
+            assert_eq!(outcome["optionId"], "single");
+        } else {
+            assert_eq!(outcome["outcome"], "cancelled");
+        }
+    }
+}
+
+#[test]
+fn a_launch_prompt_never_goes_to_a_model_the_user_did_not_choose() {
+    for accepted in [false, true] {
+        let mut replay = replay();
+        replay.connect(&tag("", launch(&["--model", "chosen"]).unwrap()));
+        replay.send("u1", "Private");
+        open(&mut replay, "ses_t", "default");
+        assert!(prompts(&replay).is_empty());
+        if accepted {
+            replay.agent(r#"{"id":"@session/set_config_option","result":{"configOptions":[{"id":"model","currentValue":"chosen"}]}}"#);
+            assert_eq!(prompts(&replay), ["Private"]);
+        } else {
+            replay.agent(
+                r#"{"id":"@session/set_config_option","error":{"message":"unknown model"}}"#,
+            );
+            assert!(prompts(&replay).is_empty());
+            assert!(replay.client.items.last().unwrap().text.contains("resend"));
+            assert!(!replay.client.item("u1").unwrap().queued);
+        }
+    }
+}
+
+#[test]
+fn a_turn_finishing_during_replay_does_not_leave_a_phantom_busy_turn() {
+    let mut replay = replay();
+    replay.connect(&tag("ses_t", Launch::default()));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", "").to_string());
+    replay.agent(r#"{"id":"session/prompt:old","result":{"stopReason":"end_turn"}}"#);
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    replay.agent(&chunk("agent_message_chunk", "msg", "Complete").to_string());
+    replay.agent(r#"{"id":"@session/load","result":{}}"#);
+    replay.client.assert_settled();
+    assert_eq!(replay.client.items[0].text, "Complete");
+}
+
+#[test]
+fn reconnect_during_launch_does_not_send_a_waiting_prompt_to_the_default_model() {
+    let mut replay = replay();
+    let start = launch(&["--model", "chosen"]).unwrap();
+    replay.connect(&tag("", start.clone()));
+    replay.send("u1", "Private");
+    open(&mut replay, "ses_t", "default");
+    replay.disconnect();
+    replay.connect(&tag("ses_t", start));
+    replay.agent(r#"{"id":"@initialize","result":{}}"#);
+    replay.agent(r#"{"id":"@session/load","result":{"configOptions":[{"id":"model","currentValue":"default"}]}}"#);
+    assert!(prompts(&replay).is_empty());
+    assert_eq!(
+        replay
+            .written
+            .iter()
+            .filter(|w| w["method"] == "session/set_config_option")
+            .count(),
+        2
     );
 }

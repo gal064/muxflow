@@ -1427,6 +1427,21 @@ fn escape_stops_the_agent_while_it_works(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn opencode_keeps_escape_and_its_label_on_stop_while_a_message_waits(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    let mut working = state(ChatTurnState::Working);
+    working.adapter_id = "opencode".into();
+    shell.chat(event(11, ChatChange::State(working)));
+    let mut queued = item("u2", ChatItemKind::User, "Also the fixture.");
+    queued.queued = true;
+    shell.chat(event(12, ChatChange::Item(queued)));
+    assert_eq!(shell.label("chat-working-escape"), "Esc to stop");
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+    assert_eq!(shell.host.count(ChatAction::SendNow), 0);
+}
+
+#[gpui_kit::test]
 fn escape_sends_a_queued_message_now_and_otherwise_stops_as_stop_does(cx: &mut TestAppContext) {
     let mut shell = open(cx);
     shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));

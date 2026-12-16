@@ -37,12 +37,9 @@ const MAX_HELD: usize = 32;
 /// The options of `opencode` this reads. An option that is not here makes the
 /// command line unreadable, and its pane stays a terminal.
 const OPTIONS: &[(&[&str], Takes)] = &[
-    (&["--session"], Takes::One),
+    (&["--session", "-s"], Takes::One),
     (&["--model"], Takes::One),
-    // Of the terminal alone.
-    (&["--port"], Takes::One),
-    (&["--hostname"], Takes::One),
-    (&["--continue"], Takes::Nothing),
+    (&["--continue", "-c"], Takes::Nothing),
 ];
 
 pub(super) struct OpenCodeProvider;
@@ -135,7 +132,7 @@ enum Asked {
     /// `session/prompt`: its answer ends the turn.
     Prompt,
     /// `_session/steering`, with the message it carried.
-    Steer(Steered),
+    Steer(Held),
     /// `session/set_config_option`.
     ConfigOption,
 }
@@ -169,13 +166,6 @@ impl Held {
     }
 }
 
-/// A message steered into the turn that runs.
-struct Steered {
-    held: Held,
-    /// OpenCode took it into the turn.
-    taken: bool,
-}
-
 /// One subagent's row, as the child updates describe it.
 #[derive(Default)]
 struct AgentRow {
@@ -196,19 +186,20 @@ pub(super) struct OpenCode {
     ready: bool,
     noted: bool,
     ended: bool,
-    next_request: u64,
-    asked: BTreeMap<u64, Asked>,
+    asked: BTreeMap<String, Asked>,
     held: VecDeque<Held>,
-    steered: Vec<Steered>,
-    /// The prompt that runs, when one runs.
-    turn: Option<Value>,
+    /// The prompt is running, including while it waits for permission.
+    turn: bool,
+    /// This turn was already running when the link reconnected.
+    recovered: bool,
+    /// OpenCode accepted follow-ups but may not have read them yet.
+    injected: bool,
     stop_wanted: bool,
     state: v1::ChatState,
     pending: VecDeque<Pending>,
     /// The lifecycle hook last reported for this session, so each phase
     /// change is reported once, on the edge.
     reported_hook: Option<&'static str>,
-    config_options: Vec<Value>,
     commands: Vec<v1::ChatCommand>,
     models: Vec<v1::ChatModel>,
     /// The model chosen while a `--model` waits to be applied to the session.
@@ -218,6 +209,7 @@ pub(super) struct OpenCode {
     /// replay is collected here rather than published, then set as the whole
     /// timeline by `out.reset` when the load answers.
     loading: bool,
+    finished_during_load: bool,
     replayed: Vec<v1::ChatItem>,
     /// The plan item, as the agent's plan updates replace it.
     plan: Option<String>,
@@ -253,21 +245,35 @@ impl Dialect for OpenCode {
     fn done(&mut self, _done: Done, _out: &mut Out<Job>) {}
 
     fn connected(&mut self, tag: &Tag, out: &mut Out<Job>) -> Option<Job> {
+        if self.ended {
+            return None;
+        }
+        let unconfirmed_launch = !self.held.is_empty() && self.setting_model();
         self.launch = tag.launch.clone();
         self.cwd.clone_from(&tag.cwd);
+        // A link can drop without restarting either endpoint. The pipe
+        // keeps the same ACP process and won't repeat an outstanding card.
+        if !self.session.is_empty() && self.session == tag.session {
+            self.asked
+                .retain(|_, asked| matches!(asked, Asked::Prompt | Asked::Steer(_)));
+        } else {
+            self.asked.clear();
+            self.pending.clear();
+            self.injected = false;
+            self.turn = false;
+            self.recovered = false;
+        }
         self.session.clone_from(&tag.session);
-        self.noted = !self.session.is_empty();
+        // Tagging and selecting the launch model are separate operations.
+        // Retry an unconfirmed launch before sending its waiting messages.
+        self.noted = !self.session.is_empty() && !unconfirmed_launch;
         self.ready = false;
-        self.asked.clear();
-        self.pending.clear();
-        // What was sent over the link that is gone, the session's record says
-        // again. What is still held has not been sent, and waits on.
-        self.steered.clear();
-        self.turn = None;
         self.stop_wanted = false;
         self.loading = false;
+        self.finished_during_load = false;
         self.replayed.clear();
         self.reported_hook = None;
+        self.state.history_complete = false;
         self.state.connection = Connection::Connecting.into();
         self.state.native_session_id.clone_from(&self.session);
         self.publish_state(out);
@@ -321,6 +327,20 @@ impl Dialect for OpenCode {
     }
 
     fn command(&mut self, command: SessionCommand, out: &mut Out<Job>) -> Result<(), ChatError> {
+        if self.ended {
+            return Err(ChatError::new("chat_unavailable", "The agent has exited."));
+        }
+        if !self.ready
+            && matches!(
+                command,
+                SessionCommand::Interrupt | SessionCommand::Answer { .. }
+            )
+        {
+            return Err(ChatError::new(
+                "chat_not_ready",
+                "The chat is still connecting. Try again.",
+            ));
+        }
         match command {
             SessionCommand::Send {
                 text,
@@ -328,7 +348,7 @@ impl Dialect for OpenCode {
                 attachments,
             } => self.send(text, item_id, attachments, out),
             SessionCommand::Interrupt => {
-                if self.turn.is_none() {
+                if !self.turn {
                     return Err(ChatError::new(
                         "chat_turn_busy",
                         "There is no turn running to stop.",
@@ -339,26 +359,13 @@ impl Dialect for OpenCode {
                 self.cancel_pending(out);
                 Ok(())
             }
-            SessionCommand::SendNow => {
-                // The queued messages are answered by the turn that ends:
-                // cancel what runs, and the replay of held messages follows
-                // its answer.
-                if self.turn.is_some() {
-                    self.stop_wanted = true;
-                    self.notify("session/cancel", json!({"sessionId": self.session}), out);
-                    self.cancel_pending(out);
-                    Ok(())
-                } else if let Some(held) = self.held.front().cloned() {
-                    self.held.pop_front();
-                    self.prompt(held, false, out);
-                    Ok(())
-                } else {
-                    Err(ChatError::new(
-                        "chat_turn_busy",
-                        "There is nothing queued to answer now.",
-                    ))
-                }
-            }
+            // OpenCode has no way to move a running command to the
+            // background. Cancelling would end that work and could also
+            // discard a message already accepted by steering.
+            SessionCommand::SendNow => Err(ChatError::new(
+                "chat_turn_busy",
+                "OpenCode can take follow-ups only after its current step finishes.",
+            )),
             SessionCommand::Answer { request_id, answer } => self.answer(request_id, answer, out),
             SessionCommand::Rewind { .. } => Err(ChatError::new(
                 "chat_item_not_rewindable",
@@ -378,10 +385,12 @@ impl Dialect for OpenCode {
     }
 
     fn disconnected(&mut self, out: &mut Out<Job>) {
+        if self.ended {
+            return;
+        }
         self.ready = false;
-        self.turn = None;
-        self.finalize_open(out);
         self.reported_hook = None;
+        self.state.history_complete = false;
         self.state.connection = Connection::Connecting.into();
         self.publish_state(out);
     }
@@ -392,23 +401,21 @@ impl Dialect for OpenCode {
         }
         self.ended = true;
         self.ready = false;
-        self.turn = None;
-        self.state.connection = if failure.is_empty() {
-            Connection::Ended
-        } else {
-            Connection::Failed
-        }
-        .into();
-        self.state.failure = failure.to_owned();
+        self.turn = false;
+        self.pending.clear();
+        self.finalize_open(out);
+        let queued = self.held.len() + usize::from(self.steering());
+        super::session::end_state(&mut self.state, failure, queued);
         self.publish_state(out);
     }
 }
 
 impl OpenCode {
     fn request(&mut self, method: &str, params: Value, asked: Asked, out: &mut Out<Job>) {
-        self.next_request += 1;
-        let id = Value::from(self.next_request);
-        self.asked.insert(self.next_request, asked);
+        // Keep request ids distinct across daemon restarts. The method
+        // identifies a surviving prompt even when it answers with an error.
+        let id = format!("{method}:{}", uuid::Uuid::new_v4());
+        self.asked.insert(id.clone(), asked);
         out.send(
             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
         );
@@ -420,11 +427,19 @@ impl OpenCode {
 
     /// One of the host's requests was answered.
     fn answered(&mut self, payload: &Value, out: &mut Out<Job>) {
-        let Some(id) = payload.get("id").and_then(Value::as_u64) else {
+        let Some(id) = payload.get("id").and_then(Value::as_str) else {
             return;
         };
-        let Some(asked) = self.asked.remove(&id) else {
+        if self.loading && id.starts_with("session/prompt:") {
+            self.finished_during_load = true;
+            self.asked.remove(id);
+            self.finish_turn(None, out);
             return;
+        }
+        let asked = match self.asked.remove(id) {
+            Some(asked) => asked,
+            None if self.recovered && id.starts_with("session/prompt:") => Asked::Prompt,
+            None => return,
         };
         if let Some(error) = payload.get("error") {
             let message = error
@@ -437,20 +452,8 @@ impl OpenCode {
                     self.notice(out, "The conversation could not be opened.");
                     self.ended(message, out);
                 }
-                Asked::Prompt => {
-                    self.turn = None;
-                    // As when the turn answers: its pending requests died
-                    // with it, cards and all.
-                    self.pending.clear();
-                    self.finalize_open(out);
-                    self.notice(out, message);
-                    self.after_turn(false, out);
-                }
-                Asked::Steer(steered) => {
-                    // The message could not join the turn: it waits again.
-                    self.held.push_front(steered.held);
-                    self.replay_held(out);
-                }
+                Asked::Prompt => self.finish_turn(Some(message), out),
+                Asked::Steer(held) => self.steer_answered(held, false, out),
                 Asked::ConfigOption => {
                     // The session refused the model; the chat stops showing a
                     // choice it does not actually have.
@@ -459,6 +462,14 @@ impl OpenCode {
                             .options
                             .get_or_insert_with(Default::default)
                             .model = previous;
+                    }
+                    if !self.held.is_empty() {
+                        for held in self.held.drain(..) {
+                            out.publish(Change::Updated(held.item(false)));
+                        }
+                        self.notice(out, "OpenCode refused the selected model. Check the model and resend your queued messages.");
+                    } else {
+                        self.notice(out, message);
                     }
                     self.publish_state(out);
                 }
@@ -473,18 +484,16 @@ impl OpenCode {
             }
             Asked::Session => self.session_opened(result, out),
             Asked::Latest => self.latest_opened(result, out),
-            Asked::Prompt => self.prompt_answered(result, out),
-            Asked::Steer(mut steered) => {
-                steered.taken = result.get("outcome").and_then(Value::as_str) == Some("injected");
-                if steered.taken {
-                    self.steered.push(steered);
-                } else {
-                    // `promptRequired`: no turn runs; the message opens one.
-                    self.held.push_front(steered.held);
-                    self.replay_held(out);
-                }
+            Asked::Prompt => {
+                let interrupted = result["stopReason"] == "cancelled";
+                self.finish_turn(interrupted.then_some("Interrupted"), out);
             }
-            Asked::ConfigOption => self.config_options_opened(result, out),
+            Asked::Steer(held) => self.steer_answered(held, result["outcome"] == "injected", out),
+            Asked::ConfigOption => {
+                self.config_options_opened(result, out);
+                self.publish_state(out);
+                self.advance(out);
+            }
         }
     }
 
@@ -557,14 +566,42 @@ impl OpenCode {
         let was_loading = std::mem::replace(&mut self.loading, false);
         let replayed = std::mem::take(&mut self.replayed);
         if was_loading {
-            let mut items = replayed;
-            for item in &mut items {
-                items::stop(item);
+            // The snapshot predates the final response. Read the committed
+            // reply instead of treating its placeholder as a running turn.
+            if std::mem::take(&mut self.finished_during_load) {
+                self.open_session(out);
+                return;
             }
+            let mut items = replayed;
+            self.open.clear();
+            // A live ACP child replays unfinished tools and a placeholder
+            // for text it is still generating. A fresh daemon can still
+            // steer or stop that turn even without its original request id.
+            let running = items.iter().any(items::is_running);
+            let streaming = items.last().is_some_and(|item| {
+                item.kind == i32::from(Kind::Assistant) && item.text.is_empty()
+            });
+            if self.noted && (self.turn || running || streaming || !self.pending.is_empty()) {
+                self.turn = true;
+                self.recovered = true;
+            }
+            items.retain(|item| !item.text.is_empty() || item.tool.is_some());
+            for item in &mut items {
+                if self.turn && items::is_running(item) {
+                    self.track(item);
+                } else {
+                    items::stop(item);
+                }
+            }
+            items.extend(self.held.iter().map(|held| held.item(true)));
             out.reset(items, true);
+            if self.recovered && running && self.pending.is_empty() {
+                self.notice(out, "OpenCode is still working. If a permission or question is missing, stop this turn and try again.");
+            }
         }
         self.config_options_opened(result, out);
         self.ready = true;
+        self.state.history_complete = true;
         self.state.connection = Connection::Ready.into();
         if !self.noted && !self.session.is_empty() {
             self.noted = true;
@@ -572,12 +609,11 @@ impl OpenCode {
                 pane_id: out.pane_id().to_owned(),
                 session: self.session.clone(),
             });
+            // A tagged reconnect keeps later changes from the picker.
+            self.apply_launch_model(out);
         }
-        // A `--model` the launch named is applied only now: `session/new` opens
-        // on the agent's default, so the chosen model would otherwise be lost.
-        self.apply_launch_model(out);
         self.publish_state(out);
-        self.replay_held(out);
+        self.advance(out);
     }
 
     /// Applies the `--model` the launch named, once a session exists to set it
@@ -635,7 +671,6 @@ impl OpenCode {
     /// Takes the session's word on its options: the model list and the shown
     /// model follow it, settling any optimistic change.
     fn apply_config_options(&mut self, options: &[Value], out: &mut Out<Job>) {
-        self.config_options = options.to_vec();
         self.models.clear();
         let mut model = String::new();
         for option in options {
@@ -702,64 +737,82 @@ impl OpenCode {
                 "The message is empty.",
             ));
         }
+        if self.setting_model() {
+            return Err(ChatError::new(
+                "chat_not_ready",
+                "Wait for OpenCode to confirm the model, then send your message.",
+            ));
+        }
         let held = Held {
             text,
             item_id,
             attachments,
         };
-        if !self.ready {
-            if self.held.len() >= MAX_HELD {
-                return Err(ChatError::new(
-                    "chat_queue_full",
-                    "Too many messages are waiting.",
-                ));
-            }
-            out.publish(Change::Item(held.item(true)));
-            self.held.push_back(held);
-            return Ok(());
+        if self.held.len() + usize::from(self.steering()) >= MAX_HELD {
+            return Err(ChatError::new(
+                "chat_queue_full",
+                "Too many messages are waiting.",
+            ));
         }
-        if self.turn.is_some() {
-            // A turn runs: steer it, which never starts one of its own.
-            if self.held.len() + self.steered.len() >= MAX_HELD {
-                return Err(ChatError::new(
-                    "chat_queue_full",
-                    "Too many messages are waiting.",
-                ));
-            }
+        let first = self.held.is_empty();
+        if !self.ready || self.turn || !first || self.steering() {
             out.publish(Change::Item(held.item(true)));
-            let steered = held.clone();
-            self.request(
-                "_session/steering",
-                json!({"sessionId": self.session, "prompt": self.prompt_parts(&held)}),
-                Asked::Steer(Steered {
-                    held: steered,
-                    taken: false,
-                }),
-                out,
-            );
-            return Ok(());
         }
-        self.prompt(held, false, out);
+        self.held.push_back(held);
+        if first {
+            self.advance(out);
+        }
         Ok(())
     }
 
-    /// Send one held message as the turn that opens.
-    fn prompt(&mut self, held: Held, queued: bool, out: &mut Out<Job>) {
-        out.publish(Change::Item(held.item(queued)));
-        self.plan = None;
-        self.turn = Some(Value::Null);
-        self.request(
-            "session/prompt",
-            json!({
-                "sessionId": self.session,
-                "prompt": self.prompt_parts(&held),
-            }),
-            Asked::Prompt,
-            out,
-        );
-        // The turn runs from here: the state and the sidebar's report of it
-        // follow the request, not the agent's first word.
-        self.publish_state(out);
+    fn setting_model(&self) -> bool {
+        self.asked
+            .values()
+            .any(|asked| matches!(asked, Asked::ConfigOption))
+    }
+
+    fn steering(&self) -> bool {
+        self.asked
+            .values()
+            .any(|asked| matches!(asked, Asked::Steer(_)))
+    }
+
+    /// Send in submission order. A steering reply can arrive after the
+    /// prompt reply, so wait for it before sending anything else.
+    fn advance(&mut self, out: &mut Out<Job>) {
+        if !self.ready || self.stop_wanted || self.steering() || self.setting_model() {
+            return;
+        }
+        let Some(held) = self.held.pop_front() else {
+            return;
+        };
+        let params = json!({"sessionId": self.session, "prompt": self.prompt_parts(&held)});
+        if self.turn {
+            self.request("_session/steering", params, Asked::Steer(held), out);
+        } else {
+            out.publish(Change::Item(held.item(false)));
+            self.plan = None;
+            self.turn = true;
+            self.request("session/prompt", params, Asked::Prompt, out);
+            self.publish_state(out);
+        }
+    }
+
+    fn steer_answered(&mut self, held: Held, injected: bool, out: &mut Out<Job>) {
+        if injected {
+            // OpenCode owns the message now. Replaying it on interrupt may
+            // execute the same instruction twice.
+            self.injected = self.turn;
+            out.publish(Change::Updated(held.item(false)));
+        } else {
+            // promptRequired or refused. Keep this message ahead of all
+            // later arrivals and wait for the running turn to end.
+            self.held.push_front(held);
+            if self.turn {
+                return;
+            }
+        }
+        self.advance(out);
     }
 
     /// The message as ACP content blocks.
@@ -779,32 +832,38 @@ impl OpenCode {
                     if attachment.path.is_empty() {
                         continue;
                     }
-                    parts.push(json!({
-                        "type": "resource_link",
-                        "uri": format!("file://{}", attachment.path),
-                        "name": attachment.name,
-                    }));
+                    // As with the other providers, non-inline files are
+                    // paths for the agent to read, including URL delimiters.
+                    parts.push(json!({"type": "text", "text": attachment.path}));
                 }
             }
         }
         parts
     }
 
-    /// `session/prompt` answered: the turn ended.
-    fn prompt_answered(&mut self, result: Value, out: &mut Out<Job>) {
-        self.turn = None;
-        // The turn is over, so any request it was waiting on is dead even if
-        // the agent's own withdrawal has not arrived: the card goes with it
-        // rather than outliving the turn it belongs to.
+    fn finish_turn(&mut self, notice: Option<&str>, out: &mut Out<Job>) {
+        self.turn = false;
         self.pending.clear();
-        let stopped = self.stop_wanted;
         self.stop_wanted = false;
         self.finalize_open(out);
         self.state.turns_ended += 1;
-        if result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
-            self.notice(out, "Interrupted");
+        if let Some(message) = notice {
+            self.notice(out, message);
+            if self.injected || self.steering() {
+                self.notice(out, "OpenCode may have stopped before reading your follow-ups. Check the conversation before resending.");
+            }
         }
-        self.after_turn(stopped, out);
+        self.injected = false;
+        self.publish_state(out);
+        // ACP replays an empty placeholder for in-progress text. Once the
+        // old turn finishes, read its committed reply including any prefix
+        // delivered to the previous daemon.
+        if std::mem::take(&mut self.recovered) && notice.is_none() && self.ready {
+            self.ready = false;
+            self.open_session(out);
+        } else {
+            self.advance(out);
+        }
     }
 
     /// Answers the requests the agent still waits on with the ACP's cancelled
@@ -815,51 +874,40 @@ impl OpenCode {
             return;
         }
         for pending in self.pending.drain(..) {
-            out.send(
-                json!({"jsonrpc": "2.0", "id": pending.id,
-                       "result": {"outcome": {"outcome": "cancelled"}}})
-                .to_string(),
-            );
-        }
-        self.publish_state(out);
-    }
-
-    /// What follows the turn that ended: the steered message that never joined
-    /// it goes back to the front, and the held messages open the next turn.
-    fn after_turn(&mut self, stopped: bool, out: &mut Out<Job>) {
-        for steered in self.steered.drain(..) {
-            if steered.taken && stopped {
-                self.held.push_front(steered.held);
+            let result = if pending.method == "elicitation/create" {
+                json!({"action": "cancel"})
             } else {
-                // The turn read it: the message is no longer waiting.
-                let mut item = steered.held.item(false);
-                item.queued = false;
-                out.publish(Change::Updated(item));
-            }
+                json!({"outcome": {"outcome": "cancelled"}})
+            };
+            out.send(json!({"jsonrpc": "2.0", "id": pending.id, "result": result}).to_string());
         }
-        self.replay_held(out);
         self.publish_state(out);
-    }
-
-    /// Send what waits, one message per turn.
-    fn replay_held(&mut self, out: &mut Out<Job>) {
-        if !self.ready || self.turn.is_some() {
-            return;
-        }
-        if let Some(held) = self.held.pop_front() {
-            self.prompt(held, false, out);
-        }
     }
 
     /// One of the server's requests.
     fn asked_by_server(&mut self, method: &str, id: Value, params: Value, out: &mut Out<Job>) {
         match method {
             "session/request_permission" | "elicitation/create" => {
-                self.pending.push_back(Pending {
-                    id: id.clone(),
+                let pending = Pending {
+                    id,
                     method: method.to_owned(),
-                    params: params.clone(),
-                });
+                    params,
+                };
+                // Both clients display an empty question card as an approval.
+                // Decline forms we cannot present instead.
+                if method == "elicitation/create"
+                    && (pending.params["mode"]
+                        .as_str()
+                        .is_some_and(|mode| mode != "form")
+                        || pending_request(&pending).questions.is_empty())
+                {
+                    out.send(
+                        json!({"jsonrpc":"2.0", "id":pending.id, "result":{"action":"cancel"}})
+                            .to_string(),
+                    );
+                    return;
+                }
+                self.pending.push_back(pending);
                 self.publish_state(out);
             }
             // The host serves no file system and no terminal of the agent's.
@@ -890,37 +938,52 @@ impl OpenCode {
         };
         let pending = self.pending.remove(position).expect("just found");
         let result = if pending.method == "session/request_permission" {
-            let option_id = if answer.allow { "once" } else { "reject" };
-            json!({"outcome": {"outcome": "selected", "optionId": option_id}})
+            let kind = if answer.allow {
+                "allow_once"
+            } else {
+                "reject_once"
+            };
+            let option = pending.params["options"]
+                .as_array()
+                .and_then(|options| options.iter().find(|option| option["kind"] == kind))
+                .and_then(|option| option["optionId"].as_str());
+            match option {
+                Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
+                None => json!({"outcome": {"outcome": "cancelled"}}),
+            }
         } else if answer.skipped {
             json!({"action": "cancel"})
         } else {
             let mut content = serde_json::Map::new();
+            let properties = &pending.params["requestedSchema"]["properties"];
             for given in &answer.answers {
-                if given.option_ids.is_empty() {
-                    // A typed answer goes where the schema left room for it: the
-                    // `<key>_custom` sibling beside the choice it stands for.
-                    if !given.other_text.is_empty() {
-                        content.insert(
-                            format!("{}_custom", given.question_id),
-                            Value::String(given.other_text.clone()),
-                        );
-                    }
+                let key = &given.question_id;
+                let schema = &properties[key];
+                if schema.is_null() {
                     continue;
                 }
-                let values: Vec<Value> = given
-                    .option_ids
-                    .iter()
-                    .map(|id| Value::String(id.clone()))
-                    .collect();
-                let value = if values.len() == 1 {
-                    values.into_iter().next().expect("one")
-                } else {
-                    Value::Array(values)
-                };
-                content.insert(given.question_id.clone(), value);
+                if let Some(first) = given.option_ids.first() {
+                    let value = if schema["type"] == "array" {
+                        json!(given.option_ids)
+                    } else {
+                        json!(first)
+                    };
+                    content.insert(key.clone(), value);
+                }
+                if !given.other_text.is_empty() {
+                    let custom = format!("{key}_custom");
+                    if properties.get(&custom).is_some() {
+                        content.insert(custom, json!(given.other_text));
+                    } else if schema["type"] == "string" && choice_options(schema).is_empty() {
+                        content.insert(key.clone(), json!(given.other_text));
+                    }
+                }
             }
-            json!({"action": "accept", "content": Value::Object(content)})
+            if content.is_empty() {
+                json!({"action":"cancel"})
+            } else {
+                json!({"action": "accept", "content": Value::Object(content)})
+            }
         };
         out.send(json!({"jsonrpc": "2.0", "id": pending.id, "result": result}).to_string());
         self.publish_state(out);
@@ -936,6 +999,12 @@ impl OpenCode {
             return Err(ChatError::new(
                 "chat_not_ready",
                 "The conversation is not open yet.",
+            ));
+        }
+        if self.setting_model() || self.steering() || !self.held.is_empty() {
+            return Err(ChatError::new(
+                "chat_not_ready",
+                "Wait for pending messages and model changes to finish.",
             ));
         }
         if options.model.is_empty() {
@@ -1003,7 +1072,25 @@ impl OpenCode {
             self.replay_update(kind, update);
             return;
         }
+        if self.ready
+            && !self.turn
+            && matches!(
+                kind,
+                "agent_message_chunk" | "agent_thought_chunk" | "tool_call"
+            )
+        {
+            self.turn = true;
+            self.recovered = true;
+            self.publish_state(out);
+        }
         match kind {
+            "usage_update" => {
+                self.state.usage = Some(v1::ChatUsage {
+                    used_tokens: update["used"].as_u64().unwrap_or(0),
+                    window_tokens: update["size"].as_u64().unwrap_or(0),
+                });
+                self.publish_state(out);
+            }
             "agent_message_chunk" => self.stream(update, Kind::Assistant, out),
             "agent_thought_chunk" => self.stream(update, Kind::Reasoning, out),
             "tool_call" => self.tool_call(update, out),
@@ -1273,7 +1360,7 @@ impl OpenCode {
     fn publish_state(&mut self, out: &mut Out<Job>) {
         let turn = if self.pending.front().is_some() {
             Turn::Waiting
-        } else if self.turn.is_some() {
+        } else if self.turn {
             Turn::Working
         } else {
             Turn::Idle
@@ -1293,13 +1380,18 @@ impl OpenCode {
         if self.ready && !self.session.is_empty() {
             let event = match turn {
                 Turn::Waiting => Some("PermissionRequest"),
-                Turn::Working => Some(if self.reported_hook == Some("PermissionRequest") {
-                    // The card was answered or withdrawn: the turn goes
-                    // on with the work it stopped for.
-                    "PostToolUse"
-                } else {
-                    "UserPromptSubmit"
-                }),
+                Turn::Working => Some(
+                    if matches!(
+                        self.reported_hook,
+                        Some("PermissionRequest" | "PostToolUse")
+                    ) {
+                        // The card was answered or withdrawn: the turn goes
+                        // on with the work it stopped for.
+                        "PostToolUse"
+                    } else {
+                        "UserPromptSubmit"
+                    },
+                ),
                 Turn::Idle => Some(
                     if matches!(self.reported_hook, None | Some("SessionStart")) {
                         "SessionStart"
@@ -1382,7 +1474,7 @@ fn choice_options(schema: &Value) -> Vec<v1::ChatOption> {
                     Some(v1::ChatOption {
                         id: value.to_owned(),
                         label: label.to_owned(),
-                        ..Default::default()
+                        description: entry["description"].as_str().unwrap_or_default().to_owned(),
                     })
                 })
                 .collect();
@@ -1517,7 +1609,7 @@ fn apply_tool_update(item: &mut v1::ChatItem, update: &Value) -> bool {
 /// Joins a replayed text chunk into the timeline: an item the id already seen
 /// grows, one not yet seen begins the run.
 fn replay_text(items: &mut Vec<v1::ChatItem>, id: &str, kind: Kind, text: &str) {
-    if text.is_empty() {
+    if text.is_empty() && kind != Kind::Assistant {
         return;
     }
     match items.iter_mut().find(|item| item.id == id) {
@@ -1546,17 +1638,19 @@ fn pending_request(pending: &Pending) -> v1::ChatPendingRequest {
             .filter(|title| !title.is_empty())
             .or_else(|| tool_call.get("name").and_then(Value::as_str))
             .unwrap_or("An action");
+        let mut detail = tool_call
+            .get("rawInput")
+            .map(Value::to_string)
+            .unwrap_or_default();
+        const CUT: &str = "… [truncated]";
+        if super::cut(&mut detail, super::MAX_DETAIL_BYTES - CUT.len()) {
+            detail.push_str(CUT);
+        }
         return v1::ChatPendingRequest {
             request_id,
             kind: v1::ChatRequestKind::Permission.into(),
             title: title.to_owned(),
-            detail: tool_call
-                .get("rawInput")
-                .map(|input| input.to_string())
-                .unwrap_or_default()
-                .chars()
-                .take(400)
-                .collect(),
+            detail,
             ..Default::default()
         };
     }
@@ -1588,17 +1682,30 @@ fn pending_request(pending: &Pending) -> v1::ChatPendingRequest {
                 Some("array") => property.get("items").unwrap_or(property),
                 _ => property,
             };
+            let options = choice_options(source);
+            let plain_text = options.is_empty() && property["type"] == "string";
+            let allow_other = plain_text || properties.contains_key(&format!("{key}_custom"));
+            if options.is_empty() && !allow_other {
+                questions.clear();
+                break;
+            }
             questions.push(v1::ChatQuestion {
                 id: key.clone(),
-                header: key.chars().take(24).collect(),
+                header: property["title"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(key)
+                    .chars()
+                    .take(24)
+                    .collect(),
                 prompt: property
                     .get("description")
                     .and_then(Value::as_str)
                     .unwrap_or(key)
                     .to_owned(),
-                options: choice_options(source),
+                options,
                 multi_select: property.get("type").and_then(Value::as_str) == Some("array"),
-                allow_other: properties.contains_key(&format!("{key}_custom")),
+                allow_other,
             });
         }
     }
