@@ -118,6 +118,14 @@ fn active_window<'a>(snapshot: &'a TmuxSnapshot, link: &HostLink) -> Option<&'a 
         .or_else(|| in_session().next())
 }
 
+fn box_chrome(metrics: &CellMetrics) -> BoxChrome {
+    BoxChrome {
+        horizontal: 0.,
+        vertical: 0.,
+        scrollbar: f32::from(metrics.scrollbar_width),
+    }
+}
+
 /// A usable grid: what tmux says if it says something a terminal can show,
 /// otherwise the box's own measurement, as `reconcilePaneGrid` falls back to.
 pub fn reconcile_pane_grid(tmux: GridSize, measured: Option<GridSize>) -> Option<GridSize> {
@@ -677,7 +685,7 @@ impl TerminalSurface {
                     height: rect.height,
                 },
                 metrics.cell(),
-                BoxChrome::default(),
+                box_chrome(metrics),
             )
         }
     }
@@ -736,7 +744,10 @@ impl TerminalSurface {
             can_mutate: target.is_some_and(|t| t.can_mutate),
             surface: self.surface_box(),
             cell: self.metrics.as_ref().map(|metrics| metrics.cell()),
-            chrome: BoxChrome::default(),
+            chrome: self
+                .metrics
+                .as_deref()
+                .map_or_else(BoxChrome::default, box_chrome),
             actual,
             terminal_visible: self.terminal_visible,
         }
@@ -1226,7 +1237,6 @@ impl Render for TerminalSurface {
                         .top(px(top))
                         .w(px(width))
                         .h(px(height))
-                        .overflow_hidden()
                         .on_mouse_move(cx.listener({
                             let id = id.clone();
                             move |surface, event: &MouseMoveEvent, window, cx| {
@@ -1247,6 +1257,7 @@ impl Render for TerminalSurface {
                             div()
                                 .id("pane-grip")
                                 .size_full()
+                                .overflow_hidden()
                                 .capture_any_mouse_down(cx.listener({
                                     let id = id.clone();
                                     move |surface, event: &MouseDownEvent, _, cx| {
@@ -1428,7 +1439,7 @@ impl TerminalSurface {
         };
         let line = div().absolute().bg(palette.chrome_hairline);
         let line = match axis {
-            Axis::Horizontal => line.top_0().right_0().h_full().w(ui(1.)),
+            Axis::Horizontal => line.top_0().left_0().h_full().w(ui(1.)),
             Axis::Vertical => line.bottom_0().left_0().w_full().h(ui(1.)),
         };
         let handle = div()
@@ -1460,7 +1471,9 @@ impl TerminalSurface {
                 surface.divider_key(&id, axis, &event.keystroke.key, cx);
             }));
         match axis {
-            Axis::Horizontal => handle.top_0().right_0().h_full().w(ui(4.)),
+            // The separator cell tmux leaves between panes keeps the grip
+            // clear of the scrollbar, even on a narrow split.
+            Axis::Horizontal => handle.top_0().left(relative(1.)).h_full().w(ui(4.)),
             Axis::Vertical => handle.bottom_0().left_0().w_full().h(ui(4.)),
         }
         .into_any_element()

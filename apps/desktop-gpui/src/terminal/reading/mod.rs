@@ -9,8 +9,8 @@
 //!
 //! The mouse is this feature's while the program does not read it, on a press
 //! that forces a local selection when it does, and on a link-modifier press
-//! over a link either way (see [`super`]). The scrollbar is an overlay over
-//! the grid's right edge; the grid runs full-bleed to the surface.
+//! over a link either way (see [`super`]). The scrollbar sits in the strip the
+//! client size already leaves free, `CellMetrics::scrollbar_width`.
 
 mod buffer;
 mod find;
@@ -41,7 +41,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    px,
+    px, relative,
 };
 use terminal_engine::{Command, Listener, TerminalReadingState};
 use terminal_interactions::LinkKind;
@@ -53,6 +53,7 @@ use crate::theme::{
     metrics::{RADIUS_CONTROL, TYPE_SECONDARY, ui},
 };
 
+use super::cell_metrics::SCROLLBAR_WIDTH;
 use super::grid::{CellHighlight, Rgb24};
 use super::input;
 use super::pane::TerminalPane;
@@ -835,7 +836,7 @@ struct Frame {
     focused: bool,
     selected: bool,
     outdated: bool,
-    /// Thumb top and height, and the strip's width.
+    /// Thumb top and height, and the grid's right edge.
     scrollbar: Option<(f32, f32, Pixels)>,
     find: Option<(Entity<InputState>, bool)>,
     label: SharedString,
@@ -869,8 +870,9 @@ impl Overlay {
             {
                 let history = term.grid().history_size();
                 let offset = term.grid().display_offset();
+                let grid_width = pane.metrics().cell_width * term.columns() as f32;
                 scrollbar = scroll::thumb(history, offset, term.screen_lines(), track, min)
-                    .map(|(top, height)| (top, height, pane.metrics().scrollbar_width));
+                    .map(|(top, height)| (top, height, grid_width));
             }
         }
         let on_link = match (pane.reading.hover.as_ref(), pane.terminal()) {
@@ -901,7 +903,7 @@ impl Overlay {
         &self,
         top: f32,
         height: f32,
-        width: Pixels,
+        grid_width: Pixels,
         palette: &Palette,
     ) -> impl IntoElement {
         let pane = self.pane.clone();
@@ -912,13 +914,15 @@ impl Overlay {
             ..palette.chrome_dim
         };
         let (idle, hovered, held) = (thumb(0x40), thumb(0x66), thumb(0x99));
-        div()
+        let inset = relative(3. / SCROLLBAR_WIDTH);
+        let track = div()
             .id("terminal-scrollbar")
             .absolute()
             .top_0()
             .right_0()
             .h_full()
-            .w(width)
+            .w(ui(SCROLLBAR_WIDTH))
+            .max_w_full()
             .occlude()
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 pane.update(cx, |pane, cx| {
@@ -933,13 +937,22 @@ impl Overlay {
                     .absolute()
                     .top(px(top))
                     .h(px(height))
-                    .left(ui(3.))
-                    .right(ui(3.))
+                    .left(inset)
+                    .right(inset)
                     .rounded(ui(3.))
                     .bg(idle)
                     .hover(move |style| style.bg(hovered))
                     .active(move |style| style.bg(held)),
-            )
+            );
+        // Split panes share the window's scrollbar reserve. Constrain the
+        // hit target to this pane's share so the last cell stays selectable.
+        div()
+            .absolute()
+            .top_0()
+            .left(grid_width)
+            .right_0()
+            .h_full()
+            .child(track)
     }
 
     fn new_output(&self, palette: &Palette) -> impl IntoElement {
@@ -1094,8 +1107,8 @@ impl Render for Overlay {
                 .size_full(),
             )
             .child(window_listeners(&self.pane))
-            .when_some(frame.scrollbar, |root, (top, height, width)| {
-                root.child(self.scrollbar(top, height, width, &palette))
+            .when_some(frame.scrollbar, |root, (top, height, grid_width)| {
+                root.child(self.scrollbar(top, height, grid_width, &palette))
             })
             .when(frame.outdated, |root| root.child(self.new_output(&palette)))
             .when_some(frame.find, |root, (input, miss)| {
