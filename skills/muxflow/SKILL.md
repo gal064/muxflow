@@ -93,6 +93,27 @@ It returns once the message is accepted. Read the reply from the transcript.
 Never connect to the pane's `@muxflow-chat-socket` yourself: a new connection
 takes the agent over from Muxflow.
 
+## Answer an agent's question
+
+An agent that asks a question or asks for permission stops until it gets an
+answer (`lifecycle` 2). A message sent to it meanwhile waits behind the
+question, and `chat send` warns when it does. In a chat pane, answer through
+the helper instead:
+
+```sh
+muxflow-host chat pending <pane>    # the question as JSON, or null
+muxflow-host chat answer <pane> <request_id> '[{"question_id":"0","option_ids":["1"]},{"question_id":"1","other_text":"In your own words"}]'
+muxflow-host chat answer <pane> <request_id> --skip
+```
+
+Take the `request_id`, question ids and option ids from `pending`, and answer
+every question once. Give each one an option, or `other_text` when
+`allow_other` is true. When `multi_select` is true, give it several options,
+and text too if you like. Pass `-` to pipe the answers in. When the agent asks
+again, run `pending` again. `--skip` declines a question and denies a
+permission request. The helper never allows a permission request: leave that
+to the user.
+
 ## Automations
 
 An automation is a cron schedule that opens a new tab in the `automation` tmux
