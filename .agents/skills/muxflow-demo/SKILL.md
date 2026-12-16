@@ -18,7 +18,7 @@ own environment, so launching the app with these variables is enough.
 2. Quit Muxflow (Cmd+Q). It drops any SSH host views. Remote tmux sessions keep running.
 3. `demo.sh launch` backs up `profiles.json`, shows only Local, hides SSH
    hosts, and opens the app with the demo variables.
-4. Optional: `demo.sh agents` starts three read-only agents so the sidebar has
+4. Optional: `demo.sh agents` starts nine read-only Claude Code and Codex agents so the sidebar has
    live activity. They are real agents and use real quota.
 5. Verify: the sidebar shows only the demo workspaces on Local, and
    `jq '.agents[].lifecycle' /tmp/mxdemo/agents.json` lists the demo agents,

@@ -43,12 +43,17 @@ launch)
   open -n "$APP" --env ADE_HOST_RUNTIME_DIR="$ADE_HOST_RUNTIME_DIR" --env ADE_TMUX_SOCKET_NAME="$ADE_TMUX_SOCKET_NAME"
   ;;
 agents)
-  t new-window -d -t orders-api: -n review -c "$(dir orders-api)" \
-    "claude 'Give me a 3-bullet overview of this repo and the riskiest area to change. Read only, do not edit anything.'"
-  t new-window -d -t kanban-board: -n audit -c "$(dir kanban-board)" \
-    "claude 'List the 3 biggest accessibility gaps in this app with file references. Read only, do not edit anything.'"
-  t new-window -d -t httpx: -n triage -c "$(dir httpx)" \
-    "codex 'Which tests cover connection pooling? Summarize them briefly. Read only, do not edit anything.'"
+  ro='Read only, do not edit anything.'
+  a() { t new-window -d -t "$1:" -n "$2" -c "$3" "$4"; }
+  a orders-api   review     "$(dir orders-api)"   "claude 'Give me a 3-bullet overview of this repo and the riskiest area to change. $ro'"
+  a orders-api   validation "$(dir orders-api)"   "codex 'Find API endpoints that are missing input validation and list them with file references. $ro'"
+  a kanban-board audit      "$(dir kanban-board)" "claude 'List the 3 biggest accessibility gaps in this app with file references. $ro'"
+  a kanban-board tests      "$(dir kanban-board)" "codex 'Which components have no test coverage? Rank them by how risky they are. $ro'"
+  a httpx        triage     "$(dir httpx)"        "codex 'Which tests cover connection pooling? Summarize them briefly. $ro'"
+  a httpx        retries    "$(dir httpx)"        "claude 'Explain how timeouts and retries interact in this library, with file references. $ro'"
+  a muxflow      changes    "$HOME/dev/muxflow"   "claude 'Summarize what changed in the last 10 commits on main, grouped by area. $ro'"
+  a muxflow      tests      "$HOME/dev/muxflow"   "codex 'Which crates have the thinnest test coverage relative to their size? $ro'"
+  a personal     trip       "$HOME"               "claude 'Draft a packing list for a 3-day work trip to Berlin in January. Just reply, do not create files.'"
   ;;
 down)
   pgrep -xq muxflow && { echo "Quit Muxflow first (Cmd+Q)"; exit 1; }
