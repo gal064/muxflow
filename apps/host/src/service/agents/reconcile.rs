@@ -59,16 +59,16 @@ pub(super) fn topology(
         };
         // A live pane is stronger evidence than one negative process scan.
         // The daemon's maintenance loop confirms absence across multiple
-        // scans before retirement. A closed pane or a different detected
+        // scans before retirement. An exited pane or a different detected
         // adapter in the same pane remains conclusive.
-        let pane_still_exists = snapshot
+        let pane_still_live = snapshot
             .panes
             .iter()
-            .any(|pane| pane.id == record.route.pane_id);
+            .any(|pane| pane.id == record.route.pane_id && pane.pane_pid != 0);
         let replaced = detected
             .keys()
             .any(|(pane_id, _)| pane_id == &record.route.pane_id);
-        let retain = same_server && (live || (pane_still_exists && !replaced));
+        let retain = same_server && (live || (pane_still_live && !replaced));
         if !retain {
             retired.push(agent_id.clone());
             if record.adapter_id == "codex" {

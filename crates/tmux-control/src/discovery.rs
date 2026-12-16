@@ -53,6 +53,7 @@ pub struct Pane {
     pub top: u16,
     pub current_path: String,
     pub current_command: String,
+    /// Zero when tmux retains an exited pane with no process.
     pub pane_pid: u32,
     pub start_command: String,
     /// What the program in the pane announced as its title. Empty while it
@@ -362,7 +363,12 @@ fn parse_window(line: &str) -> Result<Window, DiscoverError> {
 
 fn parse_pane(line: &str) -> Result<Pane, DiscoverError> {
     let value = fields("pane", line, 15)?;
-    let pane_pid = number::<u32>("pane", line, value[11])?;
+    // A dead pane (remain-on-exit) has no process, and tmux prints its pid
+    // and path empty.
+    let pane_pid = match value[11] {
+        "" => 0,
+        pid => number::<u32>("pane", line, pid)?,
+    };
     Ok(Pane {
         session_id: value[0].into(),
         window_id: value[1].into(),
@@ -378,7 +384,12 @@ fn parse_pane(line: &str) -> Result<Pane, DiscoverError> {
         pane_pid,
         start_command: value[12].into(),
         title: value[13].into(),
-        chat_adapter_id: value[14].into(),
+        // The chat tag can outlive the process that served it.
+        chat_adapter_id: if pane_pid == 0 {
+            String::new()
+        } else {
+            value[14].into()
+        },
     })
 }
 
@@ -501,6 +512,39 @@ mod tests {
 
         let session = parse_session("$1__ADE_TMUX_FIELD_9C71__name with spaces__ADE_TMUX_FIELD_9C71__2__ADE_TMUX_FIELD_9C71__1").unwrap();
         assert_eq!(session.name, "name with spaces");
+    }
+
+    #[test]
+    fn a_dead_pane_has_no_process_and_does_not_fail_discovery() {
+        let session = format!("$1{SEPARATOR}work{SEPARATOR}2{SEPARATOR}0");
+        let window = format!(
+            "$1{SEPARATOR}@2{SEPARATOR}0{SEPARATOR}editor{SEPARATOR}1{SEPARATOR}b25d,80x24,0,0,2{SEPARATOR}0"
+        );
+        let live = format!(
+            "$1{SEPARATOR}@2{SEPARATOR}%3{SEPARATOR}0{SEPARATOR}1{SEPARATOR}80{SEPARATOR}24{SEPARATOR}0{SEPARATOR}0{SEPARATOR}/tmp{SEPARATOR}fish{SEPARATOR}123{SEPARATOR}{SEPARATOR}{SEPARATOR}"
+        );
+        let dead = format!(
+            "$1{SEPARATOR}@2{SEPARATOR}%4{SEPARATOR}1{SEPARATOR}0{SEPARATOR}80{SEPARATOR}24{SEPARATOR}0{SEPARATOR}0{SEPARATOR}{SEPARATOR}sleep{SEPARATOR}{SEPARATOR}sleep 1{SEPARATOR}{SEPARATOR}codex"
+        );
+        let pane = parse_pane(&dead).unwrap();
+        assert_eq!(pane.pane_pid, 0);
+        assert_eq!(pane.current_path, "");
+        assert!(pane.chat_adapter_id.is_empty());
+
+        let parsed = parse_batched_discovery(
+            &batched_output(&[&session], &[&window], &[&live, &dead]),
+            b"",
+            true,
+        )
+        .unwrap();
+        assert_eq!(parsed.snapshot.panes.len(), 2);
+        assert_eq!(parsed.snapshot.panes[1].pane_pid, 0);
+
+        let garbage = live.replace(
+            &format!("{SEPARATOR}123{SEPARATOR}"),
+            &format!("{SEPARATOR}x{SEPARATOR}"),
+        );
+        assert!(parse_pane(&garbage).is_err());
     }
 
     #[test]

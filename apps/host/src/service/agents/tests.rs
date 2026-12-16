@@ -89,7 +89,8 @@ fn topology(command: &str) -> tmux_control::TmuxSnapshot {
             top: 0,
             current_path: "/work".into(),
             current_command: command.into(),
-            pane_pid: 0,
+            // A live pane without a real process tree to scan on the test host.
+            pane_pid: i32::MAX as u32,
             start_command: String::new(),
             title: String::new(),
             chat_adapter_id: String::new(),
@@ -200,6 +201,25 @@ fn lifecycle_change_time_ignores_same_status_hooks_and_advances_on_transition() 
         .unwrap();
     assert_eq!(completed.lifecycle, v1::AgentLifecycleState::Idle as i32);
     assert!(completed.lifecycle_changed_at_unix_millis > 123);
+}
+
+#[test]
+fn retained_dead_panes_neither_keep_nor_discover_agents_from_cached_commands() {
+    for command in ["claude", "codex", "pi", "opencode"] {
+        let runtime = runtime("retained-dead-pane");
+        let mut snapshot = topology(command);
+        assert!(runtime.reconcile_topology(&snapshot, "server-a").unwrap());
+        assert_eq!(runtime.snapshot_for("server-a").agents.len(), 1);
+
+        snapshot.panes[0].pane_pid = 0;
+        assert!(runtime.reconcile_topology(&snapshot, "server-a").unwrap());
+        assert!(runtime.snapshot_for("server-a").agents.is_empty());
+
+        snapshot.panes[0].current_command.clear();
+        snapshot.panes[0].start_command = command.into();
+        assert!(!runtime.reconcile_topology(&snapshot, "server-a").unwrap());
+        assert!(runtime.snapshot_for("server-a").agents.is_empty());
+    }
 }
 
 #[test]
