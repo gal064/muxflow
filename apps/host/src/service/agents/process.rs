@@ -10,6 +10,10 @@ const MAX_ARGV_BYTES: usize = 16 * 1024;
 const MAX_ANCESTORS: usize = 16;
 
 pub(super) fn detect(pane: &tmux_control::Pane) -> Option<&'static dyn adapters::AgentAdapter> {
+    // With remain-on-exit, tmux can still report the dead pane's commands.
+    if pane.pane_pid == 0 {
+        return None;
+    }
     adapters::detect(&pane.current_command)
         .or_else(|| {
             let argv = pane
