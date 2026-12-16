@@ -6,7 +6,7 @@
 //! Kit's `TitleBar` is not used because its window controls carry no AccessKit
 //! role. T2.5 owns Linux decoration selection and the macOS window details.
 
-use std::{mem, sync::OnceLock};
+use std::sync::OnceLock;
 
 use gpui_kit::{
     App, Decorations, DefiniteLength, Entity, Hsla, InteractiveElement, IntoElement,
@@ -117,6 +117,53 @@ pub fn should_show_window_controls(window: &Window) -> bool {
         && matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
+/// Screen-space pointer position, used to turn title-bar drags into moves.
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+        }
+
+        let mut point = Point { x: 0, y: 0 };
+        // SAFETY: `point` is a valid `POINT`.
+        (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Whether the pointer has left the double-click box, so the press counts as
+/// a drag and not the first half of a double click.
+#[cfg(windows)]
+fn past_drag_threshold(from: (i32, i32), to: (i32, i32)) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    const SM_CXDOUBLECLK: i32 = 36;
+    const SM_CYDOUBLECLK: i32 = 37;
+
+    // SAFETY: constant system metric indices.
+    let (threshold_x, threshold_y) = unsafe {
+        (
+            GetSystemMetrics(SM_CXDOUBLECLK).max(4),
+            GetSystemMetrics(SM_CYDOUBLECLK).max(4),
+        )
+    };
+    (to.0 - from.0).abs() > threshold_x || (to.1 - from.1).abs() > threshold_y
+}
+
 /// Starts a window move from the app's own title bar.
 ///
 /// GPUI's `start_window_move` is a no-op on Windows, where the native caption
@@ -130,12 +177,18 @@ fn begin_window_move(window: &Window) {
         #[link(name = "user32")]
         unsafe extern "system" {
             fn ReleaseCapture() -> i32;
-            fn SendMessageW(hwnd: *mut c_void, message: u32, wparam: usize, lparam: isize)
-            -> isize;
+            fn PostMessageW(hwnd: *mut c_void, message: u32, wparam: usize, lparam: isize) -> i32;
         }
 
         const WM_NCLBUTTONDOWN: u32 = 0x00A1;
         const HTCAPTION: usize = 2;
+        // A point far outside any real client area. GPUI's non-client handler
+        // maps lParam into client coordinates and dispatches a mouse-down to its
+        // UI; this keeps that synthetic press off every hitbox instead of
+        // delivering a duplicate press at the cursor. `DefWindowProc` runs the
+        // move from the real cursor position.
+        const FAR_POINT: isize =
+            (((i16::MIN as u16) as usize) << 16 | ((i16::MIN as u16) as usize)) as isize;
 
         let Ok(handle) = HasWindowHandle::window_handle(window) else {
             return;
@@ -144,11 +197,16 @@ fn begin_window_move(window: &Window) {
             return;
         };
         let hwnd = handle.hwnd.get() as *mut c_void;
+        // Posting instead of sending matters: the move loop is modal and
+        // dispatches move/size/paint messages synchronously. Entering it from
+        // inside a GPUI input callback re-enters the app mid-borrow and aborts
+        // the process, so the caption press has to be handled by the message
+        // loop after the current callback has returned.
         // SAFETY: the handle came from the window GPUI created, and the
         // standard caption drag sequence expects the capture released first.
         unsafe {
             ReleaseCapture();
-            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, FAR_POINT);
         }
     }
     #[cfg(not(windows))]
@@ -199,6 +257,8 @@ fn toggle_maximize(window: &Window) {
 /// Starts a window move on the first pointer move after a press on the bar.
 struct DragState {
     should_move: bool,
+    /// Screen-space pointer position of the press that armed the drag.
+    press_cursor: Option<(i32, i32)>,
 }
 
 /// Listens for the move and the release on the whole window. A listener on the
@@ -211,13 +271,38 @@ fn drag_tracker(drag: Entity<DragState>) -> impl IntoElement {
         move |_, _, window, _| {
             let moved = drag.clone();
             window.on_mouse_event(move |_: &MouseMoveEvent, _, window, cx| {
-                if moved.update(cx, |drag, _| mem::take(&mut drag.should_move)) {
-                    begin_window_move(window);
-                }
+                moved.update(cx, |drag, _| {
+                    if !drag.should_move {
+                        return;
+                    }
+                    #[cfg(windows)]
+                    {
+                        let (Some(press), Some(now)) = (drag.press_cursor, cursor_screen_pos())
+                        else {
+                            return;
+                        };
+                        if !past_drag_threshold(press, now) {
+                            return;
+                        }
+                        drag.should_move = false;
+                        begin_window_move(window);
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let should_move = drag.should_move;
+                        drag.should_move = false;
+                        if should_move {
+                            begin_window_move(window);
+                        }
+                    }
+                });
             });
             let released = drag.clone();
             window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
-                released.update(cx, |drag, _| drag.should_move = false);
+                released.update(cx, |drag, _| {
+                    drag.should_move = false;
+                    drag.press_cursor = None;
+                });
             });
         },
     )
@@ -280,7 +365,10 @@ impl TitleBar {
             content.has_trailing_window_controls = trailing.is_some();
         }
 
-        let drag = window.use_state(cx, |_, _| DragState { should_move: false });
+        let drag = window.use_state(cx, |_, _| DragState {
+            should_move: false,
+            press_cursor: None,
+        });
         let (height, left_inset) = bar_geometry(tabs_in_bar);
 
         h_flex()
@@ -313,6 +401,7 @@ impl TitleBar {
                 MouseButton::Left,
                 // A button on the bar prevents the default of its press, and a click on it is not a drag.
                 window.listener_for(&drag, |drag, _, window, _| {
+                    drag.press_cursor = cursor_screen_pos();
                     drag.should_move = !window.default_prevented();
                 }),
             )
