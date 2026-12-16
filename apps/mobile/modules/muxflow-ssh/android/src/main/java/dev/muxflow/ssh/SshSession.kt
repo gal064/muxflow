@@ -31,6 +31,7 @@ internal object CloseReason {
   const val HOST_KEY_NOT_TRUSTED = "hostKeyNotTrusted"
   const val HOST_KEY_MISMATCH = "hostKeyMismatch"
   const val AUTH_FAILED = "authFailed"
+  const val NO_KEY = "noKey"
   const val CONNECT_FAILED = "connectFailed"
   const val EXITED = "exited"
   const val CLOSED_BY_CLIENT = "closedByClient"
@@ -208,7 +209,12 @@ internal class SshTransport(
       val reason =
         verifierReason
           ?: if (generateSequence(t) { it.cause }.any { it is UserAuthException }) {
-            CloseReason.AUTH_FAILED
+            // sshj throws UserAuthException for "exhausted available authentication methods" too,
+            // not only for a refused credential. With no key on the phone the only method offered
+            // was `none`, which a regular sshd rejects outright; nothing was ever presented, so the
+            // host cannot have rejected a key. Say the phone has nothing to log in with rather than
+            // send the user to add a key they were never asked to present.
+            if (keyPair == null) CloseReason.NO_KEY else CloseReason.AUTH_FAILED
           } else {
             CloseReason.CONNECT_FAILED
           }

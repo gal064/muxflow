@@ -7,6 +7,7 @@ export type TransportCloseReason =
   | "networkLost"
   | "connectFailed"
   | "authFailed"
+  | "noKey"
   | "hostKeyMismatch"
   | "hostKeyNotTrusted"
   | "localClose";

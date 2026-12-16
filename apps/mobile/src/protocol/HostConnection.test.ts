@@ -19,6 +19,7 @@ import {
 import { ChatItemKind, ChatTurnState, type ChatEvent } from "./gen/chat_pb";
 import type { HistoryEvent } from "./gen/history_pb";
 import { HostConnection, HostError, type HostConnectionOptions } from "./HostConnection";
+import { TransportDialError } from "./Transport";
 import { jsBackgroundTimer } from "./backgroundTimer";
 import { chatLoadOlder, terminalInput, voiceTranscribe } from "./requests";
 import { FakeTransport, hostEnvelope, okResponse, serverHello, topologySnapshot } from "./testing/fakeTransport";
@@ -672,6 +673,19 @@ describe("requests (§7.5) and close policy (§7.2)", () => {
     armed[5]!.fn();
     await settle();
     expect(h.dials).toBe(2);
+  });
+
+  it("stops after the first dial when the phone has no SSH key", async () => {
+    const dial = vi.fn(async () => { throw new TransportDialError({ reason: "noKey" }); });
+    const h = harness({ dial });
+    h.connection.connect();
+    await settle();
+    expect(h.store.getState().connection).toMatchObject({
+      state: "failed",
+      message: expect.stringContaining("This phone has no SSH key."),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dial).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry after auth failure or exit code 127", async () => {

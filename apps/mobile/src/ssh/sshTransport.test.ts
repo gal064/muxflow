@@ -105,6 +105,15 @@ describe("openSshTransport", () => {
         },
       },
       {
+        reason: "noKey",
+        exitCode: null,
+        expected: {
+          reason: "noKey",
+          message:
+            "This phone has no SSH key. Tailscale SSH doesn't need one — check your tailnet's SSH policy. For direct SSH, generate a key and append the public key to ~/.ssh/authorized_keys on the host.",
+        },
+      },
+      {
         reason: "hostKeyMismatch",
         exitCode: null,
         expected: {

@@ -56,6 +56,7 @@ class MuxflowSshModule : Module() {
       setOf(
         CloseReason.CLOSED_BY_CLIENT,
         CloseReason.AUTH_FAILED,
+        CloseReason.NO_KEY,
         CloseReason.HOST_KEY_MISMATCH,
         CloseReason.HOST_KEY_NOT_TRUSTED,
       )
