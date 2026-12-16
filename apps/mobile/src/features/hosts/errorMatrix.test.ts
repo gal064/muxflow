@@ -29,7 +29,7 @@ describe("the §12 error matrix", () => {
           retryable: false,
           action: { kind: "sshKey", label: "Your SSH key" },
           message:
-            "This phone has no SSH key to log in with. Over Tailscale SSH you don't need one. To connect directly, add or generate a key under Your SSH key.",
+            "This phone has no SSH key. Tailscale SSH doesn't need one — check your tailnet's SSH policy. For direct SSH, generate a key and append the public key to ~/.ssh/authorized_keys on the host.",
         },
       ],
       [
