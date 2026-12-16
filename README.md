@@ -142,6 +142,10 @@ Muxflow to install the matching `muxflow-host` on each remote host; the
 release build downloads it from the upstream release tag it was built from.
 The client uses the same SSH keys, agent, and config aliases as OpenSSH.
 
+The release zip is portable. To install it on the system drive with Start Menu
+and Desktop shortcuts, extract the zip and run `install.cmd` (or
+`install.ps1`); add `-Startup` to start Muxflow when you sign in.
+
 Windows-specific build and connection notes are in
 [Windows remote client](./docs/windows.md).
 

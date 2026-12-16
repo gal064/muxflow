@@ -106,9 +106,94 @@ fn chrome_mode() -> ChromeMode {
 /// Whether this window gets its own minimize, maximize and close. A window the
 /// compositor decorates already has its own.
 pub fn should_show_window_controls(window: &Window) -> bool {
+    // Windows windows hide the native title bar (the GPUI backend treats
+    // `appears_transparent` as client-side decoration), so they always need
+    // the app's own controls.
+    if cfg!(windows) {
+        return true;
+    }
     cfg!(target_os = "linux")
         && chrome_mode() == ChromeMode::Buttons
         && matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
+/// Starts a window move from the app's own title bar.
+///
+/// GPUI's `start_window_move` is a no-op on Windows, where the native caption
+/// is hidden, so the press becomes a native caption drag instead.
+fn begin_window_move(window: &Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use std::ffi::c_void;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn ReleaseCapture() -> i32;
+            fn SendMessageW(hwnd: *mut c_void, message: u32, wparam: usize, lparam: isize)
+            -> isize;
+        }
+
+        const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+        const HTCAPTION: usize = 2;
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = handle.hwnd.get() as *mut c_void;
+        // SAFETY: the handle came from the window GPUI created, and the
+        // standard caption drag sequence expects the capture released first.
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+    }
+    #[cfg(not(windows))]
+    window.start_window_move();
+}
+
+/// Maximizes a window, or restores it when it is already maximized.
+///
+/// GPUI's `zoom_window` only maximizes on Windows, so the button and the
+/// title-bar double click need the native `IsZoomed` check there. On the other
+/// platforms `zoom_window` already toggles.
+fn toggle_maximize(window: &Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use std::ffi::c_void;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn IsZoomed(hwnd: *mut c_void) -> i32;
+            fn ShowWindowAsync(hwnd: *mut c_void, command: i32) -> i32;
+        }
+
+        const SW_MAXIMIZE: i32 = 3;
+        const SW_RESTORE: i32 = 9;
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = handle.hwnd.get() as *mut c_void;
+        // SAFETY: the handle came from the window GPUI created.
+        unsafe {
+            let command = if IsZoomed(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_MAXIMIZE
+            };
+            ShowWindowAsync(hwnd, command);
+        }
+    }
+    #[cfg(not(windows))]
+    window.zoom_window();
 }
 
 /// Starts a window move on the first pointer move after a press on the bar.
@@ -127,7 +212,7 @@ fn drag_tracker(drag: Entity<DragState>) -> impl IntoElement {
             let moved = drag.clone();
             window.on_mouse_event(move |_: &MouseMoveEvent, _, window, cx| {
                 if moved.update(cx, |drag, _| mem::take(&mut drag.should_move)) {
-                    window.start_window_move();
+                    begin_window_move(window);
                 }
             });
             let released = drag.clone();
@@ -153,6 +238,13 @@ impl RenderOnce for TitleBar {
 fn fallback_layout(tabs_in_bar: bool) -> WindowButtonLayout {
     use WindowButton::{Close, Maximize, Minimize};
 
+    // Windows puts the controls at the top right even when tabs share the bar.
+    if cfg!(windows) {
+        return WindowButtonLayout {
+            left: [None; MAX_BUTTONS_PER_SIDE],
+            right: [Some(Minimize), Some(Maximize), Some(Close)],
+        };
+    }
     if tabs_in_bar {
         WindowButtonLayout {
             left: [Some(Close), Some(Minimize), Some(Maximize)],
@@ -213,6 +305,9 @@ impl TitleBar {
             })
             .when(cfg!(target_os = "linux"), |this| {
                 this.on_double_click(|_, window, _| window.zoom_window())
+            })
+            .when(cfg!(windows), |this| {
+                this.on_double_click(|_, window, _| toggle_maximize(window))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -291,7 +386,7 @@ fn window_button(button: WindowButton, window: &mut Window, cx: &mut App) -> But
                 (Glyph::WindowMaximize, "Maximize")
             };
             bar_button("window-maximize", icon, label, ink)
-                .on_click(|_, window, _| window.zoom_window())
+                .on_click(|_, window, _| toggle_maximize(window))
         }
         // Close is the one control that answers hover with the danger color, and its
         // icon brightens with it.

@@ -25,6 +25,15 @@ if (-not $ReleaseTag) {
         Write-Warning "Could not read the latest release manifest: $($_.Exception.Message)"
     }
 }
+# Offline builds fall back to the tag this tree's helpers were published
+# under, so a network failure cannot bake a tag that has no helpers.
+if (-not $ReleaseTag) {
+    $pinned = Join-Path $PSScriptRoot 'helper-release-tag.txt'
+    if (Test-Path $pinned) {
+        $ReleaseTag = (Get-Content $pinned -Raw).Trim()
+        Write-Warning "Using the pinned helper release tag $ReleaseTag"
+    }
+}
 if (-not $ReleaseTag) { $ReleaseTag = "v$version" }
 $env:MUXFLOW_RELEASE_TAG = $ReleaseTag
 Write-Host "Building Muxflow $version for Windows (helper release tag: $ReleaseTag)"
@@ -50,6 +59,8 @@ try {
     Copy-Item 'LICENSE' (Join-Path $package 'LICENSE')
     Copy-Item 'README.md' (Join-Path $package 'README.md')
     Copy-Item 'docs\windows.md' (Join-Path $package 'docs\windows.md')
+    Copy-Item 'release\windows\install.ps1' (Join-Path $package 'install.ps1')
+    Copy-Item 'release\windows\install.cmd' (Join-Path $package 'install.cmd')
 
     $archive = Join-Path $output "$packageName.zip"
     if (Test-Path $archive) { Remove-Item -Force $archive }
