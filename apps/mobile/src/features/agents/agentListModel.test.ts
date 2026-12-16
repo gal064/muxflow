@@ -178,8 +178,8 @@ describe("priority mode", () => {
       "#Recent(2)", "fresh-idle", "done",
       "#Idle(2)", "old-idle", "unknown",
     ]);
-    expect(PRIORITY_SECTIONS.map((s) => s.state)).toEqual(["blocked", "working", "idle", "idle"]);
-    expect(items.filter((i) => i.kind === "section").map((i) => (i as { state: string }).state)).toEqual(["blocked", "working", "idle", "idle"]);
+    expect(PRIORITY_SECTIONS.map((s) => s.state)).toEqual(["blocked", "idle", "idle", "idle"]);
+    expect(items.filter((i) => i.kind === "section").map((i) => (i as { state: string }).state)).toEqual(["blocked", "idle", "idle", "idle"]);
   });
 
   it("omits empty sections", () => {

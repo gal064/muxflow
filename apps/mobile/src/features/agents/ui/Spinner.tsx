@@ -6,10 +6,10 @@ import Svg, { Circle } from "react-native-svg";
 import { SPINNER_ARC_TURNS, SPINNER_TRACK_OPACITY, SPINNER_TURN_MS } from "../spinnerSchedule";
 
 /**
- * The one "running" mark, shared by the docked row badge and the Working
- * heading: a faint full track with a heavier arc of ink turned around it —
- * the desktop's `.spinner`, whose 1.5 px border on a 9 px ring is the
- * stroke-to-size proportion kept here.
+ * The one "running" mark, docked to a working row's adapter badge: a faint
+ * full track with a heavier arc of ink turned around it — the desktop's
+ * `.spinner`, whose 1.5 px border on a 9 px ring is the stroke-to-size
+ * proportion kept here.
  *
  * The turn is continuous — the desktop's `.9s linear infinite` — and runs on
  * the UI thread (reanimated), so the JS thread never wakes for it; the arc is

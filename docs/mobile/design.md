@@ -914,8 +914,8 @@ failed) which opens the Connection sheet (§9.8). Settings opens the phone's
   agent sits at the bottom of `Idle` whatever its retained lifecycle. A
   timer re-renders the list exactly when the next Recent row ages out
   (`useRecentIdleClock`, ported). Heading: a 12 dp state mark (red dot for
-  Blocked, the Working spinner in `--chrome-dim` — one dp larger, as the
-  row badge's spinner is — nothing for Recent/Idle)
+  Blocked, nothing for Working/Recent/Idle — every Working row already
+  spins)
   centred in a slot the width of the avatar column, so the label — 13 sp
   `--chrome-dim` 600 — aligns with the row titles, and the row count in mono
   `--chrome-dim` at the right edge, on the label's baseline. A heading
@@ -963,8 +963,7 @@ failed) which opens the Connection sheet (§9.8). Settings opens the phone's
     1.5 dp ring of `--chrome-bg` surrounds it; on `--chrome-raised` that
     ring is near-invisible, the overhang is what separates badge from mark):
     - `blocked` → 10 dp `--danger` dot
-    - `working` → 11 dp spinner (`ui/Spinner.tsx`, the one implementation the
-      heading uses too): an SVG track of `--chrome-ink` at the desktop's
+    - `working` → 11 dp spinner (`ui/Spinner.tsx`, the one implementation): an SVG track of `--chrome-ink` at the desktop's
       35 %, 1.25/12 of the box wide, under a heavier arc of full ink — 1/6
       of the box wide, the desktop `.spinner`'s 1.5 px on 9 px — covering
       0.3 of a turn with round caps and resting at 12 o'clock, so a still

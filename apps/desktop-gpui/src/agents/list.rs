@@ -27,10 +27,11 @@ pub enum PriorityBucket {
 
 /// The four buckets the priority order draws, in the order they are worth your
 /// attention. `Unknown` shares Idle's: a gap in reporting is not a fifth thing
-/// an agent can be busy with.
+/// an agent can be busy with. The state is the heading's own mark: only
+/// Blocked draws one, since every Working row already spins.
 pub const STATUS_GROUPS: [(PriorityBucket, &str, DisplayState); 4] = [
     (PriorityBucket::Blocked, "Blocked", DisplayState::Blocked),
-    (PriorityBucket::Working, "Working", DisplayState::Working),
+    (PriorityBucket::Working, "Working", DisplayState::Idle),
     (PriorityBucket::Recent, "Recent", DisplayState::Idle),
     (PriorityBucket::Idle, "Idle", DisplayState::Idle),
 ];
@@ -511,7 +512,7 @@ mod tests {
             states,
             [
                 DisplayState::Blocked,
-                DisplayState::Working,
+                DisplayState::Idle,
                 DisplayState::Idle,
                 DisplayState::Idle
             ]
