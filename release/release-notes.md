@@ -1,25 +1,29 @@
-## Faster SSH recovery after desktop wake
+## OpenCode chat on desktop and mobile
 
-Muxflow checks whether your existing session still works when you open your
-laptop. If the link has dropped, Muxflow retries a stalled first SSH connection
-after four seconds instead of ten. Your workspaces stay visible while Muxflow
-reconnects. The banner shows progress through repeated connection timeouts
-and still reports sign-in failures.
+Start `opencode` in Chat mode to see replies as they stream in, send
+follow-ups while OpenCode is working, answer questions and approve or deny
+commands. Reopen the chat to pick up where you left off.
 
-## Chat and History
+If the host restarts while OpenCode is waiting for permission, the prompt
+may disappear. Stop the turn and try again.
 
-- If you send a message while its files are uploading, the composer shows
-  upload progress. Cancel the queued send to keep editing the draft.
-- Messages sent to Claude Code while it was working stay in the chat when
-  you reopen it.
-- History groups sessions under Snoozed, Running and Recent on desktop and
-  mobile.
+## Agents and History
 
-## On your phone
+- When a snooze ends, the session appears under **Woke** at the top of
+  Agents. Open it to resume, or use the bell to snooze it again.
+- History keeps shell prompts out of session titles.
+- You can answer or skip a chat question from the command line with
+  `muxflow-host chat answer`.
 
-- Voice mode retries transcription once if the connection drops. Spoken
-  replies use less bandwidth.
-- Long lines of prose in Markdown code blocks wrap to fit the screen.
+## Other fixes
+
+- Terminal backgrounds now fill the desktop pane to the edges.
+- Keeping a closed pane in tmux no longer disrupts discovery of other panes
+  or leaves the agent listed as running.
+- On your phone, SSH setup explains whether you need to create a key or
+  the host rejected an existing one.
+- Android switches back to media playback after recording with a Bluetooth
+  headset.
 
 ## Install
 
