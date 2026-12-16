@@ -22,8 +22,8 @@ jq '.agents[] | {adapter_id, native_session_id, lifecycle, pane: .route.pane_id,
 ```
 
 Then check the pane's mode. `tmux show-options -pqv -t <pane> @muxflow-chat` is
-empty for a terminal pane and names the adapter for a chat pane. pi and OpenCode
-always run in a terminal pane.
+empty for a terminal pane and names the adapter for a chat pane. pi
+always runs in a terminal pane.
 
 Any other CLI agent is not in `agents.json`. It is an ordinary terminal pane:
 find it with `tmux list-panes -a -F '#{pane_id} #{pane_current_command} #{pane_title}'`,
@@ -47,7 +47,11 @@ mean the task is done.
 
 ## Start an agent
 
-Pass the task on the command line. In chat mode it is sent as the first message,
+For OpenCode in Chat mode, start bare `opencode`. Once the pane's
+`@muxflow-chat` reads `opencode`, send the task through the helper below.
+Using `--prompt` keeps OpenCode in the terminal.
+
+For the other agents, pass the task on the command line. In chat mode it is sent as the first message,
 and the terminal session it replaces may have begun on it too, so keep a
 task that has side effects safe to start twice.
 
@@ -77,12 +81,12 @@ tmux new-window -d -P -F '#{pane_id}' -n <name> -c <cwd> "claude --resume <id>" 
 
 ## Message an agent
 
-**Terminal pane** (pi, OpenCode, and any agent in Terminal mode): `tmux send-keys -t <pane> -l 'MESSAGE'`, then
+**Terminal pane** (pi and any agent in Terminal mode): `tmux send-keys -t <pane> -l 'MESSAGE'`, then
 `tmux send-keys -t <pane> Enter`. Wait 5 seconds, capture the pane, and confirm
 it was submitted.
 
 **Chat pane:** the pane shows "Muxflow chat session". Anything typed into it is
-discarded. Send through the helper, which works for Claude Code and Codex:
+discarded. Send through the helper, which works for Claude Code, Codex, and OpenCode.
 
 ```sh
 muxflow-host chat send <pane> 'MESSAGE'    # or pass - and pipe the message in
