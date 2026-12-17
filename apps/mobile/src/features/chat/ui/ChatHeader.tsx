@@ -3,7 +3,7 @@ import { colors } from "../../../ui/tokens";
 import { AgentHeader, HeaderButton } from "../../agents/ui/AgentHeader";
 import { headerLine } from "../chatHeader";
 import type { ChatPane } from "../chatModel";
-import { InfoIcon } from "./HeaderIcons";
+import { MoreIcon } from "./HeaderIcons";
 
 export interface ChatHeaderProps {
   title: string;
@@ -23,7 +23,8 @@ export interface ChatHeaderProps {
 /**
  * The chat's header (mobile-chat-mock.html, S8), the agent screens' shared
  * one: Back, the agent's mark, the title over a line with the state, model
- * and effort, then Files and Details. The title block opens Details too.
+ * and effort, then Files and More. More and the title block both open
+ * Details, which ends with the agent's Snooze and Close.
  * Voice mode is the reply field's mic (mobile-voice-mock.html).
  */
 export function ChatHeader({ title, pane, connected, agent, onDetails, onFiles, onBack }: ChatHeaderProps) {
@@ -37,8 +38,8 @@ export function ChatHeader({ title, pane, connected, agent, onDetails, onFiles, 
           <FolderIcon color={colors.chromeDim} size={20} />
         </HeaderButton>
       ) : null}
-      <HeaderButton label="Details" onPress={onDetails}>
-        <InfoIcon color={colors.chromeDim} />
+      <HeaderButton label="More" onPress={onDetails}>
+        <MoreIcon color={colors.chromeDim} />
       </HeaderButton>
     </AgentHeader>
   );

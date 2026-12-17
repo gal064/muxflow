@@ -25,13 +25,13 @@ export function KeyboardIcon({ size = 18, color }: IconProps) {
   );
 }
 
-/** An i in a circle: Details. */
-export function InfoIcon({ size = 18, color }: IconProps) {
-  const line = outline(color);
+/** Three dots: Details, with the agent's Snooze and Close. */
+export function MoreIcon({ size = 20, color }: IconProps) {
   return (
     <Svg height={size} viewBox="0 0 24 24" width={size}>
-      <Circle cx="12" cy="12" r="9" {...line} />
-      <Path d="M12 11v5M12 7.5v.5" {...line} />
+      <Circle cx="5" cy="12" fill={color} r="1.8" />
+      <Circle cx="12" cy="12" fill={color} r="1.8" />
+      <Circle cx="19" cy="12" fill={color} r="1.8" />
     </Svg>
   );
 }
