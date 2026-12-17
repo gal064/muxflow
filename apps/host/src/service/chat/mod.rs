@@ -1288,7 +1288,7 @@ impl Pane {
 /// actually happen, without keeping their own copy of the provider list.
 pub(crate) fn supports_chat(adapter_id: &str) -> bool {
     match adapter_id {
-        claude::ADAPTER_ID | codex::ADAPTER_ID => true,
+        claude::ADAPTER_ID | codex::ADAPTER_ID | opencode::ADAPTER_ID => true,
         scripted::ADAPTER_ID => scripted::enabled(std::env::var_os(scripted::SWITCH).as_deref()),
         _ => false,
     }
