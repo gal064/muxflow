@@ -666,8 +666,10 @@ fn a_wide_tables_bar_scrolls_it_when_pressed_and_dragged(cx: &mut TestAppContext
     let after = source.find("\n\nafter").unwrap() + 1;
     assert!(drawn_at(&view, first..first, cx).is_some());
     assert!(drawn_at(&view, last..last, cx).is_none_or(|b| b.left() > width));
-    // The bar's strip ends the table's block, just above the blank line.
-    let y = drawn_at(&view, after..after, cx).expect("drawn").top() - gpui_kit::px(5.);
+    // The bar's strip ends the table's block, just above the blank line,
+    // whose 16px × 1.65 box is centred on its caret.
+    let blank = drawn_at(&view, after..after, cx).expect("drawn");
+    let y = blank.center().y - gpui_kit::px(16. * 1.65 / 2.) - gpui_kit::px(5.);
     let at = |x: f32| gpui_kit::point(gpui_kit::px(x), y);
     let (left, modifiers) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::default());
     // A click on the thumb, near its right end, holds it where it was
