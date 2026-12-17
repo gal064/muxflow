@@ -96,7 +96,7 @@ describe("the chat header", () => {
     expect(title.props.accessibilityValue).toEqual({ text: "Wrapped links, Working · Opus 5.5 · High" });
     press(title);
     expect(calls.details).toBe(1);
-    const button = byLabel(view, "Details");
+    const button = byLabel(view, "More");
     expect(button.props.accessibilityRole).toBe("button");
     press(button);
     expect(calls.details).toBe(2);
@@ -109,7 +109,7 @@ describe("the chat header", () => {
 
   it("draws its buttons, with no text glyph; voice mode is the reply field's mic, not a button here", () => {
     const view = header(paneWith());
-    for (const label of ["Back", "Files", "Details"]) {
+    for (const label of ["Back", "Files", "More"]) {
       const button = byLabel(view, label);
       expect(button.findAll((node) => isHost(node, "Svg"))).toHaveLength(1);
       expect(button.findAll((node) => isHost(node, "Text"))).toHaveLength(0);

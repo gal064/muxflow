@@ -32,6 +32,7 @@ import type { PendingAnswer } from "./ui/PendingCard";
 import { useChatVoice } from "./useChatVoice";
 import { useFork } from "./useFork";
 import { useGitDetails } from "./useGitDetails";
+import { usePaneActions } from "../agents/ui/PaneActions";
 import { useReplyDraft } from "./useReplyDraft";
 
 const FORK_PANE_WAIT_MS = 3_000;
@@ -104,6 +105,8 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const [sendWhenReady, setSendWhenReady] = useState<WaitingSend | undefined>();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const commands = useMemo(() => slashMatches(pane?.catalog, draft), [draft, pane?.catalog]);
+  const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  const actions = usePaneActions({ paneId, title, closeDetails });
   const git = useGitDetails({ paneId, serverIdentity, folder, turn: turnOf(pane), open: detailsOpen, connected });
 
   const focused = useIsFocused();
@@ -322,6 +325,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
       <ChatImagesContext.Provider value={images}>
         <ChatFilesContext.Provider value={fileLinks}>
         <ChatView
+          actions={actions}
           attach={files}
           busy={busy}
           commands={commands}

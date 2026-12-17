@@ -1,6 +1,6 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
 import { ChatPermissionMode, ChatSpeed, type ChatOptionsSchema } from "../../../protocol/gen/chat_pb";
 import { FolderIcon } from "../../../ui/components/MediaIcons";
@@ -22,6 +22,10 @@ export interface DetailsSheetProps {
   /** A change is on its way; the choices wait for it. */
   busy: boolean;
   onSetOptions: (options: MessageInitShape<typeof ChatOptionsSchema>) => void;
+  /** Drawn under the scrolling part, so it never scrolls away: the agent's Snooze and Close. */
+  footer?: ReactNode;
+  /** Called once the sheet has finished closing. */
+  onClosed?: (() => void) | undefined;
 }
 
 /**
@@ -31,15 +35,16 @@ export interface DetailsSheetProps {
  * desktop has as composer pills.
  * Each control shows only when the provider can change it.
  */
-export function DetailsSheet({ visible, onDismiss, pane, hostLabel, folder, git, busy, onSetOptions }: DetailsSheetProps) {
+export function DetailsSheet({ visible, onDismiss, onClosed, pane, hostLabel, folder, git, busy, onSetOptions, footer }: DetailsSheetProps) {
   return (
-    <Sheet onDismiss={onDismiss} title="Details" visible={visible}>
+    <Sheet onClosed={onClosed} onDismiss={onDismiss} title="Details" visible={visible}>
       <DetailsBody busy={busy} folder={folder} git={git} hostLabel={hostLabel} onSetOptions={onSetOptions} pane={pane} />
+      {footer}
     </Sheet>
   );
 }
 
-export function DetailsBody({ pane, hostLabel, folder, git = NO_GIT_DETAILS, busy, onSetOptions }: Omit<DetailsSheetProps, "visible" | "onDismiss">) {
+export function DetailsBody({ pane, hostLabel, folder, git = NO_GIT_DETAILS, busy, onSetOptions }: Omit<DetailsSheetProps, "visible" | "onDismiss" | "onClosed" | "footer">) {
   const capabilities = pane?.catalog?.capabilities;
   const options = pane?.state?.options;
   const models = pane?.catalog?.models ?? [];
@@ -48,25 +53,11 @@ export function DetailsBody({ pane, hostLabel, folder, git = NO_GIT_DETAILS, bus
   const listed = model !== undefined;
   const usage = usageLabel(pane);
   const fraction = usageFraction(pane);
-  const rows = gitRows(git);
+  // Up to 520, and short enough on a small phone that the footer under it stays on screen.
+  const { height } = useWindowDimensions();
   return (
-    <ScrollView style={styles.scroll}>
-      <View style={styles.group}>
-        {hostLabel ? <Line icon={<HostIcon color={colors.chromeFaint} />} label={`Host: ${hostLabel}`} value={hostLabel} /> : null}
-        {folder ? (
-          <Line
-            head
-            icon={<FolderIcon color={colors.chromeFaint} size={14} />}
-            // The whole path, which the line shortens.
-            label={`Folder: ${folder}`}
-            mono
-            value={folderLabel(folder, git.repository === "git" ? git.root : undefined)}
-          />
-        ) : null}
-        {rows.branch !== undefined ? <Line icon={<BranchIcon color={colors.chromeFaint} />} label={`Branch: ${rows.branch}`} mono value={rows.branch} /> : null}
-        {rows.changes ? <Changes row={rows.changes} /> : null}
-        {rows.uncommitted ? <Changes row={rows.uncommitted} /> : null}
-      </View>
+    <ScrollView style={{ maxHeight: Math.min(520, Math.round(height * 0.55)) }}>
+      <PlaceRows folder={folder} git={git} hostLabel={hostLabel} />
       {/* Context first: the sheet's controls can run past its height. */}
       {usage ? (
         <View style={[styles.group, styles.contextRow]}>
@@ -111,6 +102,29 @@ export function DetailsBody({ pane, hostLabel, folder, git = NO_GIT_DETAILS, bus
       ) : null}
       <Text style={styles.footnote}>Changes apply from the next message.</Text>
     </ScrollView>
+  );
+}
+
+/** Where the agent runs: the host, the folder as the desktop names it, the branch and what changed. The terminal's Details shows only these. */
+export function PlaceRows({ hostLabel, folder, git = NO_GIT_DETAILS, last }: { hostLabel: string; folder: string; git?: GitDetails | undefined; /** Nothing follows in the sheet but a footer with its own rule: no rule under. */ last?: boolean }) {
+  const rows = gitRows(git);
+  return (
+    <View style={[styles.group, last && styles.lastGroup]}>
+      {hostLabel ? <Line icon={<HostIcon color={colors.chromeFaint} />} label={`Host: ${hostLabel}`} value={hostLabel} /> : null}
+      {folder ? (
+        <Line
+          head
+          icon={<FolderIcon color={colors.chromeFaint} size={14} />}
+          // The whole path, which the line shortens.
+          label={`Folder: ${folder}`}
+          mono
+          value={folderLabel(folder, git.repository === "git" ? git.root : undefined)}
+        />
+      ) : null}
+      {rows.branch !== undefined ? <Line icon={<BranchIcon color={colors.chromeFaint} />} label={`Branch: ${rows.branch}`} mono value={rows.branch} /> : null}
+      {rows.changes ? <Changes row={rows.changes} /> : null}
+      {rows.uncommitted ? <Changes row={rows.uncommitted} /> : null}
+    </View>
   );
 }
 
@@ -173,9 +187,9 @@ function Choices({ label, options, selected, onPick, disabled, note }: { label: 
 }
 
 const styles = StyleSheet.create({
-  scroll: { maxHeight: 520 },
   flex: { flex: 1 },
   group: { borderBottomColor: colors.chromeHairline, borderBottomWidth: 1, gap: 8, paddingVertical: 10 },
+  lastGroup: { borderBottomWidth: 0 },
   line: { alignItems: "center", flexDirection: "row", gap: 10, minHeight: 24 },
   mark: { alignItems: "center", width: 16 },
   value: { color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.body },

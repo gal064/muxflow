@@ -160,7 +160,7 @@ describe("phone chat mocks", () => {
     expect(shown).toContain("Reply");
     // Voice mode is the reply field's mic, not a switch in the header.
     expect(allByLabel(view, "Voice mode: read replies aloud")).toHaveLength(0);
-    byLabel(view, "Details");
+    byLabel(view, "More");
     byLabel(view, "Talk");
     expect(byLabel(view, "Send").props.disabled).toBe(true);
     expect(allByLabel(view, "Stop")).toHaveLength(0);
@@ -342,7 +342,7 @@ describe("phone chat mocks", () => {
   it("Details: host, folder, model, effort, permissions, speed and context", () => {
     const calls = newCalls();
     const view = render(<Harness calls={calls} pane={paneFrom([snapshotEvent(5n, chatItems())])} />);
-    press(byLabel(view, "Details"));
+    press(byLabel(view, "More"));
     const shown = textOf(view.toJSON());
     for (const words of ["devbox", "~/dev/muxflow", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Low", "Xhigh", "Max", "Auto", "Full", "Standard", "Fast", "209k / 1M", "Changes apply from the next message."]) {
       expect(shown).toContain(words);
@@ -360,7 +360,7 @@ describe("phone chat mocks", () => {
   it("Details: an unlisted model allows only the permission mode; a model without fast hides Speed", () => {
     const pane = paneFrom([snapshotEvent(5n, chatItems(), { state: state({ options: { model: "fable-5-2", effort: "high", permission: 1, speed: 1 } }) })]);
     const view = render(<Harness calls={newCalls()} pane={pane} />);
-    press(byLabel(view, "Details"));
+    press(byLabel(view, "More"));
     expect(allByLabel(view, /^Speed:/)).toHaveLength(0);
     const unlisted = paneFrom([snapshotEvent(5n, chatItems(), { state: state({ options: { model: "custom-model", effort: "", permission: 1, speed: 1 } }) })]);
     rerender(view, <Harness calls={newCalls()} pane={unlisted} />);

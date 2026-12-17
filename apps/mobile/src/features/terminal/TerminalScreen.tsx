@@ -11,6 +11,7 @@ import { agentForPane, agentStateWord, agentTitle } from "../agents/agentViews";
 import { stripAgentStatusGlyphs } from "../agents/agentLabels";
 import { markState } from "../agents/agentListModel";
 import { AgentHeader, HeaderButton } from "../agents/ui/AgentHeader";
+import { usePaneActions } from "../agents/ui/PaneActions";
 import { attachDeps } from "../chat/attach/attachRuntime";
 import { filesRefusal, filesState } from "../chat/attach/attachState";
 import { sendWithFiles, useAttachments } from "../chat/attach/useAttachments";
@@ -18,6 +19,11 @@ import { slashMatches, withDictation, withPickedCommand } from "../chat/chatMode
 import { AttachSheet } from "../chat/ui/AttachSheet";
 import { AttachStrip } from "../chat/ui/AttachStrip";
 import { Composer } from "../chat/ui/Composer";
+import { PlaceRows } from "../chat/ui/DetailsSheet";
+import { MoreIcon } from "../chat/ui/HeaderIcons";
+import { useGitDetails } from "../chat/useGitDetails";
+import { ChatTurnState } from "../../protocol/gen/chat_pb";
+import { Sheet } from "../../ui/components/Sheet";
 import { notificationAttention } from "../notifications/attention";
 import { useVoiceMode, type TypeIntoPane, type VoiceRouting } from "../voice/useVoiceMode";
 import { toRouteParam } from "../../navigation/routeParams";
@@ -98,6 +104,17 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
   const scheme = paneTerminalScheme(state, paneId);
   const working = agent !== undefined && markState(agent) === "working";
   const agentId = agent?.id;
+  // Details (⋯ or the title): where the pane runs, then its Snooze and Close.
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  const openDetails = useCallback(() => {
+    Keyboard.dismiss();
+    setDetailsOpen(true);
+  }, []);
+  const actions = usePaneActions({ paneId, title, closeDetails });
+  const hostLabel = state.connection.host?.label || state.connection.host?.host || "";
+  const folder = pane?.currentPath ?? "";
+  const git = useGitDetails({ paneId, serverIdentity: state.serverIdentity, folder, turn: ChatTurnState.UNSPECIFIED, open: detailsOpen, connected });
   useFocusEffect(useCallback(() => (agentId ? notificationAttention.focusAgent(agentId) : undefined), [agentId]));
 
   // The files on the reply field, typed as paths after its text. Leaving the terminal stops their uploads.
@@ -333,12 +350,18 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
         line={agent ? agentStateWord(agent) : undefined}
         mark={agent ? { adapterId: agent.adapterId, state: markState(agent) } : undefined}
         onBack={() => router.back()}
+        onTitle={gone ? undefined : { label: "Details", onPress: openDetails }}
         title={title}
       >
         {gone ? null : (
-          <HeaderButton label="Files" onPress={() => router.push({ pathname: "/files/[paneId]", params: { paneId: toRouteParam(paneId) } })}>
-            <FolderIcon color={colors.chromeDim} size={20} />
-          </HeaderButton>
+          <>
+            <HeaderButton label="Files" onPress={() => router.push({ pathname: "/files/[paneId]", params: { paneId: toRouteParam(paneId) } })}>
+              <FolderIcon color={colors.chromeDim} size={20} />
+            </HeaderButton>
+            <HeaderButton label="More" onPress={openDetails}>
+              <MoreIcon color={colors.chromeDim} />
+            </HeaderButton>
+          </>
         )}
       </AgentHeader>
 
@@ -419,6 +442,11 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
         </>
       )}
       <AttachSheet onChoose={files.choose} onDismiss={() => setAttaching(false)} visible={attaching} />
+      <Sheet onClosed={actions.onDetailsClosed} onDismiss={closeDetails} title="Details" visible={detailsOpen && !gone}>
+        <PlaceRows folder={folder} git={git} hostLabel={hostLabel} last />
+        {actions.footer}
+      </Sheet>
+      {actions.sheet}
     </Animated.View>
   );
 }
