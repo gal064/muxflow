@@ -1,16 +1,14 @@
-//! The update check and install behind the title bar's update pill. Port of
-//! `features/shell/useUpdateCheck.ts` over `desktop_core::update_check`.
+//! The updater shared by the title bar and Settings.
 //!
 //! The check runs at launch and then daily, so a release is at most a day late
-//! to be noticed. A failed check (offline, GitHub unreachable, an unreadable
-//! manifest) changes nothing: the next successful check decides, never a
-//! network error.
+//! to be noticed. Settings can also check immediately. A failed check leaves
+//! the last successful update offer in place.
 
 use std::{io::IsTerminal, path::PathBuf, rc::Rc, time::Duration};
 
 use desktop_core::update_check::{self, AvailableUpdate};
 use futures::future::LocalBoxFuture;
-use gpui_kit::{App, Global, Window};
+use gpui_kit::{App, Global, Task, Window};
 
 use crate::commands::dialogs::{Confirmation, open_confirmation};
 
@@ -29,10 +27,30 @@ pub struct Updater {
 struct Update {
     updater: Updater,
     available: Option<AvailableUpdate>,
+    check_status: CheckStatus,
     installing: bool,
 }
 
 impl Global for Update {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CheckStatus {
+    #[default]
+    Idle,
+    Checking,
+    Checked,
+    Failed,
+}
+
+pub(crate) fn check_status(cx: &App) -> CheckStatus {
+    cx.try_global::<Update>()
+        .map_or(CheckStatus::Idle, |update| update.check_status)
+}
+
+pub(crate) fn can_check(cx: &App) -> bool {
+    cx.try_global::<Update>()
+        .is_some_and(|update| update.check_status != CheckStatus::Checking && !update.installing)
+}
 
 /// The release to offer, or `None` while the running app is the newest.
 pub fn available(cx: &App) -> Option<AvailableUpdate> {
@@ -47,7 +65,7 @@ pub fn installing(cx: &App) -> bool {
 /// The real check and install. Called from [`crate::app::run`] only, so a test
 /// window never reaches the network.
 pub fn start(cx: &mut App) {
-    let running = running_version(&app_version());
+    let running = running_version(app_version());
     start_with(
         Updater {
             check: Rc::new(move || Box::pin(update_check::check_for_update(running))),
@@ -67,24 +85,51 @@ pub fn start(cx: &mut App) {
 
 /// Starts the periodic check with `updater`.
 pub fn start_with(updater: Updater, cx: &mut App) {
-    let check = updater.check.clone();
     cx.set_global(Update {
         updater,
         available: None,
+        check_status: CheckStatus::Idle,
         installing: false,
     });
     cx.spawn(async move |cx| {
         loop {
-            if let Ok(update) = check().await {
-                cx.update(|cx| {
-                    cx.global_mut::<Update>().available = update;
-                    cx.refresh_windows();
-                });
+            if let Some(check) = cx.update(begin_check) {
+                check.await;
             }
             cx.background_executor().timer(INTERVAL).await;
         }
     })
     .detach();
+}
+
+pub(crate) fn check_now(cx: &mut App) {
+    if let Some(check) = begin_check(cx) {
+        check.detach();
+    }
+}
+
+fn begin_check(cx: &mut App) -> Option<Task<()>> {
+    if !can_check(cx) {
+        return None;
+    }
+    let update = cx.global_mut::<Update>();
+    update.check_status = CheckStatus::Checking;
+    let check = update.updater.check.clone();
+    cx.refresh_windows();
+    Some(cx.spawn(async move |cx| {
+        let result = check().await;
+        cx.update(|cx| {
+            let update = cx.global_mut::<Update>();
+            update.check_status = match result {
+                Ok(available) => {
+                    update.available = available;
+                    CheckStatus::Checked
+                }
+                Err(_) => CheckStatus::Failed,
+            };
+            cx.refresh_windows();
+        });
+    }))
 }
 
 /// The pill's click: installs the offered release once the user agrees to the
@@ -186,8 +231,8 @@ fn wait_for_close(mut pipe: impl std::io::Read) {
 
 /// The release this build is: this crate's version, which
 /// `release/set-version.sh` writes.
-fn app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+pub(crate) fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
 /// `X.Y.Z` as the check compares it. An unversioned build reads as 0.0.0, so
@@ -206,7 +251,7 @@ mod tests {
     fn the_app_reports_the_release_version() {
         let version = app_version();
         assert_eq!(version.split('.').count(), 3, "{version:?}");
-        assert_ne!(running_version(&version), (0, 0, 0));
+        assert_ne!(running_version(version), (0, 0, 0));
     }
 
     #[test]

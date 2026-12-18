@@ -49,7 +49,7 @@ describe("startUpdateCheck", () => {
   function harness(answers: unknown[]) {
     let clock = 1_000;
     let foreground: (() => void) | undefined;
-    const store = createStore<UpdateState>(() => ({ update: null, downloading: false }));
+    const store = createStore<UpdateState>(() => ({ update: null, checkStatus: "idle", downloading: false }));
     const deps = {
       runningVersion: "0.1.0",
       runningIsRc: false,
@@ -101,6 +101,24 @@ describe("startUpdateCheck", () => {
       await flush();
     }
     expect(store.getState().update).toEqual({ version: "0.2.0" });
+    expect(store.getState().checkStatus).toBe("failed");
     expect(deps.log).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks on demand within the foreground cooldown without overlapping requests", async () => {
+    const { deps, store, foreground } = harness([{ version: "0.1.0" }, new Error("offline"), { version: "0.2.0" }]);
+    const checkNow = startUpdateCheck(deps, store);
+    await checkNow();
+    expect(deps.fetchManifest).toHaveBeenCalledTimes(1);
+    await checkNow();
+    expect(store.getState().checkStatus).toBe("failed");
+    expect(store.getState().update).toBeNull();
+    const retry = checkNow();
+    expect(store.getState().checkStatus).toBe("checking");
+    foreground();
+    await checkNow();
+    await retry;
+    expect(deps.fetchManifest).toHaveBeenCalledTimes(3);
+    expect(store.getState()).toMatchObject({ update: { version: "0.2.0" }, checkStatus: "checked" });
   });
 });

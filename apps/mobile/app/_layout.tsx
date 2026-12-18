@@ -48,6 +48,7 @@ export default function RootLayout() {
         <Stack.Screen name="diff/[paneId]" options={{ title: "Changes" }} />
         <Stack.Screen name="key" options={{ title: "Your SSH key" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
+        <Stack.Screen name="about" options={{ title: "About" }} />
       </Stack>
       {/* §9.8 and §9.10 are raised over whatever screen is on top (§9 global chrome). */}
       <ConnectionModals />

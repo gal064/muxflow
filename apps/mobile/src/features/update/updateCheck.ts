@@ -51,10 +51,15 @@ export function apkUrl(version: string): string {
 
 export interface UpdateState {
   update: AvailableUpdate | null;
+  checkStatus: "idle" | "checking" | "checked" | "failed";
   downloading: boolean;
 }
 
-export const updateStore: StoreApi<UpdateState> = createStore<UpdateState>(() => ({ update: null, downloading: false }));
+export const updateStore: StoreApi<UpdateState> = createStore<UpdateState>(() => ({
+  update: null,
+  checkStatus: "idle",
+  downloading: false,
+}));
 
 export interface UpdateCheckDeps {
   runningVersion: string;
@@ -67,21 +72,30 @@ export interface UpdateCheckDeps {
 }
 
 /**
- * Checks now, then again on each return to the foreground once a day has
- * passed since the last attempt. A failed check leaves the last answer
- * standing: it is the next successful check that decides, never a network
- * error.
+ * Checks at launch and on foreground once a day has passed. The returned
+ * action skips that delay. Both keep the previous offer if a request fails.
  */
-export function startUpdateCheck(deps: UpdateCheckDeps, store: StoreApi<UpdateState> = updateStore): void {
+export function startUpdateCheck(
+  deps: UpdateCheckDeps,
+  store: StoreApi<UpdateState> = updateStore,
+): () => Promise<void> {
   let lastAttempt = Number.NEGATIVE_INFINITY;
-  const run = () => {
-    if (deps.now() - lastAttempt < UPDATE_CHECK_INTERVAL_MS) return;
+  const run = async () => {
+    if (store.getState().checkStatus === "checking") return;
     lastAttempt = deps.now();
-    deps
-      .fetchManifest()
-      .then((manifest) => store.setState({ update: evaluateManifest(deps.runningVersion, manifest, deps.runningIsRc) }))
-      .catch((error: unknown) => deps.log(`update.check.failed ${error instanceof Error ? error.message : String(error)}`));
+    store.setState({ checkStatus: "checking" });
+    try {
+      const manifest = await deps.fetchManifest();
+      const update = evaluateManifest(deps.runningVersion, manifest, deps.runningIsRc);
+      store.setState({ update, checkStatus: "checked" });
+    } catch (error) {
+      store.setState({ checkStatus: "failed" });
+      deps.log(`update.check.failed ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
-  run();
-  deps.onForeground(run);
+  void run();
+  deps.onForeground(() => {
+    if (deps.now() - lastAttempt >= UPDATE_CHECK_INTERVAL_MS) void run();
+  });
+  return run;
 }
