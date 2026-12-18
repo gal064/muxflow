@@ -1,14 +1,23 @@
-## Snooze and close from inside an agent on your phone
+## Voice messages arrive even if you leave the chat
 
-The chat and terminal screens now have a ⋯ button next to Files. Tap it, or
-the title, to open Details. At the bottom of Details, **Snooze…** and
-**Close agent** do the same as holding the agent in the Agents list. Once
-you snooze or close it, you go back to the list. A plain terminal shows
-**Close terminal**.
+Once you let go of the mic, your voice message now reaches the agent even if
+you go back, open another chat or switch apps while it is still being
+transcribed or sent. It waits for a lost connection to come back. If it can't
+be sent within 3 minutes, you are told, and the text is put in the chat's
+reply field. A message you are still holding is discarded when you leave, as
+before.
+
+## Check for updates from Settings
+
+- On desktop, Settings → Connection shows the installed version and lets you
+  check for an update.
+- On your phone, the new Settings → About does the same. Android installs the
+  update; iOS opens TestFlight.
 
 ## Other fixes
 
-- The caret in live Markdown on desktop now lines up with the text.
+- On your phone, relative links in a Markdown file (`./notes.md`) open the
+  linked file.
 
 ## Install
 
