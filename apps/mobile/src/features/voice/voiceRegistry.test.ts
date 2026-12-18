@@ -112,6 +112,33 @@ describe("VoiceRegistry", () => {
     expect(h.connection.of(Operation.VOICE_SESSION).map((r) => r.voice?.paneId)).toEqual(["%1", "%2", "%1"]);
   });
 
+  it("keeps a left pane's controller while its take is on its way, which then says it was not sent", async () => {
+    const h = harness();
+    const toasts: string[] = [];
+    let answer: ((response: ReturnType<typeof transcriptResponse>) => void) | undefined;
+    h.connection.answer(Operation.VOICE_TRANSCRIBE, () => new Promise((resolve) => { answer = resolve; }));
+    let present = true;
+    const left = h.registry.open({ ...h.deps, submitDelayMs: 0, paneId: "%2", sessionId: "$1", canSubmit: () => present, toast: (message) => toasts.push(message) });
+    left.focus(false);
+    await settle();
+    left.beginUtterance();
+    await settle();
+    const landed = left.endUtterance();
+    await settle();
+    left.blur();
+    // The pane closes while the take is transcribing.
+    present = false;
+    h.registry.reconcilePanes("server-a", new Set(["%1"]));
+    expect(h.registry.get("%2")).toBe(left);
+    answer!(transcriptResponse("hello"));
+    await landed;
+    expect(toasts).toEqual(["The agent has left. Your voice message wasn't sent."]);
+    expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+    // Settled, it is forgotten with the next snapshot.
+    h.registry.reconcilePanes("server-a", new Set(["%1"]));
+    expect(h.registry.get("%2")).toBeUndefined();
+  });
+
   it("keeps the on-screen pane's transcript until its screen leaves", () => {
     const h = harness();
     const shown = h.registry.open({ paneId: "%1", sessionId: "$1", ...h.deps });

@@ -283,7 +283,8 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   }, [action, paneId, run, sendingNow]);
 
   const leaveVoiceMode = useCallback(() => setVoiceMode(paneId, false), [paneId]);
-  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping: stopping || sendingNow, sendsNow, onStop: stop, onKeyboard: leaveVoiceMode, dictate });
+  const parkVoice = useCallback((spoken: string) => setDraft((current) => withDictation(current, spoken)), [setDraft]);
+  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping: stopping || sendingNow, sendsNow, onStop: stop, onKeyboard: leaveVoiceMode, dictate, park: parkVoice });
 
   // A refusal is said as a toast, and passed on so the task's row can be stopped again.
   const stopTask = useCallback(async (taskId: string) => {

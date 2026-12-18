@@ -72,19 +72,28 @@ export interface VoiceRouting {
   orphan: (text: string, typeIntoPane: TypeIntoPane) => Promise<boolean | void>;
   /** Rechecked after transcription and before Enter. */
   canSubmit: (paneId: string) => boolean;
+  /** Taken at release and let go once the take has landed or failed, so leaving the screen does not close what it goes to. */
+  hold?: () => () => void;
+  /** Keeps a transcript that was not sent, when its screen is not there to take it. */
+  park?: (text: string) => void;
 }
 
 /** Its own tag, so a take ending does not release voice mode's lock. */
 const TAKE_WAKE_TAG = "muxflow-voice-take";
 
 /**
- * Where a dictated transcript goes, per pane: the screen's send, with the
- * draft and the files. Kept here rather than in the controller's options
- * because the registry's controller outlives the screen that made it.
+ * What the screen on display does with a transcript, per pane: a dictation is
+ * sent with the draft and the files, and one that was not sent goes back to
+ * the reply field. Kept here rather than in the controller's options because
+ * the registry's controller outlives the screen that made it.
  */
-const dictationSends = new Map<string, (text: string, typeIntoPane: TypeIntoPane) => Promise<boolean | void>>();
+interface ScreenRoute {
+  dictate: (text: string, typeIntoPane: TypeIntoPane) => Promise<boolean | void>;
+  park?: (text: string) => void;
+}
+const screenRoutes = new Map<string, ScreenRoute>();
 
-export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, connected, gone, screenHint, working, stopping, sendsNow = false, onStop, onKeyboard, dictate, routing }: {
+export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, connected, gone, screenHint, working, stopping, sendsNow = false, onStop, onKeyboard, dictate, park, routing }: {
   paneId: string;
   sessionId: string;
   serverIdentity: string;
@@ -104,16 +113,19 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   onKeyboard: () => void;
   /** Sends a dictated transcript as Send would. */
   dictate: (text: string, typeIntoPane: TypeIntoPane) => Promise<boolean | void>;
+  /** Puts a transcript that was not sent back in the reply field. */
+  park?: (text: string) => void;
   routing: VoiceRouting;
 }): { parts: VoiceModeParts | undefined; controller: VoiceController | undefined } {
   useEffect(() => {
-    dictationSends.set(paneId, dictate);
+    const screen: ScreenRoute = { dictate, park };
+    screenRoutes.set(paneId, screen);
     return () => {
-      if (dictationSends.get(paneId) === dictate) dictationSends.delete(paneId);
+      if (screenRoutes.get(paneId) === screen) screenRoutes.delete(paneId);
     };
-  }, [dictate, paneId]);
+  }, [dictate, paneId, park]);
 
-  const { chat, inVoiceMode, send, orphan, canSubmit } = routing;
+  const { chat, inVoiceMode, send, orphan, canSubmit, hold, park: parkOffScreen } = routing;
   const open = useCallback((): VoiceController => {
     // A pane that changed between chat and terminal keeps no controller of the other kind.
     const existing = voiceRegistry.get(paneId);
@@ -132,16 +144,28 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
       playbackRate: prefsStore.getState().voicePlaybackRate,
       // Set from voice mode and the preference below; a dictation plays nothing.
       autoPlay: false,
-      submit: async (text, typeIntoPane) => {
-        if (inVoiceMode()) return send(text, typeIntoPane);
-        const screen = dictationSends.get(paneId);
-        return screen ? screen(text, typeIntoPane) : orphan(text, typeIntoPane);
+      // Asked at release: a take said in voice mode is voice mode's even if it is left before the take lands.
+      route: () => {
+        const voice = inVoiceMode();
+        return {
+          submit: (text, typeIntoPane) => {
+            if (voice) return send(text, typeIntoPane);
+            const screen = screenRoutes.get(paneId);
+            return screen ? screen.dictate(text, typeIntoPane) : orphan(text, typeIntoPane);
+          },
+          park: (text) => {
+            const keep = screenRoutes.get(paneId)?.park ?? parkOffScreen;
+            keep?.(text);
+            return keep !== undefined;
+          },
+          end: hold?.(),
+        };
       },
       registerWithHost: !chat,
       toast,
       log,
     });
-  }, [canSubmit, chat, inVoiceMode, orphan, paneId, send, serverIdentity, sessionId]);
+  }, [canSubmit, chat, hold, inVoiceMode, orphan, paneId, parkOffScreen, send, serverIdentity, sessionId]);
   // The registry keeps one controller per pane. It outlives a reconnect, so
   // a brief drop does not cancel a take or stop a reply; one disposed
   // meanwhile (host forgotten, server replaced) is replaced once connected.

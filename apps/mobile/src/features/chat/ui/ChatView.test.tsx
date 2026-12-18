@@ -418,7 +418,7 @@ describe("phone chat mocks", () => {
         player,
         files: new FakeFiles(),
         appInForeground: () => true,
-        submit: async (spoken) => { sent.push(spoken); },
+        route: () => ({ submit: async (spoken) => { sent.push(spoken); } }),
         registerWithHost: false,
         tailHoldMs: 0,
       });
