@@ -276,6 +276,51 @@ describe("ChatClient", () => {
     expect(store.getState().panes[PANE]?.outgoing.map((message) => message.text)).toEqual(["again"]);
   });
 
+  it("confirms a voice message once the host has it, waiting out a lost SEND answer, and not when the chat went", async () => {
+    const { client, answers } = setup();
+    const release = client.acquire(PANE);
+    await flush();
+    await expect(client.sendConfirmed(PANE, "said")).resolves.toBe(true);
+
+    answers[ChatAction.SEND] = () => { throw new Error("connection closed"); };
+    let settled: boolean | undefined;
+    void client.sendConfirmed(PANE, "lost").then((value) => { settled = value; });
+    await flush();
+    expect(settled).toBeUndefined();
+    // The snapshot lacks it: it goes again, is answered, and is confirmed then.
+    delete answers[ChatAction.SEND];
+    client.onEvent(snapshotEvent(20n, chatItems()));
+    await flush();
+    expect(settled).toBe(true);
+
+    // Lost, then refused when sent again: not confirmed.
+    answers[ChatAction.SEND] = () => { throw new Error("connection closed"); };
+    settled = undefined;
+    void client.sendConfirmed(PANE, "refused").then((value) => { settled = value; });
+    await flush();
+    answers[ChatAction.SEND] = () => { throw new HostError("chat_turn_busy", "The agent is busy."); };
+    client.onEvent(snapshotEvent(30n, chatItems()));
+    await flush();
+    expect(settled).toBe(false);
+
+    // Lost, then dropped by a reset (Retry after the link failed): not confirmed.
+    answers[ChatAction.SEND] = () => { throw new Error("connection closed"); };
+    settled = undefined;
+    void client.sendConfirmed(PANE, "reset").then((value) => { settled = value; });
+    await flush();
+    client.reset();
+    await flush();
+    expect(settled).toBe(false);
+
+    answers[ChatAction.SEND] = () => { throw new Error("connection closed"); };
+    settled = undefined;
+    void client.sendConfirmed(PANE, "orphaned").then((value) => { settled = value; });
+    await flush();
+    release();
+    await flush();
+    expect(settled).toBe(false);
+  });
+
   it("keeps a message whose SEND answer was lost and sends it again, with the same id, after the next snapshot", async () => {
     const { client, store, answers, connection, resendRefused } = setup();
     const release = client.acquire(PANE);

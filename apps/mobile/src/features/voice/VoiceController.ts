@@ -65,12 +65,11 @@ export interface VoiceControllerOptions {
   /** iOS: holds off suspension while an utterance is on its way to the pane. The answer ends the hold. */
   keepAlive?: () => () => void;
   /**
-   * Delivers a transcript instead of typing it into the terminal as it is. A
-   * chat sends it as a message (docs/design/chat-plan.md §5 F); a terminal's
-   * hold to dictate types it with the reply field's text, through
-   * `typeIntoPane`, the way a transcript is typed without `submit`.
+   * Where a released take goes, asked once at release: leaving voice mode or
+   * the screen afterwards does not change it. Without it the transcript is
+   * typed into the terminal as it is.
    */
-  submit?: (text: string, typeIntoPane: (text: string) => Promise<boolean>) => Promise<boolean | void>;
+  route?: () => TakeRoute;
   /**
    * Whether the host pushes this pane's replies (VOICE_SESSION). Default true.
    * A chat reads its own replies aloud with `syncChatReply`, so it registers nothing.
@@ -78,7 +77,37 @@ export interface VoiceControllerOptions {
   registerWithHost?: boolean;
 }
 
+/** A released take's way to the pane, settled at release. */
+export interface TakeRoute {
+  /**
+   * Delivers the transcript. A chat sends it as a message (docs/design/chat-plan.md
+   * §5 F); a terminal's hold to dictate types it with the reply field's text,
+   * through `typeIntoPane`. False when nothing was sent, or it was not confirmed.
+   */
+  submit: (text: string, typeIntoPane: (text: string) => Promise<boolean>) => Promise<boolean | void>;
+  /** Puts a transcript that was not sent where the user finds it. False when there is nowhere: it is only reported. */
+  park?: (text: string) => boolean;
+  /** The take has landed or failed: whatever the route held for it goes. */
+  end?: () => void;
+}
+
+/** One released take on its way. */
+interface Take {
+  route: TakeRoute | undefined;
+  /** `TAKE_DEADLINE_MS` passed: the take was reported as failed and does nothing more. */
+  expired: boolean;
+  /** The transcript, once there is one. */
+  text: string | undefined;
+  /** It has been handed to its route: it may have been sent. */
+  sending: boolean;
+}
+
 export const SESSION_REFRESH_MS = 5 * 60_000;
+/**
+ * From release, a take has this long to reach its pane, whatever happens
+ * meanwhile (the screen or the app left, the connection lost). Then it fails.
+ */
+export const TAKE_DEADLINE_MS = 3 * 60_000;
 /** Nothing tells a backgrounded app that the phone was unlocked into another one, so it looks. */
 export const SCREEN_OFF_CHECK_MS = 2_000;
 /** The steps between press and pane whose failure loses the utterance; each gets the error haptic. */
@@ -107,8 +136,8 @@ export const MAX_SPEAK_CHARS = 32 * 1024;
  */
 export const TRANSCRIBE_TIMEOUT_MS = 120_000;
 /**
- * A take whose transcription lost the connection waits this long for the next
- * one, then is transcribed once more from the bytes still in memory.
+ * One wait for a lost connection to come back. A take waits again after it
+ * until its deadline (`TAKE_DEADLINE_MS`); the bytes stay in memory meanwhile.
  */
 export const TRANSCRIBE_RECONNECT_WAIT_MS = 90_000;
 export const SPEAK_TIMEOUT_MS = 60_000;
@@ -494,19 +523,62 @@ export class VoiceController {
     }
   }
 
-  /** Press-out: stop → read → VOICE_TRANSCRIBE → TERMINAL_INPUT of the transcript as a paste, then a CR on its own. */
+  /**
+   * Press-out: stop → read → VOICE_TRANSCRIBE → TERMINAL_INPUT of the transcript
+   * as a paste, then a CR on its own. From here the take is on its way: leaving
+   * the screen or the app does not stop it, and its route is the one asked for
+   * now. It has `TAKE_DEADLINE_MS` to land, on the background clock.
+   */
   async endUtterance(): Promise<void> {
     if (this.disposed || this.recordingPhase() === undefined) return;
     // Begun here, while the app is still in the foreground, so a user who leaves right after letting go is covered.
     const endKeepAlive = this.options.keepAlive?.();
-    this.submission = this.submitUtterance().finally(() => {
+    const take: Take = { route: this.options.route?.(), expired: false, text: undefined, sending: false };
+    let deadline: BackgroundTimerHandle | undefined;
+    const expired = new Promise<void>((resolve) => {
+      deadline = this.backgroundTimer.set(TAKE_DEADLINE_MS, () => {
+        take.expired = true;
+        // A take waiting for a connection gives up now.
+        this.wakeConnectionWaiters();
+        resolve();
+      });
+    });
+    this.submission = Promise.race([this.submitUtterance(take), expired.then(() => this.expire(take))]).finally(() => {
+      if (deadline !== undefined) this.backgroundTimer.clear(deadline);
       this.submission = undefined;
+      take.route?.end?.();
       endKeepAlive?.();
     });
     return this.submission;
   }
 
-  private async submitUtterance(): Promise<void> {
+  /** The take ran out of time. What it does after this touches nothing: the next take may be under way. */
+  private expire(take: Take): void {
+    this.log(`utterance.expired stage=${take.sending ? "sending" : take.text === undefined ? "transcribing" : "transcribed"}`);
+    if (this.disposed) return;
+    this.setPhaseIfAlive("idle");
+    if (take.sending) {
+      this.undelivered("Couldn't confirm your voice message was sent.");
+      return;
+    }
+    if (take.text !== undefined && take.route?.park?.(take.text) === true) {
+      this.undelivered("Your voice message wasn't sent. It's in the reply field.");
+      return;
+    }
+    this.undelivered("Your voice message wasn't sent.");
+  }
+
+  /** Tells the user a released take did not reach its pane. */
+  private undelivered(message: string): void {
+    if (this.disposed) return;
+    this.options.toast?.(message);
+    this.options.haptics?.failed();
+    this.options.tones?.failed();
+  }
+
+  private async submitUtterance(take: Take): Promise<void> {
+    // The take ran out of time (or the session ended) while this waited.
+    const over = () => this.disposed || take.expired;
     const store = this.options.store.getState();
     this.clearAutoSend();
     store.setPhase(this.sessionKey, "transcribing");
@@ -550,11 +622,13 @@ export class VoiceController {
       });
       this.setListening(false);
     } catch (error) {
+      if (over()) return;
       this.rearm();
       this.fail("transcribe", error);
       this.setPhaseIfAlive("idle");
       return;
     }
+    if (over()) return;
     if (stopFailed) this.fail("recorder.stop", stopFailure);
     if (!uri || durationMs < MIN_UTTERANCE_MS) {
       this.log(`utterance.discarded durationMs=${durationMs}`);
@@ -567,55 +641,75 @@ export class VoiceController {
     try {
       // Re-arm for the next press while the host works on this one.
       this.rearm();
-      const response = await this.transcribe(audio!, durationMs);
+      const response = await this.transcribe(audio!, durationMs, over);
       const transcript = response.voice?.transcript;
       // The host single-lines the transcript (§4.4); a newline here would submit mid-text, so it is never trusted to.
       text = (transcript?.text ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim();
       this.log(`transcribe ${audio!.byteLength} bytes durationMs=${durationMs} → ${text.length} chars in ${this.now() - startedAt} ms (audio ${transcript?.audioMillis ?? 0} ms, decode ${transcript?.decodeMillis ?? 0} ms)`);
     } catch (error) {
+      if (over()) return;
       this.rearm();
       this.fail("transcribe", error);
       this.setPhaseIfAlive("idle");
       return;
     }
-    if (this.disposed) return;
+    if (over()) return;
     if (!text) {
       this.options.toast?.("Didn't catch that.");
       this.setPhaseIfAlive("idle");
       return;
     }
+    take.text = text;
+    // A connection lost after the transcript is waited for, until the deadline.
+    if (!this.liveConnection()) this.log("submission.waiting-for-connection");
+    while (!this.liveConnection() && !over()) await this.waitForConnection();
+    if (over()) return;
     if (this.options.canSubmit?.(this.paneId) === false) {
       this.log("utterance.discarded pane-agent-departed");
       this.setPhaseIfAlive("idle");
+      this.undelivered("The agent has left. Your voice message wasn't sent.");
       return;
     }
     const live = this.options.store.getState();
     live.setPhase(this.sessionKey, "sending");
     const outgoing = this.message("you", text);
     live.appendMessage(this.sessionKey, outgoing);
+    take.sending = true;
+    let sent: boolean | void;
     try {
-      // False when the Enter was held back: nothing was sent.
-      const sent = this.options.submit
-        ? await this.options.submit(text, (typed) => this.typeIntoPane(typed))
+      // False when the Enter was held back, or the message was not confirmed: it is not acknowledged.
+      sent = take.route
+        ? await take.route.submit(text, (typed) => this.typeIntoPane(typed))
         : await this.typeIntoPane(text);
-      if (sent !== false) {
-        this.log(`submission.ack message=${outgoing.id} chars=${text.length} elapsedMs=${this.now() - startedAt}`);
-        this.options.haptics?.sent();
-        this.options.tones?.sent();
-      }
     } catch (error) {
+      if (over()) return;
       this.fail("input", error);
+      take.route?.park?.(text);
+      this.setPhaseIfAlive("idle");
+      return;
+    }
+    if (over()) return;
+    if (sent !== false) {
+      this.log(`submission.ack message=${outgoing.id} chars=${text.length} elapsedMs=${this.now() - startedAt}`);
+      this.options.haptics?.sent();
+      this.options.tones?.sent();
+    } else {
+      // The agent left before the Enter, or the host never confirmed the chat message.
+      this.log(`submission.unconfirmed message=${outgoing.id}`);
+      this.undelivered(take.route?.park?.(text) === true
+        ? "Couldn't confirm your voice message was sent. It's in the reply field."
+        : "Couldn't confirm your voice message was sent.");
     }
     this.setPhaseIfAlive("idle");
   }
 
   /**
-   * VOICE_TRANSCRIBE, sent once more from the same bytes when the connection
-   * drops before the answer (or was already down): transcription has no side
-   * effects, so a repeat costs only host time. A host refusal or a timeout on a
-   * live connection is not retried.
+   * VOICE_TRANSCRIBE, sent again from the same bytes after each reconnect when
+   * the connection drops before the answer (or was already down), until the
+   * take's deadline: transcription has no side effects, so a repeat costs only
+   * host time. A host refusal or a timeout on a live connection is not retried.
    */
-  private async transcribe(audio: Uint8Array, durationMs: number) {
+  private async transcribe(audio: Uint8Array, durationMs: number, over: () => boolean) {
     for (let retried = false; ; retried = true) {
       const connection = this.liveConnection();
       try {
@@ -624,9 +718,10 @@ export class VoiceController {
         this.log(`transcribe.request operation=${operationId} bytes=${audio.byteLength} durationMs=${durationMs}${retried ? " retry=true" : ""}`);
         return await connection.request(voiceTranscribe(operationId, audio, RECORDING_MIME), { timeoutMs: TRANSCRIBE_TIMEOUT_MS });
       } catch (error) {
-        if (retried || this.disposed || !(error instanceof ConnectionClosedError)) throw error;
+        if (over() || !(error instanceof ConnectionClosedError)) throw error;
         this.log(`transcribe.waiting-for-connection ${diagnosticError(error)}`);
-        if (!(await this.waitForConnection())) throw error;
+        while (!this.liveConnection() && !over()) await this.waitForConnection();
+        if (over()) throw error;
       }
     }
   }

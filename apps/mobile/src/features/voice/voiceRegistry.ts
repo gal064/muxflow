@@ -65,13 +65,14 @@ export class VoiceRegistry {
    * goes out — that clears every pane on the connection — and the host drops a
    * closed pane's registration itself. An empty set is treated as a transient
    * snapshot, not "every pane closed". The controller on screen is kept so its
-   * transcript and playback survive the pane; a later snapshot forgets it.
+   * transcript and playback survive the pane, as is one with a take on its way,
+   * which then says it was not sent; a later snapshot forgets them.
    */
   reconcilePanes(serverIdentity: string, livePaneIds: ReadonlySet<string>): void {
     if (livePaneIds.size === 0 || this.serverIdentity !== serverIdentity) return;
     for (const [sessionKey, controller] of this.controllers) {
       const { paneId } = controller.target;
-      if (livePaneIds.has(paneId) || controller.isFocused) continue;
+      if (livePaneIds.has(paneId) || controller.isFocused || controller.pendingSubmission !== undefined) continue;
       this.controllers.delete(sessionKey);
       controller.dispose();
       this.log?.(`[muxflow] voice pane=${paneId} forgotten (pane gone)`);
