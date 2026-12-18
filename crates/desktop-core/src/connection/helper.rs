@@ -1,17 +1,22 @@
+#[cfg(not(windows))]
+use std::process::Command;
 use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+use super::helper_cli_windows;
 use super::{
-    ConnectionSpec, SshLease, acquire_control_master, acquire_control_master_for_socket,
-    helper_release, host_helper_path, ssh_profile_control_socket, validate_ssh_target,
+    ConnectionSpec, SshLease, acquire_control_master, helper_release, host_helper_path,
+    validate_ssh_target,
 };
+#[cfg(not(windows))]
+use super::{acquire_control_master_for_socket, ssh_profile_control_socket};
 
 pub async fn probe_remote_helper(connection: ConnectionSpec) -> Result<serde_json::Value, String> {
     // SSH and artifact hashing must not block the native UI event loop.
@@ -140,62 +145,91 @@ fn install_remote_helper_inner(
         HelperSource::Release(target) => helper_release::released_helper(&target)?,
     };
     let digest = sha256_file(&artifact)?;
-    let mut command = Command::new(host_helper_path()?);
-    command
-        .args(["helper", "install", &target, "--artifact"])
-        .arg(&artifact)
-        .args([
-            "--digest",
+    #[cfg(windows)]
+    {
+        let _ = (&lease, remote_arch);
+        return helper_cli_windows::install_target(
+            &target,
+            config_path.as_deref(),
+            &artifact,
             &digest,
-            "--expected-arch",
-            normalize_architecture(remote_arch),
-        ]);
-    if let Some(control_socket) = lease.control_socket() {
-        command.arg("--control-socket").arg(control_socket);
+            allow_upgrade,
+        );
     }
-    if let Some(path) = config_path {
-        command.args(["--config", &path]);
-    }
-    if allow_upgrade {
-        command.arg("--allow-upgrade");
-    }
-    let output = command.output().map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new(host_helper_path()?);
+        command
+            .args(["helper", "install", &target, "--artifact"])
+            .arg(&artifact)
+            .args([
+                "--digest",
+                &digest,
+                "--expected-arch",
+                normalize_architecture(remote_arch),
+            ]);
+        if let Some(control_socket) = lease.control_socket() {
+            command.arg("--control-socket").arg(control_socket);
+        }
+        if let Some(path) = config_path {
+            command.args(["--config", &path]);
+        }
+        if allow_upgrade {
+            command.arg("--allow-upgrade");
+        }
+        let output = command.output().map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        }
     }
 }
 
 fn run_remote_probe(
-    profile_id: &str,
+    _profile_id: &str,
     target: &str,
     config_path: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     validate_ssh_target(target)?;
-    let control_socket = ssh_profile_control_socket(profile_id, target, config_path)?;
-    let lease = acquire_control_master_for_socket(target, config_path, &control_socket, &|| false)?;
-    run_remote_probe_with_lease(target, config_path, &lease)
+    #[cfg(windows)]
+    {
+        return helper_cli_windows::probe_target(target, config_path);
+    }
+    #[cfg(not(windows))]
+    {
+        let control_socket = ssh_profile_control_socket(_profile_id, target, config_path)?;
+        let lease =
+            acquire_control_master_for_socket(target, config_path, &control_socket, &|| false)?;
+        run_remote_probe_with_lease(target, config_path, &lease)
+    }
 }
 
 fn run_remote_probe_with_lease(
     target: &str,
     config_path: Option<&str>,
-    lease: &SshLease,
+    _lease: &SshLease,
 ) -> Result<serde_json::Value, String> {
-    let mut command = Command::new(host_helper_path()?);
-    command.args(["helper", "probe", target]);
-    if let Some(control_socket) = lease.control_socket() {
-        command.arg("--control-socket").arg(control_socket);
+    #[cfg(windows)]
+    {
+        return helper_cli_windows::probe_target(target, config_path);
     }
-    if let Some(path) = config_path {
-        command.args(["--config", path]);
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new(host_helper_path()?);
+        command.args(["helper", "probe", target]);
+        if let Some(control_socket) = _lease.control_socket() {
+            command.arg("--control-socket").arg(control_socket);
+        }
+        if let Some(path) = config_path {
+            command.args(["--config", path]);
+        }
+        let output = command.output().map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
     }
-    let output = command.output().map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
 
 /// Where the helper for a host comes from.
@@ -242,6 +276,8 @@ pub(super) fn override_variable(target: &str) -> String {
 /// This desktop's `uname -s`.
 const DESKTOP_OS: &str = if cfg!(target_os = "macos") {
     "Darwin"
+} else if cfg!(windows) {
+    "Windows"
 } else {
     "Linux"
 };

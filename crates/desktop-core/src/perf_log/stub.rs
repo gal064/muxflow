@@ -75,6 +75,7 @@ pub mod operations {
         pub(crate) completed_failures: u64,
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) enum RemoteOperation {
         ControlMasterEnsureAttempt,
         ControlMasterCheckAttempt,

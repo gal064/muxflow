@@ -44,29 +44,52 @@ fn native_app_dirs_are_tauris() {
 fn native_dirs_match() {
     let paths = NativePaths;
 
-    #[cfg(target_os = "linux")]
-    let (config, data, log) = if std::env::var_os("XDG_CONFIG_HOME").is_some() {
-        (
-            "/xdg/config/dev.muxflow.desktop",
-            "/xdg/data/dev.muxflow.desktop",
-            "/xdg/data/dev.muxflow.desktop/logs",
-        )
-    } else {
-        (
-            "/fixture-home/.config/dev.muxflow.desktop",
-            "/fixture-home/.local/share/dev.muxflow.desktop",
-            "/fixture-home/.local/share/dev.muxflow.desktop/logs",
-        )
-    };
+    #[cfg(windows)]
+    {
+        // Windows paths come from the shell's Known Folders, not HOME.
+        let config = paths.app_config_dir().unwrap();
+        let data = paths.app_data_dir().unwrap();
+        let log = paths.app_log_dir().unwrap();
+        assert_eq!(config.file_name().unwrap(), "dev.muxflow.desktop");
+        assert_eq!(data.file_name().unwrap(), "dev.muxflow.desktop");
+        assert_eq!(log.file_name().unwrap(), "logs");
+        assert_eq!(
+            log.parent().and_then(|parent| parent.file_name()),
+            Some(std::ffi::OsStr::new("dev.muxflow.desktop"))
+        );
+        assert_eq!(
+            config.parent().zip(data.parent()).map(|(a, b)| a == b),
+            Some(true)
+        );
+        return;
+    }
 
-    #[cfg(target_os = "macos")]
-    let (config, data, log) = (
-        "/fixture-home/Library/Application Support/dev.muxflow.desktop",
-        "/fixture-home/Library/Application Support/dev.muxflow.desktop",
-        "/fixture-home/Library/Logs/dev.muxflow.desktop",
-    );
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "linux")]
+        let (config, data, log) = if std::env::var_os("XDG_CONFIG_HOME").is_some() {
+            (
+                "/xdg/config/dev.muxflow.desktop",
+                "/xdg/data/dev.muxflow.desktop",
+                "/xdg/data/dev.muxflow.desktop/logs",
+            )
+        } else {
+            (
+                "/fixture-home/.config/dev.muxflow.desktop",
+                "/fixture-home/.local/share/dev.muxflow.desktop",
+                "/fixture-home/.local/share/dev.muxflow.desktop/logs",
+            )
+        };
 
-    assert_eq!(paths.app_config_dir().unwrap().to_str().unwrap(), config);
-    assert_eq!(paths.app_data_dir().unwrap().to_str().unwrap(), data);
-    assert_eq!(paths.app_log_dir().unwrap().to_str().unwrap(), log);
+        #[cfg(target_os = "macos")]
+        let (config, data, log) = (
+            "/fixture-home/Library/Application Support/dev.muxflow.desktop",
+            "/fixture-home/Library/Application Support/dev.muxflow.desktop",
+            "/fixture-home/Library/Logs/dev.muxflow.desktop",
+        );
+
+        assert_eq!(paths.app_config_dir().unwrap().to_str().unwrap(), config);
+        assert_eq!(paths.app_data_dir().unwrap().to_str().unwrap(), data);
+        assert_eq!(paths.app_log_dir().unwrap().to_str().unwrap(), log);
+    }
 }

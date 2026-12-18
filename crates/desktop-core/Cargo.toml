@@ -16,7 +16,7 @@ perf-log = []
 phase0-core = { path = "../phase0-core" }
 base64 = "0.22"
 blake3.workspace = true
-clipboard-rs = { version = "0.3.5", features = ["wayland"] }
+clipboard-rs = "0.3.5"
 libc.workspace = true
 prost.workspace = true
 serde.workspace = true

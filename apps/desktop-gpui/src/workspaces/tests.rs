@@ -461,9 +461,15 @@ fn shell(cx: &mut TestAppContext, tabs: Value, shell: Value) -> Shell {
 fn shell_with(cx: &mut TestAppContext, tabs: Value, shell: Value, more: &[Value]) -> Shell {
     let dir = tempfile::tempdir().unwrap();
     let profiles = dir.path().join("profiles.json");
-    let mut listed = vec![
-        json!({ "id": "local", "label": "Local", "connection": { "mode": "local" }, "shown": true }),
-    ];
+    // The Windows client is remote-first and rejects Local profiles; keep the
+    // same host id and label over SSH so the shell tests exercise the same
+    // host flows against the fake backend.
+    let local = if cfg!(windows) {
+        json!({ "id": "local", "label": "Local", "connection": { "mode": "ssh", "profileId": "local", "target": "local" }, "shown": true })
+    } else {
+        json!({ "id": "local", "label": "Local", "connection": { "mode": "local" }, "shown": true })
+    };
+    let mut listed = vec![local];
     listed.extend_from_slice(more);
     let saved = json!({
         "schemaVersion": 1, "lastProfileId": "local", "profiles": listed,
@@ -518,7 +524,11 @@ fn an_attached_host_lists_its_workspaces_and_the_host_row_names_it(cx: &mut Test
     assert!(!shell.shows("No tmux sessions on this host yet."));
     assert_eq!(shell.selected("main"), Some(true));
     assert_eq!(shell.selected("notes"), Some(false));
-    assert!(shell.shows("Host Local over local, connected. Open the host menu."));
+    assert!(shell.shows(if cfg!(windows) {
+        "Host Local over ssh, connected. Open the host menu."
+    } else {
+        "Host Local over local, connected. Open the host menu."
+    }));
     assert!(!shell.shows("Local · Connected"), "the status pill is gone");
 }
 

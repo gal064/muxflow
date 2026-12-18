@@ -114,8 +114,52 @@ pub async fn read_native_terminal_clipboard() -> Result<Option<Value>, String> {
             .await
             .map_err(|error| format!("native clipboard worker failed: {error}"))?
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    Ok(None)
+    #[cfg(windows)]
+    {
+        return crate::platform::spawn_blocking(read_windows_clipboard)
+            .await
+            .map_err(|error| format!("native clipboard worker failed: {error}"))?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_clipboard() -> Result<Option<Value>, String> {
+    use clipboard_rs::{Clipboard, ContentFormat, common::RustImage};
+    use serde_json::json;
+
+    with_clipboard(|clipboard| {
+        if clipboard.has(ContentFormat::Files) {
+            let uris = clipboard
+                .get_files()
+                .map_err(|error| format!("read native clipboard files: {error}"))?;
+            if !uris.is_empty() {
+                return Ok(Some(json!({ "kind": "files", "uris": uris })));
+            }
+        }
+
+        if clipboard.has(ContentFormat::Image) {
+            let image = clipboard
+                .get_image()
+                .map_err(|error| format!("read native clipboard image: {error}"))?;
+            let png = image
+                .to_png()
+                .map_err(|error| format!("encode native clipboard image as PNG: {error}"))?;
+            let staged = super::clipboard_staging::stage_clipboard_png(png.get_bytes())?;
+            return Ok(Some(json!({ "kind": "image", "staged": staged })));
+        }
+
+        if !clipboard.has(ContentFormat::Text) {
+            return Ok(None);
+        }
+        let text = clipboard
+            .get_text()
+            .map_err(|error| format!("read native clipboard text: {error}"))?;
+        native_clipboard_text(text)
+    })
 }
 
 /// How long a Wayland paste waits for the app that owns the clipboard to hand
@@ -548,7 +592,7 @@ fn file_path_url(raw: &str) -> Option<String> {
 /// Bound a native clipboard text read to the same size the host accepts for a
 /// single terminal input request, so an oversized paste is refused with a
 /// message here instead of being rejected further down the bridge.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 fn native_clipboard_text(text: String) -> Result<Option<Value>, String> {
     if text.is_empty() {
         return Ok(None);

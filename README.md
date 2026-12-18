@@ -96,7 +96,7 @@ Hold to talk to an agent from your phone. Replies come back as voice messages, w
 
 ### Cross platform
 
-macOS, Linux, and Android. iOS is coming soon.
+macOS, Linux, Windows, and Android. iOS is coming soon.
 
 </td>
 <td width="50%" valign="middle"><img src="docs/assets/social-preview.png" alt="Muxflow" width="100%" /></td>
@@ -131,6 +131,23 @@ curl -fsSL https://github.com/gal064/muxflow/releases/latest/download/install.sh
 
 For Android, install the APK from the
 [releases page](https://github.com/gal064/muxflow/releases/latest).
+
+## Windows remote client
+
+The Windows build is a remote-first client. It manages tmux sessions on Linux,
+macOS, or WSL2 through OpenSSH and does not start a local `muxflow-host` or
+local tmux server. Install the Windows OpenSSH Client, make sure `ssh
+<host>` works in PowerShell, and use **Check helper** / **Install helper** in
+Muxflow to install the matching `muxflow-host` on each remote host; the
+release build downloads it from the upstream release tag it was built from.
+The client uses the same SSH keys, agent, and config aliases as OpenSSH.
+
+The release zip is portable. To install it on the system drive with Start Menu
+and Desktop shortcuts, extract the zip and run `install.cmd` (or
+`install.ps1`); add `-Startup` to start Muxflow when you sign in.
+
+Windows-specific build and connection notes are in
+[Windows remote client](./docs/windows.md).
 
 ## Connect to a remote machine
 
@@ -197,8 +214,10 @@ cargo build -p muxflow-host
 cargo run -p muxflow-gpui
 ```
 
-Package builds: `pnpm release:linux -- x86_64`, `pnpm release:macos`, and
-`pnpm mobile:apk:release`. Details are in the
+Package builds: `pnpm release:linux -- x86_64`, `pnpm release:macos`,
+`powershell -ExecutionPolicy Bypass -File release/windows/build-package.ps1`,
+and `pnpm mobile:apk:release`. Windows is a remote-first client and connects
+to Linux, macOS, or WSL2 hosts over OpenSSH. Details are in the
 [release guide](./docs/release.md).
 
 ## Documentation

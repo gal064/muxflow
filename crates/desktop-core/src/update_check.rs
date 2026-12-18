@@ -9,9 +9,11 @@
 //! Installing runs the published installer, the same command the README gives,
 //! which verifies the package and swaps it in with rollback.
 
+#[cfg(not(windows))]
+use std::path::Path;
+#[cfg(not(windows))]
+use std::process::Command;
 use std::{
-    path::Path,
-    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -27,6 +29,7 @@ const MANIFEST_LIMIT_BYTES: u64 = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Set once an update is installed: the next exit relaunches the new version.
 static RELAUNCH_ON_EXIT: AtomicBool = AtomicBool::new(false);
+#[cfg(not(windows))]
 const INSTALL_COMMAND: &str = "set -o pipefail; curl -fsSL https://github.com/gal064/muxflow/releases/latest/download/install.sh | bash";
 
 #[derive(Debug, Deserialize)]
@@ -61,29 +64,40 @@ pub async fn check_for_update(running: (u64, u64, u64)) -> Result<Option<Availab
 /// in the installer's default location is replaced; any other copy gets an error
 /// and the caller opens the release page.
 pub async fn install_update() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    if !is_default_install(&exe, Path::new(&home)) {
-        return Err("this copy of Muxflow is not in the default install location".into());
+    #[cfg(windows)]
+    {
+        return Err(
+            "Automatic updates are not supported in the Windows portable build; download the new package from the release page."
+                .into(),
+        );
     }
-    let output = crate::platform::spawn_blocking(|| {
-        Command::new("bash").args(["-c", INSTALL_COMMAND]).output()
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| format!("update failed: {error}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("update failed: {}", detail.trim()));
+    #[cfg(not(windows))]
+    {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        if !is_default_install(&exe, Path::new(&home)) {
+            return Err("this copy of Muxflow is not in the default install location".into());
+        }
+        let output = crate::platform::spawn_blocking(|| {
+            Command::new("bash").args(["-c", INSTALL_COMMAND]).output()
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("update failed: {error}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("update failed: {}", detail.trim()));
+        }
+        RELAUNCH_ON_EXIT.store(true, Ordering::Relaxed);
+        Ok(())
     }
-    RELAUNCH_ON_EXIT.store(true, Ordering::Relaxed);
-    Ok(())
 }
 
 pub fn relaunch_on_exit() -> bool {
     RELAUNCH_ON_EXIT.load(Ordering::Relaxed)
 }
 
+#[cfg(not(windows))]
 fn is_default_install(exe: &Path, home: &Path) -> bool {
     if cfg!(target_os = "macos") {
         exe.starts_with("/Applications/Muxflow.app")
@@ -158,6 +172,7 @@ mod tests {
 
     const PAGE: &str = "https://github.com/gal064/muxflow/releases/tag/v0.2.0";
 
+    #[cfg(not(windows))]
     #[test]
     fn only_a_copy_in_the_default_location_updates_itself() {
         let home = Path::new("/home/user");

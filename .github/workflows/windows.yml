@@ -1,0 +1,50 @@
+name: windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'windows/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+      - name: Windows toolchain diagnostics
+        shell: pwsh
+        run: |
+          rustc -vV
+          cargo -vV
+          if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
+            throw 'OpenSSH Client is missing from the Windows runner'
+          }
+          ssh.exe -V
+      - name: Rust formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: Windows desktop-core compile
+        shell: pwsh
+        run: cargo check --locked -p desktop-core
+      - name: Windows desktop compile
+        shell: pwsh
+        run: cargo check --locked -p muxflow-gpui
+      - name: Windows desktop-core tests
+        shell: pwsh
+        run: cargo test --locked -p desktop-core --lib
+      - name: Windows package
+        shell: pwsh
+        run: ./release/windows/build-package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muxflow-windows-x86_64
+          path: tmp/release/*windows-x86_64.zip*
+          if-no-files-found: error
