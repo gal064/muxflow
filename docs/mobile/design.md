@@ -1280,7 +1280,8 @@ browser's active root.
 
 Acceptance: a 200 KB Markdown plan renders with headings, lists, code
 blocks, tables and task-list checkboxes; links to `http(s)` open in the
-system browser; relative links do nothing.
+system browser; a relative link to a file opens it in a new viewer, and Back
+returns to the document.
 
 ### 9.8 Connection sheet (bottom sheet, opened from the connection dot or "Details")
 
@@ -1562,7 +1563,9 @@ Inlines `marked` and `DOMPurify`. Exposes `{ t: "render", source }` → runs
 `renderSafeMarkdown(source)` from `@muxflow/markdown`, including its
 `SAFE_LINK_URL` and `SAFE_EMBEDDED_IMAGE` rules, and sets `innerHTML`.
 Link clicks are intercepted and posted as `{ t: "link", href }`; RN opens
-`http(s)` and `mailto` with `Linking.openURL` and ignores everything else.
+`http(s)` and `mailto` with `Linking.openURL`, opens a relative file path
+resolved against the document (as its images are) in a new file viewer, and
+ignores everything else.
 Styles: body 16 px Roboto on `chromeBg` with `ink`; headings `inkStrong`;
 code `JetBrains Mono` 13 px on `chromeRaised`; tables with `chromeBorder`
 hairlines and horizontal scroll; max width 100 %.

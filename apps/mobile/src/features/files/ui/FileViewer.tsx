@@ -1,7 +1,7 @@
 // The file viewer (design doc §9.7) and the Markdown WebView bridge (§10.3).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Stack } from "expo-router";
+import { Stack, useRouter } from "expo-router";
 import { Directory, File, Paths } from "expo-file-system";
 import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Pdf from "react-native-pdf";
@@ -12,9 +12,10 @@ import { useStore } from "zustand";
 import { colors, fonts, radii, terminalTheme, typeScale } from "../../../ui/tokens";
 import { externalLinkTarget, markdownNavigationStaysInApp } from "../../../ui/externalLinks";
 import { log } from "../../../session/log";
+import { toRouteParam } from "../../../navigation/routeParams";
 import { MARKDOWN_HTML } from "../../../webview/markdownBundle";
 import { relativeToRoot, subtitleFor, type ResolvedRoot } from "../activeRoot";
-import { readMarkdownImage } from "../markdownImages";
+import { imagePath, readMarkdownImage } from "../markdownImages";
 import { filesStore } from "../filesStore";
 import { FILE_VIEWER_COPY, type FilePresentation, type ViewerMode } from "../presentation";
 import { useFileBody } from "../useFileBody";
@@ -64,10 +65,19 @@ function Body({ presentation, mode, root, path }: {
   path: string;
 }) {
   const image = useCallback((src: string) => readMarkdownImage(root, path, src), [root, path]);
+  const router = useRouter();
+  // A link to another file opens it in a viewer of its own, read against the
+  // pane's root: the host refuses one outside it.
+  const open = useCallback((href: string) => {
+    const target = imagePath(path, href);
+    if (!target) return;
+    const name = target.slice(target.lastIndexOf("/") + 1);
+    router.push({ pathname: "/file/[paneId]", params: { paneId: toRouteParam(root.paneId), path: toRouteParam(target), name: toRouteParam(name) } });
+  }, [root, path, router]);
   switch (presentation.kind) {
     case "markdown":
       return mode === "rendered"
-        ? <MarkdownView source={presentation.text} image={image} />
+        ? <MarkdownView source={presentation.text} image={image} open={open} />
         : <PlainView text={presentation.text} />;
     case "plain":
       return <PlainView text={presentation.text} />;
@@ -219,10 +229,16 @@ type Inbound = { t?: unknown; href?: unknown; srcs?: unknown };
 /**
  * The Markdown page (§10.3). The document is inlined at build time and handed
  * to the WebView as a string, so nothing is ever fetched: every navigation
- * except the initial `about:blank` load is refused, and `http(s)`/`mailto`
- * links are opened by the phone instead.
+ * except the initial `about:blank` load is refused, `http(s)`/`mailto`
+ * links are opened by the phone instead, and a link to a file opens it in a
+ * viewer of its own.
  */
-function MarkdownView({ source, image }: { source: string; image: (src: string) => Promise<string | null> }) {
+function MarkdownView({ source, image, open }: {
+  source: string;
+  image: (src: string) => Promise<string | null>;
+  /** Opens the file a relative link names. */
+  open: (href: string) => void;
+}) {
   const webView = useRef<WebView<object>>(null);
   useEffect(() => log(`markdown mount chars=${source.length}`), [source]);
   const ready = useRef(false);
@@ -276,6 +292,7 @@ function MarkdownView({ source, image }: { source: string; image: (src: string) 
       if (message.t === "link" && typeof message.href === "string") {
         const target = externalLinkTarget(message.href);
         if (target) void Linking.openURL(target).catch(() => {});
+        else open(message.href);
       }
       // The file images the page shows, read one at a time and handed back.
       // Each page render asks again; an image already read is not read again.
@@ -297,7 +314,7 @@ function MarkdownView({ source, image }: { source: string; image: (src: string) 
         })();
       }
     },
-    [image, send],
+    [image, open, send],
   );
 
   const allowNavigation = useCallback((url: string) => {
