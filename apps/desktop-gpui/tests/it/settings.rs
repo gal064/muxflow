@@ -3,12 +3,16 @@
 //! without touching what else the file holds.
 
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     path::{Path, PathBuf},
+    rc::Rc,
     thread::sleep,
     time::{Duration, Instant},
 };
 
 use desktop_core::app_state::{AppStateStore, ThemePreference, load_app_state};
+use desktop_core::update_check::AvailableUpdate;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Role, ScrollDelta, TestAppContext, Window,
     WindowBounds, WindowOptions,
@@ -22,6 +26,7 @@ use muxflow_gpui::{
     settings::{self, Prefs},
     theme::Appearance,
     ui::shell::Shell,
+    update::{self, Updater},
 };
 use serde_json::{Value, json};
 
@@ -212,6 +217,55 @@ fn the_shortcut_and_the_gear_open_settings_with_its_eight_tabs(cx: &mut TestAppC
     press(handle, "escape", cx);
     assert!(!with_window(handle, cx, |window, cx| window.has_active_dialog(cx)));
     open_settings(handle, None, cx);
+}
+
+#[gpui_kit::test]
+fn connection_settings_can_retry_an_app_update_check_and_offer_install(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = open_app(&write_state(dir.path(), json!({})), cx);
+    let checks = Rc::new(RefCell::new(VecDeque::from([
+        Ok(None),
+        Err("offline".into()),
+        Ok(Some(AvailableUpdate {
+            version: "9.9.9".into(),
+            url: "https://github.com/gal064/muxflow/releases/latest".into(),
+        })),
+    ])));
+    cx.update(|cx| {
+        update::start_with(
+            Updater {
+                check: Rc::new(move || {
+                    let result = checks.borrow_mut().pop_front().expect("unexpected check");
+                    Box::pin(async move { result })
+                }),
+                install: Rc::new(|| Box::pin(async { panic!("install must be confirmed") })),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    open_settings(handle, None, cx);
+    let status = |cx: &mut TestAppContext| {
+        with_window(handle, cx, |window, _| {
+            window
+                .find_by_label("App update status")
+                .value()
+                .map(str::to_owned)
+        })
+    };
+    assert_eq!(status(cx).as_deref(), Some("You’re up to date."));
+    click(handle, "settings-check-app-update", cx);
+    assert_eq!(
+        status(cx).as_deref(),
+        Some("Couldn’t check for updates. Try again.")
+    );
+    click(handle, "settings-check-app-update", cx);
+    assert_eq!(status(cx).as_deref(), Some("Version 9.9.9 is available."));
+    with_window(handle, cx, |window, _| {
+        assert_ne!(window.find_by_label("Check again").disabled(), Some(true));
+    });
+    click(handle, "settings-install-app-update", cx);
+    click(handle, "confirmation-cancel", cx);
 }
 
 /// Every checkbox and radio: the tab it is on, its id, how to read it, and its

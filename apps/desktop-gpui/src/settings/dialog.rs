@@ -13,13 +13,14 @@ use gpui_kit::{
     AccessibleAction, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, Orientation, ParentElement, Pixels, Point, Render, Role, ScrollHandle,
     SharedString, Styled, Subscription, Window,
-    accesskit::ActionData,
+    accesskit::{ActionData, Live},
     base::{SliderIndicator, SliderThumb, SliderTrack, TestSupportExt},
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
         button::Button,
         checkbox::Checkbox,
         dialog::DialogFooter,
+        h_flex,
         input::{Input, InputEvent, InputState},
         radio::{Radio, RadioGroup},
         slider::{SliderEvent, SliderState},
@@ -51,7 +52,7 @@ use crate::{
     },
     theme::{
         self,
-        metrics::{TYPE_LABEL, TYPE_SECONDARY, ui},
+        metrics::{RADIUS_PANEL, TYPE_LABEL, TYPE_SECONDARY, ui},
     },
 };
 
@@ -867,6 +868,101 @@ pub fn agent_setup_row(cx: &App) -> impl IntoElement + use<> {
 }
 
 impl SettingsDialog {
+    fn desktop_app_section(&self, cx: &App) -> impl IntoElement + use<> {
+        use crate::update::{self, CheckStatus};
+
+        let palette = theme::palette(cx);
+        let available = update::available(cx);
+        let status = update::check_status(cx);
+        let installing = update::installing(cx);
+        let can_check = update::can_check(cx);
+        let show_install = available.is_some() && (status != CheckStatus::Checking || installing);
+        let check_label = match status {
+            CheckStatus::Checking => "Checking…",
+            CheckStatus::Failed => "Try again",
+            _ if show_install => "Check again",
+            _ => "Check for updates",
+        };
+        let message = if installing {
+            "Installing the update and restarting Muxflow…".into()
+        } else {
+            match (status, available) {
+                (CheckStatus::Failed, Some(update)) => format!(
+                    "Couldn’t check for updates. Version {} was available at the last check.",
+                    update.version
+                ),
+                (CheckStatus::Failed, None) => "Couldn’t check for updates. Try again.".into(),
+                (CheckStatus::Checking, _) => "Checking for the latest version…".into(),
+                (_, Some(update)) => format!("Version {} is available.", update.version),
+                (CheckStatus::Checked, None) => "You’re up to date.".into(),
+                (CheckStatus::Idle, None) => "Check for a newer version.".into(),
+            }
+        };
+
+        v_flex()
+            .gap(ui(4.))
+            .p(ui(12.))
+            .border_1()
+            .border_color(palette.chrome_border)
+            .rounded(ui(RADIUS_PANEL))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Desktop app"))
+            .child(note(format!("Version {}", update::app_version()), cx))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(ui(8.))
+                    .child(
+                        div()
+                            .id("desktop-update-status")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label("App update status")
+                            .aria_value(message.clone())
+                            .a11y_synthetic_children(|tree| {
+                                tree.parent_node().set_live(Live::Polite)
+                            })
+                            .child(note(message, cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(ui(8.))
+                            .when(!installing, |row| {
+                                row.child(dialog::button(
+                                    Button::new("settings-check-app-update")
+                                        .label(check_label)
+                                        .disabled(!can_check)
+                                        .on_click(|_, _, cx| update::check_now(cx)),
+                                    if show_install {
+                                        Action::Plain
+                                    } else {
+                                        Action::Primary
+                                    },
+                                    !can_check,
+                                    &palette,
+                                ))
+                            })
+                            .when(show_install, |row| {
+                                row.child(dialog::button(
+                                    Button::new("settings-install-app-update")
+                                        .label(if installing {
+                                            "Updating…"
+                                        } else {
+                                            "Update and restart"
+                                        })
+                                        .disabled(installing)
+                                        .on_click(|_, window, cx| update::install(window, cx)),
+                                    Action::Primary,
+                                    installing,
+                                    &palette,
+                                ))
+                            }),
+                    ),
+            )
+    }
+
     fn workspace_tab(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let prefs = get(cx).clone();
         let agent_focus = self.agent_command.focus_handle(cx);
@@ -1503,7 +1599,11 @@ impl Render for SettingsDialog {
             }
         }
         let body = match self.tab {
-            Tab::Connection => div().children(self.form.clone()).into_any_element(),
+            Tab::Connection => v_flex()
+                .gap(ui(SETTINGS_ROW_GAP))
+                .child(self.desktop_app_section(cx))
+                .children(self.form.clone())
+                .into_any_element(),
             Tab::Workspace => self.workspace_tab(cx).into_any_element(),
             Tab::Terminal => self.terminal_tab(cx).into_any_element(),
             Tab::Agents => self.agents_tab(cx).into_any_element(),
