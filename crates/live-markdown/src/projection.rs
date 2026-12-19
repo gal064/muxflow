@@ -17,18 +17,25 @@ use markdown::{Constructs, ParseOptions};
 
 use crate::table::{TableLayout, table_layout};
 
-/// The tree as Tauri's parser has it; see [`crate::lists`]. The panics
-/// known in markdown-rs are fixed in `vendor/markdown`; should another one
-/// turn up, the source is drawn as its plain lines rather than taking the app
-/// down, and the next edit that parses goes back to normal.
+/// The tree as Tauri's parser has it, with inline SVG whole; see
+/// [`crate::lists`] and [`crate::svg`]. The panics known in markdown-rs are
+/// fixed in `vendor/markdown`; should another one turn up, the source is
+/// drawn as its plain lines rather than taking the app down, and the next
+/// edit that parses goes back to normal.
 pub fn parse(src: &str) -> Node {
-    parse_with(src, crate::lists::parse)
+    parse_with(src, read)
 }
 
 /// As [`parse`], but `None` where markdown-rs panics: a piece of a text can
 /// panic where the whole parses.
 pub(crate) fn try_parse(src: &str) -> Option<Node> {
-    try_parse_with(src, crate::lists::parse)
+    try_parse_with(src, read)
+}
+
+fn read(src: &str) -> Node {
+    let mut ast = crate::lists::parse(src);
+    crate::svg::join(&mut ast, src);
+    ast
 }
 
 fn parse_with(src: &str, parser: impl FnOnce(&str) -> Node + std::panic::UnwindSafe) -> Node {
@@ -68,13 +75,14 @@ fn quiet_parse_panics() {
     });
 }
 
-/// Each line with text as a raw block, drawn as written, with nothing hidden.
+/// Each line with text as a raw block, drawn as written, with nothing hidden:
+/// a text node, which no block kind claims (an HTML one would be media).
 fn plain_lines(src: &str) -> Node {
     let mut children = Vec::new();
     let mut at = 0;
     for (n, line) in src.split('\n').enumerate() {
         if !line.trim().is_empty() {
-            children.push(Node::Html(mdast::Html {
+            children.push(Node::Text(mdast::Text {
                 value: line.to_string(),
                 position: Some(Position::new(
                     n + 1,
@@ -112,10 +120,15 @@ pub(crate) fn parse_inline(src: &str) -> Node {
     markdown::to_mdast(src, &options).expect("plain markdown cannot fail to parse")
 }
 
-/// The media a top-level block is: a paragraph that is one image and nothing
-/// else.
+/// The media a top-level block is: an HTML block that is not a comment, or a
+/// paragraph that is one image and nothing else.
 pub(crate) fn media(node: &Node) -> Option<Media> {
     match node {
+        Node::Html(html) => {
+            let value = html.value.trim();
+            let comment = value.starts_with("<!--") && value.ends_with("-->");
+            (!comment).then(|| Media::Html(html.value.clone()))
+        }
         Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
             [Node::Image(image)] => Some(Media::Image {
                 src: image.url.clone(),
@@ -234,7 +247,8 @@ pub enum BlockKind {
         rows: Vec<Vec<usize>>,
         aligns: Vec<Align>,
     },
-    /// An image alone in its paragraph: drawn by the host, never edited here. The caret crosses it whole and Backspace or
+    /// An image alone in its paragraph, or a block of HTML: drawn by the
+    /// host, never edited here. The caret crosses it whole and Backspace or
     /// Delete beside it removes it, as a list bullet.
     Media(Media),
     Raw,
@@ -244,6 +258,7 @@ pub enum BlockKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Media {
     Image { src: String, alt: String },
+    Html(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2058,8 +2073,8 @@ mod tests {
     }
 
     #[test]
-    fn an_image_alone_in_its_paragraph_is_media() {
-        let src = "![shot](img/a.png)\n\nend";
+    fn an_image_alone_in_its_paragraph_and_an_html_block_are_media() {
+        let src = "![shot](img/a.png)\n\n<div align=\"center\">\n<b>hi</b>\n</div>\n\nend";
         for caret in [None, Some(0), Some(3), Some(src.len())] {
             let p = at(src, caret);
             let kinds: Vec<_> = p.blocks.iter().map(|b| b.kind.clone()).collect();
@@ -2067,13 +2082,16 @@ mod tests {
                 src: "img/a.png".into(),
                 alt: "shot".into(),
             })));
+            assert!(kinds.contains(&BlockKind::Media(Media::Html(
+                "<div align=\"center\">\n<b>hi</b>\n</div>".into()
+            ))));
         }
     }
 
     #[test]
-    fn html_an_image_in_a_sentence_a_list_or_a_quote_is_not_media() {
+    fn a_comment_an_image_in_a_sentence_a_list_or_a_quote_is_not_media() {
         for src in [
-            "<div>x</div>",
+            "<!-- note -->",
             "see ![a](a.png)",
             "![a](a.png) and text",
             "- ![a](a.png)",

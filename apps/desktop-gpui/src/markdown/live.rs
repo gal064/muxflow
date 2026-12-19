@@ -111,7 +111,7 @@ struct Surface {
     /// Weak: the surface is kept until the document is released.
     document: WeakEntity<Document>,
     view: Entity<LiveView>,
-    /// The document's images, shared with Preview.
+    /// The document's images and HTML pictures, shared with Preview.
     media: Entity<super::media::Media>,
     find: Rc<dyn LiveFind>,
     /// The document revision the view shows.
@@ -138,14 +138,14 @@ impl Surface {
         });
         let drawing = media.clone();
         view.update(cx, |view, _| {
-            view.set_media(Rc::new(move |shown, width, _, cx| {
+            view.set_media(Rc::new(move |shown, width, window, cx| {
                 drawing.update(cx, |media, cx| {
-                    media.element(shown, width, follow.clone(), cx)
+                    media.element(shown, Some(width), None, follow.clone(), window, cx)
                 })
             }))
         });
         let subscriptions = vec![
-            // An image arrived.
+            // A picture arrived.
             cx.observe(&media, |this, _, cx| {
                 this.view.update(cx, |_, cx| cx.notify())
             }),

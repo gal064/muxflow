@@ -13,7 +13,7 @@ pub const SANS: &str = "Inter Variable";
 /// Family name for terminal and code text.
 pub const MONO: &str = "JetBrains Mono";
 
-const FILES: [&[u8]; 10] = [
+pub(crate) const FILES: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),

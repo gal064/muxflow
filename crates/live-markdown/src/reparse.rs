@@ -380,10 +380,25 @@ impl Tree {
             let (a, b) = (at(span(&nodes[i - 1]).end), at(span(&nodes[i]).start));
             src[a..b].matches('\n').count() + usize::from(src[..a].ends_with('\n')) > 1
         };
+        // Whether an `<svg>` left open can take in the node; see `svg::join`.
+        let joins = |n: &Node| {
+            let s = span(n);
+            crate::svg::joins(n, &src[at(s.start)..at(s.end)])
+        };
         let fragment = loop {
             end = end.min(count);
-            // And a blank line on each side: it resets nearly everything.
             let top = children(&self.ast);
+            // An `<svg>` left open above takes in the blocks up to its close,
+            // across the blank lines a window stops at: the window starts at
+            // the first one in the run of blocks it can take in.
+            let mut k = first;
+            while k > 0 && joins(&top[k - 1]) {
+                k -= 1;
+                if crate::svg::opens(&top[k]) {
+                    first = k;
+                }
+            }
+            // And a blank line on each side: it resets nearly everything.
             while first > 0 && !blank(top, first) {
                 first -= 1;
             }
@@ -429,6 +444,15 @@ impl Tree {
                 from as isize - lead.len() as isize,
                 line as isize - 1 - lead_lines,
             );
+            // One left open in the window may take in the blocks after it, up
+            // to the first it cannot.
+            if !to_end && joins(&top[end - 1]) && children(&fragment).iter().any(crate::svg::opens)
+            {
+                end = (end..count)
+                    .find(|&k| !joins(&top[k]))
+                    .map_or(count, |k| k + 1);
+                continue;
+            }
             let nodes = children(self.settled(first..end));
             let new = children(&fragment);
             // What came before a node can change how the next one parses: a
@@ -622,6 +646,38 @@ mod tests {
             &text,
             &[(0, 0, "```\n"), (DOC.len() * 2, DOC.len() * 2, "```\n")],
         );
+    }
+
+    #[test]
+    fn an_svg_across_blank_lines_matches_a_fresh_parse() {
+        let svg = "Intro\n\n<div>\n<svg viewBox=\"0 0 9 9\">\n  <rect/>\n\n  <text>a</text>\n\n      \
+            <g/>\n\n  <rect/>\n</svg>\n</div>\n\nmid\n\n- item\n\n<svg>\n\n<text>b</text>\n\n\
+            ```\n</svg>\n```\n\n<i>x</i>\n\nend\n";
+        for at in 0..=svg.len() {
+            check(svg, &[(at, at, "x"), (at, at + 1, ""), (at, at, "\n\n")]);
+            check(svg, &[(at, at, "</svg>\n\n")]);
+        }
+        for piece in [1, 7, 30] {
+            let mut tree = Tree::build(svg, piece);
+            assert_eq!(tree.ast(), &parse(svg), "{piece} at a time");
+        }
+    }
+
+    #[test]
+    fn an_svg_left_open_above_a_fence_keeps_windows_small() {
+        let text = format!(
+            "<div>\n<svg>\n\n```\ncode\n```\n\n{}",
+            "para\n\n".repeat(500)
+        );
+        let mut doc = Document::new(&text);
+        let mut tree = Tree::new(&text);
+        let at = text.len() - 3;
+        tree.parsed = 0;
+        doc.replace(at..at, "x", at + 1, EditKind::Typing);
+        let change = doc.take_change().unwrap();
+        tree.update(doc.text(), change);
+        assert!(tree.parsed < 100, "{}", tree.parsed);
+        assert_eq!(tree.ast(), &parse(doc.text()));
     }
 
     #[test]

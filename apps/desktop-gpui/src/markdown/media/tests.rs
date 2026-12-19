@@ -92,6 +92,22 @@ fn a_decoded_image_keeps_its_size_and_fits_the_column() {
 }
 
 #[test]
+fn a_tall_picture_is_cut_into_strips_gpui_can_hold() {
+    let picture = html_picture::Picture {
+        rgba: vec![255; 10 * (STRIP_HEIGHT as usize * 2 + 7) * 4],
+        width: 10,
+        height: STRIP_HEIGHT * 2 + 7,
+        links: Vec::new(),
+        missing: Vec::new(),
+    };
+    let drawn = strips(picture, 2.);
+    assert!(!drawn.empty);
+    let heights: Vec<_> = drawn.strips.iter().map(|s| s.size(0).height.0).collect();
+    assert_eq!(heights, [STRIP_HEIGHT as i32, STRIP_HEIGHT as i32, 7]);
+    assert_eq!(drawn.width, 5.);
+}
+
+#[test]
 fn an_svg_draws_at_twice_its_size_and_never_reads_the_files_it_names() {
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="30" height="10">
         <rect width="30" height="10" fill="red"/>
@@ -119,4 +135,22 @@ fn only_files_the_host_serves_as_images_are_read() {
     ] {
         assert!(!is_image_path(path), "{path}");
     }
+}
+
+#[test]
+fn an_svg_file_draws_its_text() {
+    // The app's own faces, so text draws even on a machine with no fonts.
+    for family in [crate::fonts::SANS, crate::fonts::MONO] {
+        assert!(
+            SVG_FONTS
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == family)),
+            "{family}"
+        );
+    }
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 30"><text x="2" y="22" font-size="20">Layer 1</text></svg>"#;
+    let (image, width, height) = rasterize_svg(svg).unwrap();
+    assert_eq!((width, height), (120, 30));
+    let inked = image.pixels().filter(|p| p[3] > 0).count();
+    assert!(inked > 200, "{inked}");
 }

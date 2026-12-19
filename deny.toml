@@ -35,6 +35,21 @@ exceptions = [
   { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
   { crate = "cbindgen", allow = ["MPL-2.0"] },         # GPUI: build-script tool of gpui-pre-apple (macOS)
   { crate = "dwrote", allow = ["MPL-2.0"] },           # GPUI: Windows font backend of zed-font-kit
+  # Blitz's CSS engine (Firefox's Stylo), for HTML blocks in Markdown (html-picture).
+  { crate = "app_units", allow = ["MPL-2.0"] },
+  { crate = "cssparser", allow = ["MPL-2.0"] },
+  { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+  { crate = "dtoa-short", allow = ["MPL-2.0"] },
+  { crate = "selectors", allow = ["MPL-2.0"] },
+  { crate = "stylo", allow = ["MPL-2.0"] },
+  { crate = "stylo_atoms", allow = ["MPL-2.0"] },
+  { crate = "stylo_derive", allow = ["MPL-2.0"] },
+  { crate = "stylo_dom", allow = ["MPL-2.0"] },
+  { crate = "stylo_static_prefs", allow = ["MPL-2.0"] },
+  { crate = "stylo_traits", allow = ["MPL-2.0"] },
+  { crate = "to_shmem", allow = ["MPL-2.0"] },
+  { crate = "to_shmem_derive", allow = ["MPL-2.0"] },
+  { crate = "uluru", allow = ["MPL-2.0"] },
   # Boost Software License 1.0: permissive, pulled in by clipboard-rs on Windows.
   { crate = "clipboard-win", allow = ["BSL-1.0"] },
   { crate = "error-code", allow = ["BSL-1.0"] },

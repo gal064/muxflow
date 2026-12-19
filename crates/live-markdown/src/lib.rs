@@ -11,6 +11,7 @@ pub mod link;
 mod lists;
 pub mod projection;
 pub mod reparse;
+mod svg;
 pub mod table;
 pub mod view;
 

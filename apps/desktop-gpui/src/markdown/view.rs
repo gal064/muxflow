@@ -12,11 +12,15 @@ use gpui_kit::{
     ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
     Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
     Window,
-    base::{TextView, TextViewStyle, text::TextViewState},
+    base::{
+        MarkdownExtensions, MarkdownNode, TextView, TextViewStyle,
+        text::{TextViewState, markdown_ast},
+    },
     canvas, div,
     prelude::FluentBuilder,
     px, relative, rems,
 };
+use live_markdown::projection::Media as Shown;
 use regex::Regex;
 
 use super::link::{self, Target};
@@ -120,7 +124,7 @@ pub struct PreviewView {
     text: Entity<TextViewState>,
     /// The buffer the text view shows.
     shown: Option<gpui_kit::component::input::Rope>,
-    /// The document's images, shared with Live.
+    /// The document's images and HTML pictures, shared with Live.
     media: Entity<Media>,
     /// The images that could not be shown when the text was last set: one
     /// more is drawn as its alt text.
@@ -334,6 +338,7 @@ impl Render for PreviewView {
         let pressed = self.pressed.clone();
         let press = self.pressed.clone();
         let images = self.media.clone();
+        let extensions = html_blocks(&self.media, &origin);
         // `clamp(20px, 4vw, 48px)`.
         let gutter = (window.viewport_size().width * 0.04).clamp(px(20.), px(48.));
         // Tauri's column is a centered 720px child of a full-width scroller, so
@@ -401,6 +406,7 @@ impl Render for PreviewView {
                             media.update(cx, |media, cx| media.preview_image(&src, cx))
                         }))
                     })
+                    .markdown_extensions(extensions)
                     .on_link_click(
                         move |href: &SharedString, event: &ClickEvent, _window, cx| {
                             let pressed = *pressed.lock().expect("the press is never poisoned");
@@ -416,6 +422,34 @@ impl Render for PreviewView {
                     .px(side),
             )
     }
+}
+
+/// A block of HTML, drawn as Live draws it.
+fn html_blocks(media: &Entity<Media>, origin: &Origin) -> MarkdownExtensions {
+    let (media, origin) = (media.clone(), origin.clone());
+    MarkdownExtensions::default()
+        .block_parser(|node, _| match node {
+            markdown_ast::Node::Html(html) if !is_comment(&html.value) => {
+                Some(MarkdownNode::new(HTML_BLOCK, html.value.clone()))
+            }
+            _ => None,
+        })
+        .block_renderer(HTML_BLOCK, move |node, window, cx| {
+            let html = node.data::<String>().cloned().unwrap_or_default();
+            let at = node.source_range().map(|range| range.start);
+            let origin = origin.clone();
+            let follow: media::Follow = Rc::new(move |href, cx| follow(&origin, href, cx));
+            media.update(cx, |media, cx| {
+                media.element(&Shown::Html(html), None, at, follow, window, cx)
+            })
+        })
+}
+
+const HTML_BLOCK: &str = "muxflow-html";
+
+fn is_comment(html: &str) -> bool {
+    let html = html.trim();
+    html.starts_with("<!--") && html.ends_with("-->")
 }
 
 /// The preview of `document`, kept for as long as it is drawn.
