@@ -115,6 +115,8 @@ export interface AgentAdapterDescriptor {
   displayName: string;
   /** §9.3.1: the empty state mentions hook setup when no adapter is wired. */
   hookWiring: AgentHookWiringState;
+  /** Whether the host can run this adapter's conversations as chats. */
+  supportsChat?: boolean;
 }
 
 export interface SessionState {
@@ -368,7 +370,7 @@ export function agentFromProto(record: ProtoAgentRecord): Agent {
 }
 
 function adapterFromProto(descriptor: ProtoAgentAdapterDescriptor): AgentAdapterDescriptor {
-  return { id: descriptor.id, displayName: descriptor.displayName, hookWiring: hookWiringFromProto(descriptor.hookWiring) };
+  return { id: descriptor.id, displayName: descriptor.displayName, hookWiring: hookWiringFromProto(descriptor.hookWiring), supportsChat: descriptor.supportsChat };
 }
 
 function hookWiringFromProto(value: AgentHookWiring): AgentHookWiringState {

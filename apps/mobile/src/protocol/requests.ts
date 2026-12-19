@@ -601,6 +601,24 @@ export function chatTerminalCommands(target: ChatTarget): Request {
   return chat(ChatAction.TERMINAL_COMMANDS, target);
 }
 
+/**
+ * CHAT_ACTION_TO_TERMINAL: ends the chat and starts the agent's own
+ * interactive program in its pane, resumed on the conversation. The pane
+ * becomes a terminal and stops being a chat.
+ */
+export function chatToTerminal(target: ChatTarget): Request {
+  return chat(ChatAction.TO_TERMINAL, target);
+}
+
+/**
+ * CHAT_ACTION_TO_CHAT: starts the agent running in the terminal pane as a
+ * chat, resumed on its conversation. Refused with `chat_agent_not_found`
+ * when the pane runs no agent a chat knows.
+ */
+export function chatToChat(target: ChatTarget): Request {
+  return chat(ChatAction.TO_CHAT, target);
+}
+
 // Session history and snooze (docs/design/chat-plan.md §4), in
 // `Request.history`. The phone lists on open and after every SESSION_HISTORY
 // event; search is local.

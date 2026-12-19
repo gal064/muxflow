@@ -365,6 +365,20 @@ impl ChatProvider for ClaudeProvider {
         }
         arguments
     }
+
+    fn interactive_command(
+        &self,
+        launch: &Launch,
+        arguments: &[String],
+        session: &str,
+    ) -> Vec<String> {
+        let mut argv = launch.program.clone();
+        argv.extend(arguments.iter().cloned());
+        if !session.is_empty() {
+            argv.extend(["--resume".to_owned(), session.to_owned()]);
+        }
+        argv
+    }
 }
 
 /// A control request of the host's, waiting for its answer.

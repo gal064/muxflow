@@ -61,6 +61,15 @@ enum ChatAction {
   // ends, they are answered then, and the request is refused with
   // `chat_turn_busy` or a notice says so. Sent only while a message waits.
   CHAT_ACTION_SEND_NOW = 15;
+  // Ends the chat and starts the agent's own interactive program in its
+  // pane, resumed on the conversation: the pane becomes a terminal again
+  // and stops being a chat, while Chat mode leaves it alone until
+  // CHAT_ACTION_TO_CHAT or the pane closes.
+  CHAT_ACTION_TO_TERMINAL = 16;
+  // Starts the agent running in the terminal pane `pane_id` as a chat,
+  // resumed on the conversation its interactive session is on. Refused
+  // with `chat_agent_not_found` when the pane runs no agent a chat knows.
+  CHAT_ACTION_TO_CHAT = 17;
 }
 
 enum ChatPermissionMode {

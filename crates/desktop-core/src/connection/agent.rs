@@ -280,6 +280,7 @@ fn adapter_descriptor_json(value: &v1::AgentAdapterDescriptor) -> Value {
         "displayName": value.display_name, "supportsLaunch": value.supports_launch,
         "supportsResume": value.supports_resume, "supportsHooks": value.supports_hooks,
         "supportsProcessDetection": value.supports_process_detection,
+        "supportsChat": value.supports_chat,
         "hookConfigPath": value.hook_config_path, "hookEvents": value.hook_events,
         "hookWiring": hook_wiring_name(value.hook_wiring),
         "hookWiringDetail": value.hook_wiring_detail,
@@ -385,6 +386,7 @@ mod tests {
             hook_wiring: v1::AgentHookWiring::Partial.into(),
             hook_wiring_detail: String::new(),
             hook_setup_recommended: true,
+            supports_chat: true,
         };
         let json = adapter_descriptor_json(&value);
         let mut carried: Vec<&str> = json
@@ -404,6 +406,7 @@ mod tests {
                 "hookWiring",
                 "hookWiringDetail",
                 "id",
+                "supportsChat",
                 "supportsHooks",
                 "supportsLaunch",
                 "supportsProcessDetection",
@@ -412,5 +415,6 @@ mod tests {
         );
         assert_eq!(json["hookWiring"], "partial");
         assert_eq!(json["hookSetupRecommended"], true);
+        assert_eq!(json["supportsChat"], true);
     }
 }

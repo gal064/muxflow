@@ -31,6 +31,8 @@ export interface ChatViewProps {
   agent?: { adapterId: string; finished: boolean } | undefined;
   /** Opens the pane's files from the header; absent hides the button. */
   onFiles?: (() => void) | undefined;
+  /** Opens the pane's terminal view from the header; absent hides the button. */
+  onTerminal?: (() => void) | undefined;
   pane: ChatPane | undefined;
   connected: boolean;
   hostLabel: string;
@@ -174,6 +176,7 @@ export function ChatView(props: ChatViewProps) {
         onBack={messages.back}
         onDetails={() => props.onDetails(true)}
         onFiles={props.onFiles}
+        onTerminal={props.onTerminal}
         pane={pane}
         title={title}
       />
