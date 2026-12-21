@@ -90,6 +90,9 @@ pub struct AdapterDescriptor {
     pub hook_wiring_detail: String,
     /// Whether the host says an install would act on this adapter.
     pub hook_setup_recommended: bool,
+    /// Whether the host registers a chat provider for this adapter, and so
+    /// can swap a terminal running it into a chat.
+    pub supports_chat: bool,
 }
 
 impl AdapterDescriptor {
@@ -697,6 +700,7 @@ pub mod fixtures {
             hook_wiring: wiring,
             hook_wiring_detail: String::new(),
             hook_setup_recommended: matches!(wiring, HookWiring::NotWired | HookWiring::Partial),
+            supports_chat: true,
         }
     }
 

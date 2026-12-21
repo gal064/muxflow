@@ -1270,6 +1270,10 @@ message AgentAdapterDescriptor {
   // is what observed the wiring; the desktop had a second copy of the rule,
   // in another language, and the two had already diverged.
   bool hook_setup_recommended = 13;
+  // Whether this host can run the adapter's conversations as chats, because
+  // it registers a chat provider for it. Clients offer the chat view, and the
+  // terminal-to-chat swap, only for adapters this is set on.
+  bool supports_chat = 14;
 }
 
 message AgentRecord {
