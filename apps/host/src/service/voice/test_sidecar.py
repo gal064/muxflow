@@ -39,6 +39,140 @@ class _CancellingProvisioner(_ProgressProvisioner):
             self.cancel.set()
 
 
+def _sine(rate, seconds, amplitude, frequency=997.0):
+    import numpy as np
+
+    return amplitude * np.sin(2.0 * np.pi * frequency * np.arange(int(rate * seconds)) / rate)
+
+
+def _speech_like(rate, seconds, peak):
+    """Noise in syllable-length bursts with gaps: speech's high crest factor, peak-normalized like Piper's output."""
+    import numpy as np
+
+    rng = np.random.default_rng(7)
+    t = np.arange(int(rate * seconds)) / rate
+    envelope = np.clip(np.sin(2.0 * np.pi * 3.0 * t), 0.0, None) ** 3
+    signal = rng.standard_normal(t.size) * envelope
+    return signal * (peak / np.max(np.abs(signal)))
+
+
+def _int16(samples):
+    import numpy as np
+
+    return np.round(samples * 32767.0).astype("<i2").tobytes()
+
+
+def _float(pcm):
+    import numpy as np
+
+    return np.frombuffer(pcm, dtype="<i2").astype(np.float64) / 32768.0
+
+
+class LevelSpeechTests(unittest.TestCase):
+    def test_loudness_matches_the_bs1770_reference_tone(self):
+        # BS.1770: a 997 Hz sine at full scale reads -3.01 LUFS, at any sample rate.
+        for rate in (48_000, 22_050, 16_000):
+            for amplitude_db in (0.0, -20.0):
+                loudness = sidecar.integrated_loudness(_sine(rate, 3.0, 10.0 ** (amplitude_db / 20.0)), rate)
+                self.assertAlmostEqual(loudness, -3.01 + amplitude_db, delta=0.1, msg=f"rate {rate} level {amplitude_db}")
+
+    def test_loudness_weights_low_and_high_tones_like_the_bs1770_filters(self):
+        import cmath
+        import math
+
+        # The standard's own 48 kHz coefficients, evaluated directly: 997 Hz alone
+        # would pass with a broken shelf or high pass, these tones would not.
+        shelf = ((1.53512485958697, -2.69169618940638, 1.19839281085285), (1.0, -1.69065929318241, 0.73248077421585))
+        high_pass = ((1.0, -2.0, 1.0), (1.0, -1.99004745483398, 0.99007225036621))
+        rate = 48_000
+        for frequency in (30.0, 100.0, 6_000.0):
+            z = cmath.exp(-2j * math.pi * frequency / rate)
+            weight = 1.0
+            for b, a in (shelf, high_pass):
+                weight *= abs((b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z))
+            expected = -0.691 + 10.0 * math.log10(0.5 * weight * weight)
+            loudness = sidecar.integrated_loudness(_sine(rate, 3.0, 1.0, frequency), rate)
+            self.assertAlmostEqual(loudness, expected, delta=0.1, msg=f"{frequency} Hz")
+
+    def test_loudness_gates_out_silence_and_quiet_gaps(self):
+        import numpy as np
+
+        rate = 22_050
+        self.assertIsNone(sidecar.integrated_loudness(np.zeros(rate * 2), rate))
+        tone = _sine(rate, 2.0, 0.1)
+        with_gap = np.concatenate((tone, np.zeros(rate * 4)))
+        # Ungated, the gap would read 4.8 dB quieter; only blocks straddling its edge count.
+        self.assertAlmostEqual(sidecar.integrated_loudness(with_gap, rate), sidecar.integrated_loudness(tone, rate), delta=0.5)
+
+    def test_speech_is_raised_to_the_target_with_peaks_under_the_ceiling(self):
+        import numpy as np
+
+        rate = 22_050
+        source = _speech_like(rate, 6.0, peak=1.0)
+        self.assertLess(sidecar.integrated_loudness(source, rate), sidecar.SPEECH_TARGET_LUFS - 2.0)
+        levelled = _float(sidecar.level_speech(_int16(source), rate))
+        self.assertEqual(levelled.size, source.size)
+        # Noise this peaky saturates the limiter short of the target (Piper's speech reaches it).
+        self.assertAlmostEqual(sidecar.integrated_loudness(levelled, rate), sidecar.SPEECH_TARGET_LUFS, delta=1.0)
+        ceiling = 10.0 ** (sidecar.SPEECH_CEILING_DBFS / 20.0)
+        self.assertLessEqual(np.max(np.abs(levelled)), ceiling + 1.0 / 32768.0)
+        self.assertGreater(np.max(np.abs(levelled)), ceiling * 0.99)
+
+    def test_levelling_stops_when_the_limiter_takes_back_the_gain(self):
+        import numpy as np
+
+        # A reply of a word or two: whatever the gain, the limiter brings it
+        # back down. More gain would only squash it, so the first try stands.
+        rate = 22_050
+        tries = []
+
+        def saturated(samples, _rate, _ceiling):
+            tries.append(np.max(np.abs(samples)))
+            return np.full_like(samples, 0.1 / np.max(np.abs(samples)))
+
+        real = sidecar.limiter_gain
+        sidecar.limiter_gain = saturated
+        try:
+            sidecar.level_speech(_int16(_sine(rate, 1.0, 0.1)), rate)
+        finally:
+            sidecar.limiter_gain = real
+        self.assertEqual(len(tries), 1)
+
+    def test_loud_input_is_lowered_to_the_target(self):
+        rate = 22_050
+        levelled = _float(sidecar.level_speech(_int16(_sine(rate, 2.0, 0.8)), rate))
+        self.assertAlmostEqual(sidecar.integrated_loudness(levelled, rate), sidecar.SPEECH_TARGET_LUFS, delta=0.2)
+
+    def test_the_limiter_leaves_quiet_passages_alone(self):
+        import numpy as np
+
+        rate = 22_050
+        quiet = _sine(rate, 1.0, 0.2)
+        burst = _sine(rate, 0.05, 2.0)
+        signal = np.concatenate((quiet, burst, quiet))
+        limited = signal * sidecar.limiter_gain(signal, rate, 0.9)
+        self.assertLessEqual(np.max(np.abs(limited)), 0.9 + 1e-9)
+        # Beyond the hold and look-ahead around the burst, nothing is touched.
+        margin = int(rate * (sidecar.LIMITER_HOLD_SECONDS + sidecar.LIMITER_LOOKAHEAD_SECONDS)) + 1
+        np.testing.assert_allclose(limited[: quiet.size - margin], signal[: quiet.size - margin], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(limited[-(quiet.size - margin) :], signal[-(quiet.size - margin) :], rtol=0, atol=1e-12)
+
+    def test_silence_and_clips_shorter_than_a_block_are_handled(self):
+        rate = 22_050
+        silence = bytes(rate * 2)
+        self.assertEqual(sidecar.level_speech(silence, rate), silence)
+        short = _float(sidecar.level_speech(_int16(_sine(rate, 0.2, 0.1)), rate))
+        self.assertAlmostEqual(sidecar.integrated_loudness(short, rate), sidecar.SPEECH_TARGET_LUFS, delta=0.5)
+
+    def test_near_silence_is_raised_no_more_than_the_gain_cap(self):
+        import numpy as np
+
+        rate = 22_050
+        faint = _sine(rate, 2.0, 0.001)
+        levelled = _float(sidecar.level_speech(_int16(faint), rate))
+        self.assertAlmostEqual(np.max(np.abs(levelled)) / 0.001, 10.0 ** (sidecar.SPEECH_MAX_GAIN_DB / 20.0), delta=0.2)
+
+
 class SidecarTests(unittest.TestCase):
     def test_recognizer_keeps_one_english_session_warm(self):
         calls = []
@@ -174,15 +308,18 @@ class SidecarTests(unittest.TestCase):
             else:
                 sys.modules["transcribe_cpp"] = previous
 
-    def test_speaker_loads_the_voice_once_and_encodes_one_mp3(self):
+    def test_speaker_loads_the_voice_once_and_encodes_one_levelled_mp3(self):
         calls = []
+        pcm = _int16(_speech_like(22_050, 2.0, peak=1.0))
+        levelled = sidecar.level_speech(pcm, 22_050)
+        self.assertNotEqual(levelled, pcm)
 
         class FakeVoice:
             config = types.SimpleNamespace(sample_rate=22_050)
 
             def synthesize(self, text):
                 calls.append(("synthesize", text))
-                return [types.SimpleNamespace(audio_int16_bytes=b"\x01\x00"), types.SimpleNamespace(audio_int16_bytes=b"\x02\x00")]
+                return [types.SimpleNamespace(audio_int16_bytes=half) for half in (pcm[: len(pcm) // 2], pcm[len(pcm) // 2 :])]
 
         class FakePiperVoice:
             @staticmethod
@@ -236,7 +373,7 @@ class SidecarTests(unittest.TestCase):
                         ("load", voice.name),
                         ("synthesize", "Hello there."),
                         ("encoder", {"bit_rate": 16, "in_sample_rate": 22_050, "channels": 1, "quality": 5}),
-                        ("encode", b"\x01\x00\x02\x00"),
+                        ("encode", levelled),
                     ],
                 )
         finally:

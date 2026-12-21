@@ -1528,3 +1528,23 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   recognizer runtime they are installed on the host by uv at run time and
   never linked into or shipped with Muxflow. The voice is CC-BY-NC-SA-4.0,
   credited in `docs/third-party.md`.
+
+## Voice replies are levelled to music loudness (2026-12-21)
+
+- **Replies are levelled to -14 LUFS.** Piper only peak-normalizes each
+  sentence, which left a reply at -16 to -19 LUFS (about -19 as the phone
+  decoded it). The phone plays it on the media volume, the same as music, and
+  streaming services play music at about -14 LUFS, so a reply was quieter than
+  music at the same volume. The target applies before the 16 kbps MP3 encode,
+  whose low-pass takes about 1 LU more: decoded replies measure -14.5 to -16.
+- **The sidecar levels before it encodes** (`level_speech` in `sidecar.py`):
+  BS.1770 gated loudness with K-weighting, then a look-ahead peak limiter
+  (5 ms ramp, 50 ms hold) with its ceiling at -1 dBFS for the MP3 encode.
+  Limiting takes back part of the gain, so the gain is found by secant steps;
+  Piper's speech needs about 8 dB, and the gain is capped at 12 dB. The search
+  stops once a step gains less than 0.25 dB per dB, so a reply of a word or two
+  is not squashed for nothing. Even so, multi-sentence replies get 8 to 11 dB of
+  peak limiting, so a louder target needs a listen first. No new wheel: numpy already came with the voice runtime, and the
+  sidecar now pins it (`NUMPY_PIN`).
+- **Not on the phone.** Raising the player's volume cannot go above full
+  scale, and the voice is the same for every reply, so the host owns it.
