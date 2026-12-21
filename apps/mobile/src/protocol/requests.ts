@@ -288,10 +288,15 @@ export function listDirectory(
   });
 }
 
-export function openFileStream(operationId: string, target: RootedPath, expectedServerIdentity: string): Request {
+export function openFileStream(operationId: string, target: RootedPath, expectedServerIdentity: string, maxTextBytes = 0, maxPreviewBytes = 0): Request {
   return create(RequestSchema, {
     operation: Operation.OPEN_FILE_STREAM,
     file: create(FileServiceRequestSchema, {
+      // The host streams these back to back. At 128 kbps each frame
+      // takes ~4 s, so a progressing download stays inside the idle timer.
+      chunkBytes: 64 * 1024,
+      maxTextBytes,
+      maxPreviewBytes,
       operationId,
       root: target.root,
       rootToken: target.rootToken,
@@ -321,15 +326,15 @@ export function gitBranchSummary(
 ): Request {
   return create(RequestSchema, {
     operation: Operation.GIT_BRANCH_SUMMARY,
-    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, summaryBase }),
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, summaryBase, compact: true }),
   });
 }
 
-/** GIT_BRANCHES: the local branches and the current one, in `Response.git.branches`. */
+/** GIT_BRANCHES: the current branch, in `Response.git.branches`. */
 export function gitBranches(operationId: string, root: string, rootToken: string, expectedServerIdentity: string): Request {
   return create(RequestSchema, {
     operation: Operation.GIT_BRANCHES,
-    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity }),
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, compact: true }),
   });
 }
 
@@ -357,7 +362,7 @@ export function gitDiff(
 ): Request {
   return create(RequestSchema, {
     operation: Operation.GIT_DIFF,
-    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget }),
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget, compact: true }),
   });
 }
 
@@ -414,7 +419,14 @@ export function commitTerminalUpload(transferId: string, totalBytes: bigint, bla
   });
 }
 
-/** CANCEL_TERMINAL_UPLOAD: removes the partial. An upload the host no longer holds is not an error. */
+/** Look up a published upload after losing the commit reply. */
+export function reconcileTerminalUpload(transferId: string): Request {
+  return create(RequestSchema, {
+    operation: Operation.RECONCILE_TERMINAL_UPLOAD,
+    file: create(FileServiceRequestSchema, { operationId: transferId, transferId }),
+  });
+}
+
 export function cancelTerminalUpload(transferId: string): Request {
   return create(RequestSchema, {
     operation: Operation.CANCEL_TERMINAL_UPLOAD,

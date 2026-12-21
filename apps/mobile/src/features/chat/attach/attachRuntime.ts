@@ -45,7 +45,7 @@ let shown = 0;
 /** The images of the chat in `paneId`, read through the app's connections. */
 export function chatImages(paneId: string): ChatImages {
   return {
-    async load(hostPath) {
+    async load(hostPath, signal) {
       const control = getConnection();
       const session = sessionStore.getState();
       const pane = session.panes[paneId];
@@ -55,6 +55,7 @@ export function chatImages(paneId: string): ChatImages {
         { control, openBulk: openBulkConnection },
         { pane, serverIdentity: session.serverIdentity, topologyGeneration: session.topologyGeneration },
         hostPath,
+        signal,
       );
       // React Native draws an image from a file, not from bytes. A name of
       // its own each time: the image cache goes by the URI.

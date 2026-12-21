@@ -34,14 +34,7 @@ pub(super) async fn handle(
     // be a slow one. The heartbeat proves liveness to the desktop's inactivity
     // watchdog while it runs, and the read itself observes cancellation.
     let opened = super::filesystem_dispatch::await_file_task(
-        tokio::task::spawn_blocking(move || {
-            service.open_file_stream_authorized(
-                &work.root,
-                &work.root_token,
-                &work.path,
-                &open_cancellation,
-            )
-        }),
+        tokio::task::spawn_blocking(move || service.open_file_request(&work, &open_cancellation)),
         control_tx,
         &file.operation_id,
     )

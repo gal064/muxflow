@@ -998,6 +998,26 @@ describe("TerminalController sizing takes (D6)", () => {
     return ops;
   }
 
+  it("hides Android output without auto-revealing it, then attaches on return", async () => {
+    const fg = fakeForeground();
+    const h = await seeded({ foreground: { ...fg.dep, hideTerminal: true } });
+    const t = h.transport();
+    fg.set(false);
+    expect(h.store.getState().focusedPaneId).toBeUndefined();
+    expect(await answerAll(t)).toEqual([Operation.YIELD_TERMINAL_SIZING, Operation.SET_TERMINAL_VISIBILITY]);
+    t.feed(hostEnvelope({ case: "event", value: create(HostEventSchema, {
+      kind: EventKind.PANE_RESOURCE, paneResource: { paneId: "%1", requiresSeed: true },
+    }) }, { sequence: 2n }));
+    t.feed(hostEnvelope({ case: "event", value: create(HostEventSchema, {
+      kind: EventKind.TERMINAL_RESNAPSHOT_REQUIRED, scope: "%1",
+    }) }, { sequence: 3n }));
+    expect(await answerAll(t)).toEqual([]);
+    fg.set(true);
+    expect(h.store.getState().focusedPaneId).toBe("%1");
+    expect(await answerAll(t)).toEqual([Operation.RESIZE_TERMINAL_WINDOW]);
+    expect(await answerAll(t)).toEqual([Operation.ATTACH_TERMINAL, Operation.REQUEST_TERMINAL_SEED]);
+  });
+
   it("a reconnect in the background sends nothing; the return to the foreground runs step 1", async () => {
     const foreground = fakeForeground();
     const h = await seeded({ foreground: foreground.dep });

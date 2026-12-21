@@ -121,7 +121,9 @@ Facts about the host side the engineer must not re-derive (read
   the desktop asks the host to deflate its side of the connection
   (`ClientHello.accept_stream_compression`). The phone reproduces the
   keepalive (15 s, 3 misses) and the connect timeout through sshj settings,
-  and still asks sshj for compression.
+  and still asks sshj for compression. Both phone platforms also request
+  host DEFLATE on control connections. The plain ServerHello selects the
+  decoder for subsequent bytes, including any in the same transport read.
 - The helper must already be installed by the desktop. The phone does not
   install it.
 - The executable stays at `$HOME/.local/bin/muxflow-host`. Its one production
@@ -500,7 +502,7 @@ Event handling by `HostEvent.kind`:
 | `TERMINAL_OUTPUT` | deliver to that terminal as **output**. Charge credit. |
 | `TERMINAL_EXIT` | `event.scope` is a **session id** (`"$N"`): the host's only emitter is `service.rs::reconcile_terminal_clients_locked`, when that session's control client failed. Mark every open terminal of that session as exited; show the banner in §9.5. |
 | `TERMINAL_FLOW_PAUSED`, `TERMINAL_FLOW_STALLED` | ignore in v1 (the host recovers by itself; a stalled pane shows nothing until re-attached). |
-| `TERMINAL_RESNAPSHOT_REQUIRED` | send `OPERATION_REQUEST_TERMINAL_SEED` for the pane in `event.scope` (§7.5). |
+| `TERMINAL_RESNAPSHOT_REQUIRED` | send `OPERATION_REQUEST_TERMINAL_SEED` only if the pane in `event.scope` is focused (§7.5). |
 | `PANE_RESOURCE` | if `paneResource.requiresSeed` and that pane is `focusedPaneId` → send `OPERATION_REQUEST_TERMINAL_SEED`. Otherwise ignore. Charge credit (§7.7): the host charges the recovery bytes a visibility change admits on this event. Note that `REQUEST_TERMINAL_SEED` is itself a reveal (`terminal.rs::request_seed_for_render` forces the pane visible), which is why §7.6 step 4 clears `focusedPaneId` before hiding. |
 | `TERMINAL_SEED_DIAGNOSTIC` | log `event.detail`. |
 | `AGENT_STATE` | apply `event.agent` (§8.2), run the notification decision (§13). |
@@ -517,7 +519,7 @@ reconnect.
 All requests are `Envelope{ requestId, request: {...} }`. The client keeps a
 map `requestId → { resolve, reject, timeoutHandle }`; a `response` frame
 with a matching id settles it. Timeout is 20 s for everything except file
-streams (60 s). A missed deadline fails only its request; the lane is torn
+streams (60 s of inactivity, renewed on the matching header and advancing chunks). A missed deadline fails only its request; the lane is torn
 down (and §7.2 reconnects) only after three unanswered requests in a row
 *and* 15 s without any answer — a slow link answers late, a stalled lane
 never (desktop `connection.rs`, `docs/bugs/slow-link.md`). A `stale_topology`
@@ -616,7 +618,9 @@ For one pane displayed on the Terminal screen (§9.5):
    foreground. The host emits a `TERMINAL_RESNAPSHOT_REQUIRED` or a new seed;
    handle as §7.4.
 7. On unmount or app inactivity, send `YIELD_TERMINAL_SIZING` so tmux ignores
-   the phone's selected sizing client while the connection stays attached.
+   the phone's selected sizing client. Android clears focus and hides the
+   terminal while backgrounded, leaving notifications connected. Returning
+   to the foreground restores focus and runs step 1.
    The laptop takes the size on its next
    interaction (D6). While mounted, an input sent when the topology shows the
    pane's window at another size than the one last sent re-sends that size
@@ -1604,9 +1608,11 @@ the same SSH session and handshakes it as a bulk lane
   (a reconnect of the control lane changes the epoch, so the bulk lane is
   re-dialled with the new binding).
 
-The phone caps what it will read: if `header.totalBytes > 2 * 1024 * 1024`,
-do not read the body — treat it as `TOO_LARGE` locally (still consume
-frames until the response arrives so the request id settles).
+The phone requests 64 KiB chunks and a 2 MiB text limit. The host sends
+classification and metadata alone above the viewer's limits. Images and
+PDFs allow 25 MiB, reduced to 8 MiB for Markdown images. The page requests
+nearby images one at a time. Leaving a file or directory cancels pending
+reads. The client checks limits again before displaying any body.
 
 ### 11.2 Active root
 

@@ -3,6 +3,7 @@
 // `Transport` so it runs unchanged over the SSH module, an in-memory pipe, or
 // a child process.
 
+import { Inflate } from "fflate";
 import { create } from "@bufbuild/protobuf";
 import { decodeTopologyNotification } from "@muxflow/terminal-interactions";
 import { OutputCreditLedger } from "./credit";
@@ -14,6 +15,7 @@ import {
   EnvelopeSchema,
   EventKind,
   Priority,
+  StreamCompression,
   TerminalOutputAckSchema,
   type Envelope,
   type FileStreamFrame,
@@ -198,6 +200,7 @@ interface Attempt {
   token: number;
   transport: Transport;
   accumulator: FrameAccumulator;
+  inflate?: Inflate;
   phase: Phase;
   buffered: Envelope[];
   hello?: ServerHello;
@@ -298,22 +301,26 @@ export class HostConnection {
     const requestId = attempt.nextRequestId++;
     const timeoutMs = options.timeoutMs ?? (options.onFileStream ? this.fileStreamTimeoutMs : this.requestTimeoutMs);
     // The same connection owns both frames. A late abort must never cancel a request on its replacement.
-    const cancel = () => {
-      const pending = attempt.pending.get(requestId);
-      if (!pending) return;
-      attempt.pending.delete(requestId);
-      clearTimeout(pending.timer);
-      pending.reject(new Error("Request cancelled."));
+    const sendCancel = () => {
       try {
         this.send(attempt, envelope(attempt.nextRequestId++, { case: "cancel", value: create(CancelSchema, { targetRequestId: requestId }) }));
       } catch {
         // Local cancellation already settled it. Connection teardown handles a failed transport.
       }
     };
+    const cancel = () => {
+      const pending = attempt.pending.get(requestId);
+      if (!pending) return;
+      attempt.pending.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.reject(new Error("Request cancelled."));
+      sendCancel();
+    };
     const result = new Promise<Response>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const expire = () => {
         attempt.pending.delete(requestId);
         reject(new RequestTimeoutError(requestId));
+        if (options.onFileStream) sendCancel();
         // A missed deadline is never replayed (the host may still complete
         // it), but on its own it only fails this request. The lane is dropped
         // once the host has stopped answering altogether: three misses in a
@@ -327,19 +334,33 @@ export class HostConnection {
         } else {
           this.log(`request.late requestId=${requestId} unanswered=${attempt.unansweredRequests} silenceMs=${silence}`);
         }
-      }, timeoutMs);
-      attempt.pending.set(requestId, {
+      };
+      let received = 0n;
+      let headerSeen = false;
+      const stream = options.onFileStream;
+      const pending: PendingRequest = {
         resolve,
         reject,
-        timer,
-        onFileStream: options.onFileStream,
+        timer: setTimeout(expire, timeoutMs),
+        onFileStream: stream && ((frame) => {
+          // A file deadline measures inactivity on this operation. Unrelated
+          // traffic and repeated chunks cannot keep a stalled read alive.
+          if (frame.header ? !headerSeen : headerSeen && frame.offset === received && frame.data.length > 0) {
+            headerSeen = true;
+            received += BigInt(frame.data.length);
+            clearTimeout(pending.timer);
+            pending.timer = setTimeout(expire, timeoutMs);
+          }
+          stream(frame);
+        }),
         operationId: request.file?.operationId || undefined,
-      });
+      };
+      attempt.pending.set(requestId, pending);
       signal?.addEventListener("abort", cancel);
       try {
         this.send(attempt, envelope(requestId, { case: "request", value: request }));
       } catch (error) {
-        clearTimeout(timer);
+        clearTimeout(pending.timer);
         attempt.pending.delete(requestId);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
@@ -421,6 +442,7 @@ export class HostConnection {
     const bulk = this.options.bulk;
     const hello = create(ClientHelloSchema, {
       bulkConnection: bulk !== undefined,
+      acceptStreamCompression: bulk ? StreamCompression.NONE : StreamCompression.DEFLATE,
       expectedServerIdentity: bulk?.expectedServerIdentity ?? "",
       connectionEpoch: attempt.connectionEpoch,
     });
@@ -436,16 +458,31 @@ export class HostConnection {
 
   private onData(attempt: Attempt, chunk: Uint8Array): void {
     try {
-      attempt.accumulator.push(chunk);
-      for (;;) {
-        const frame = attempt.accumulator.nextFrame();
-        if (!frame) break;
-        this.onFrame(attempt, frame);
-        if (this.attempt !== attempt) break;
+      if (!attempt.inflate) {
+        this.decodeFrames(attempt, chunk);
+        if (!attempt.inflate) return;
+        chunk = attempt.accumulator.takeRemaining();
+      }
+      // Bound transient output even for highly compressible data. Decode and
+      // enforce the frame limit between slices of the continuous stream.
+      const inflate: Inflate = attempt.inflate;
+      for (let i = 0; i < chunk.length && this.attempt === attempt; i += 1024) {
+        inflate.push(chunk.subarray(i, i + 1024));
       }
     } catch (error) {
       this.log(`protocol.error ${error instanceof Error ? error.message : String(error)}`);
       this.reconnectNow(attempt, "protocol error");
+    }
+  }
+
+  private decodeFrames(attempt: Attempt, chunk: Uint8Array): void {
+    attempt.accumulator.push(chunk);
+    while (this.attempt === attempt) {
+      const frame = attempt.accumulator.nextFrame();
+      if (!frame) return;
+      this.onFrame(attempt, frame);
+      // Only ServerHello is plain. The same read can contain compressed bytes.
+      if (frame.payload.case === "serverHello" && attempt.inflate) return;
     }
   }
 
@@ -490,6 +527,13 @@ export class HostConnection {
     if (!bulk && (hello.terminalOutputWindowBytes === 0n || hello.terminalOutputWindowRecords === 0)) {
       this.fail(attempt, "failed", "host terminal output credit requires a bounded window");
       return;
+    }
+    if (hello.streamCompression !== StreamCompression.NONE) {
+      if (bulk || hello.streamCompression !== StreamCompression.DEFLATE) {
+        this.fail(attempt, "failed", "Unexpected host compression");
+        return;
+      }
+      attempt.inflate = new Inflate((bytes) => this.decodeFrames(attempt, bytes));
     }
     attempt.hello = hello;
     this.log(`handshake.ok helper=${hello.helperVersion} build=${hello.helperBuildDigest.slice(0, 12) || "unknown"}`);
@@ -681,7 +725,8 @@ export class HostConnection {
       case EventKind.TERMINAL_FLOW_STALLED:
         break;
       case EventKind.TERMINAL_RESNAPSHOT_REQUIRED:
-        this.requestSeed(event.scope);
+        // A seed also makes the pane visible, even after a background hide.
+        if (store.getState().focusedPaneId === event.scope) this.requestSeed(event.scope);
         break;
       case EventKind.PANE_RESOURCE: {
         const resource = event.paneResource;

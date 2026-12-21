@@ -99,6 +99,7 @@ pub async fn git_request(
         confirmation_token: command.confirmation_token,
         commit_message: command.commit_message,
         commit_all: command.commit_all,
+        compact: false,
         watch_id: command.watch_id,
         branch: command.branch,
         summary_base: summary_base_from_name(&command.summary_base)?.into(),

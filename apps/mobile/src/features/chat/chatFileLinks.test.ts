@@ -12,8 +12,8 @@ function deferred() {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("chat file links", () => {
-  it("asks about each path once, four at a time as the desktop does, and tells who is drawing it", async () => {
-    expect(PROBES_AT_ONCE).toBe(4);
+  it("asks about each path once, in bounded groups, and tells who is drawing it", async () => {
+    expect(PROBES_AT_ONCE).toBe(8);
     const answers = new Map<string, ReturnType<typeof deferred>>();
     const probe = vi.fn((path: string) => {
       const answer = deferred();
@@ -23,21 +23,22 @@ describe("chat file links", () => {
     const links = new ChatFileLinks(probe, vi.fn(), vi.fn());
     const changed = vi.fn();
     links.subscribe("src/b.rs", changed);
-    for (const name of ["a", "b", "c", "d", "e", "f", "a"]) links.ask(`src/${name}.rs`);
+    const paths = [..."abcdefghij"].map((name) => `src/${name}.rs`);
+    for (const path of [...paths, "src/a.rs"]) links.ask(path);
     const asked = () => probe.mock.calls.map(([path]) => path);
-    expect(asked()).toEqual(["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]);
-    expect(links.get("src/e.rs")).toBe("pending");
+    expect(asked()).toEqual(paths.slice(0, 8));
+    expect(links.get("src/i.rs")).toBe("pending");
     // An answer out of order links its own path and lets the next one go.
     answers.get("src/b.rs")!.settle("exists");
     await flush();
     expect(links.get("src/b.rs")).toBe("exists");
     expect(links.get("src/a.rs")).toBe("pending");
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(asked()).toEqual(["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"]);
+    expect(asked()).toEqual(paths.slice(0, 9));
     answers.get("src/a.rs")!.settle("missing");
     await flush();
     expect(links.get("src/a.rs")).toBe("missing");
-    expect(asked()).toHaveLength(6);
+    expect(asked()).toEqual(paths);
   });
 
   it("opens an edit's changes through its own opener, and a later tap stands instead", () => {

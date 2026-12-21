@@ -10,7 +10,7 @@
 //   RN → page   { t: "render", source }   render Markdown into the body
 //   page → RN   { t: "ready" }            the page is listening
 //   page → RN   { t: "link", href }       a link was tapped; RN decides
-//   page → RN   { t: "images", srcs }     file images the page shows, as written
+//   page → RN   { t: "image", src }       first nearby file, or null to cancel
 //   RN → page   { t: "image", src, url }  one of them as a `data:` URL, or
 //                                         `null` to show its alt text
 
@@ -22,7 +22,7 @@ declare global {
   }
 }
 
-type Outbound = { t: "ready" } | { t: "link"; href: string } | { t: "images"; srcs: string[] };
+type Outbound = { t: "ready" } | { t: "link"; href: string } | { t: "image"; src: string | null };
 
 function post(message: Outbound): void {
   window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -31,6 +31,24 @@ function post(message: Outbound): void {
 // The app sends the document more than once, in case one is lost; drawing it
 // again would read its images again.
 let shown: string | undefined;
+let observer: IntersectionObserver | undefined;
+const nearby = new Set<Element>();
+let loading: string | undefined;
+
+// Keep one request while any copy of that image is nearby. A new source
+// replaces the previous read, and an empty viewport cancels it.
+function readNext(): void {
+  let next: string | undefined;
+  for (const image of nearby) {
+    const src = image.getAttribute(FILE_IMAGE_ATTRIBUTE);
+    if (!src) continue;
+    if (src === loading) return;
+    next ??= src;
+  }
+  if (next === loading) return;
+  loading = next;
+  post({ t: "image", src: next ?? null });
+}
 
 function render(source: string): void {
   const article = document.getElementById("content");
@@ -38,9 +56,18 @@ function render(source: string): void {
   shown = source;
   article.innerHTML = renderSafeMarkdown(source);
   window.scrollTo(0, 0);
-  const srcs = new Set(fileImages().map((image) => image.getAttribute(FILE_IMAGE_ATTRIBUTE) ?? ""));
-  srcs.delete("");
-  if (srcs.size) post({ t: "images", srcs: [...srcs] });
+  observer?.disconnect();
+  nearby.clear();
+  loading = undefined;
+  observer = new IntersectionObserver((entries, current) => {
+    if (current !== observer) return;
+    for (const entry of entries) {
+      if (entry.isIntersecting) nearby.add(entry.target);
+      else nearby.delete(entry.target);
+    }
+    readNext();
+  }, { rootMargin: "240px 0px" });
+  for (const image of fileImages()) observer.observe(image);
 }
 
 function fileImages(): HTMLImageElement[] {
@@ -51,9 +78,15 @@ function fileImages(): HTMLImageElement[] {
 function showImage(src: string, url: unknown): void {
   for (const image of fileImages()) {
     if (image.getAttribute(FILE_IMAGE_ATTRIBUTE) !== src) continue;
+    observer?.unobserve(image);
+    nearby.delete(image);
     image.removeAttribute(FILE_IMAGE_ATTRIBUTE);
     if (typeof url === "string" && url.startsWith("data:image/")) image.src = url;
     else image.replaceWith(document.createTextNode(image.getAttribute("alt") ?? ""));
+  }
+  if (loading === src) {
+    loading = undefined;
+    readNext();
   }
 }
 

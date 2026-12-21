@@ -41,7 +41,7 @@ export function useDirectory(paneId: string, path?: string | undefined): Directo
   const [listedPath, setListedPath] = useState(path);
   const revision = useStore(filesStore, (state) => (listedPath === undefined ? 0 : (state.directoryRevisions[listedPath] ?? 0)));
   const rootToken = useStore(filesStore, (state) => state.roots[paneId]?.rootToken ?? "");
-  const attempt = useRef(0);
+  const attempt = useRef<AbortController | undefined>(undefined);
   const focused = useRef(false);
   /**
    * What the host had told us about this directory when it was last listed.
@@ -51,31 +51,34 @@ export function useDirectory(paneId: string, path?: string | undefined): Directo
   const applied = useRef(`${rootToken}:${revision}`);
 
   const load = useCallback(async () => {
-    const token = ++attempt.current;
+    attempt.current?.abort();
+    const controller = new AbortController();
+    attempt.current = controller;
+    const { signal } = controller;
     const connection = getConnection();
     if (!connection || connectionState !== "connected") {
       // The global connection strip (§9) says why; this screen just waits.
       setView((previous) => (previous.status === "loading" ? previous : { status: "loading" }));
       return;
     }
-    const request = connection.request.bind(connection);
+    const request = (query: Parameters<typeof connection.request>[0]) => connection.request(query, { signal });
     const identity = connection.serverIdentity;
     try {
       const known = filesStore.getState().roots[paneId];
       const root = await resolveRoot(request, paneId, identity, known);
-      if (token !== attempt.current) return;
+      if (signal.aborted) return;
       filesStore.getState().setRoot(root);
       // Before the await: `setRoot` notifies subscribers, so the effect below
       // sees the new token while the listing is still in flight and would
       // otherwise start the whole visit again.
       applied.current = signature(paneId, path ?? root.root);
       const listing = await fetchDirectory(request, rooted(root, path ?? root.root), identity);
-      if (token !== attempt.current) return;
+      if (signal.aborted) return;
       setListedPath(listing.path);
       applied.current = signature(paneId, listing.path);
       setView({ status: "ready", root, listing });
     } catch (error) {
-      if (token !== attempt.current) return;
+      if (signal.aborted) return;
       setView({ status: "error", message: FILES_COPY.error(displayMessageFor(error)) });
     }
   }, [connectionState, paneId, path]);
@@ -88,6 +91,7 @@ export function useDirectory(paneId: string, path?: string | undefined): Directo
       void load();
       return () => {
         focused.current = false;
+        attempt.current?.abort();
       };
     }, [load]),
   );

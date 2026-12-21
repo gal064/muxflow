@@ -23,6 +23,7 @@ pub(crate) struct FileStreamBody {
     header: v1::FileStreamHeader,
     content: Vec<u8>,
     digest: String,
+    chunk_bytes: usize,
 }
 
 impl FileStreamBody {
@@ -44,9 +45,9 @@ impl FileStreamBody {
     /// or ineligible open is exactly one header frame and its response.
     pub(crate) fn chunks(&self) -> impl Iterator<Item = (u64, &[u8])> {
         self.content
-            .chunks(MAX_TRANSFER_CHUNK)
+            .chunks(self.chunk_bytes)
             .enumerate()
-            .map(|(index, chunk)| ((index * MAX_TRANSFER_CHUNK) as u64, chunk))
+            .map(|(index, chunk)| ((index * self.chunk_bytes) as u64, chunk))
     }
 }
 
@@ -61,8 +62,7 @@ impl FileService {
         self.open_file_stream_authorized(root, &token, path, &NEVER_CANCELLED)
     }
 
-    /// Opens one descriptor, classifies from it, and reads whatever content the
-    /// classification says the editor may show.
+    #[cfg(test)]
     pub(crate) fn open_file_stream_authorized(
         &self,
         root: &str,
@@ -70,11 +70,29 @@ impl FileService {
         path: &str,
         cancellation: &AtomicBool,
     ) -> anyhow::Result<FileStreamBody> {
+        self.open_file_request(
+            &v1::FileServiceRequest {
+                root: root.into(),
+                root_token: root_token.into(),
+                path: path.into(),
+                ..Default::default()
+            },
+            cancellation,
+        )
+    }
+
+    /// Opens one descriptor, classifies from it, and reads whatever content the
+    /// classification says the editor may show.
+    pub(crate) fn open_file_request(
+        &self,
+        request: &v1::FileServiceRequest,
+        cancellation: &AtomicBool,
+    ) -> anyhow::Result<FileStreamBody> {
         if cancellation.load(Ordering::Acquire) {
             return Err(cancelled("file open"));
         }
-        let root = RootCapability::validate_read(root, root_token)?;
-        let (logical_target, target) = root.resolve_existing(path)?;
+        let root = RootCapability::validate_read(&request.root, &request.root_token)?;
+        let (logical_target, target) = root.resolve_existing(&request.path)?;
         if logical_target == root.logical_root() {
             bail!("the active root itself cannot be opened as a file");
         }
@@ -88,11 +106,13 @@ impl FileService {
             is_pdf(&opened_path).then_some(v1::FileContentKind::Pdf)
         };
         let size = opened_before.len();
+        let within = |limit: u32| limit == 0 || size <= u64::from(limit);
+        let stream_preview = size <= MAX_IMAGE_BYTES && within(request.max_preview_bytes);
 
         // Images and PDFs share the preview limit; past it the editor shows
         // only what the file is.
         let (kind, content) = if let Some(kind) = preview {
-            if size <= MAX_IMAGE_BYTES {
+            if stream_preview {
                 (kind, read_bounded(&mut file, size, cancellation)?)
             } else {
                 (kind, Vec::new())
@@ -103,6 +123,8 @@ impl FileService {
             let bytes = read_bounded(&mut file, size, cancellation)?;
             if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
                 (v1::FileContentKind::Binary, Vec::new())
+            } else if !within(request.max_text_bytes) {
+                (v1::FileContentKind::TooLarge, Vec::new())
             } else {
                 (v1::FileContentKind::Text, bytes)
             }
@@ -133,7 +155,7 @@ impl FileService {
 
         let content_streaming = match kind {
             v1::FileContentKind::Text => true,
-            v1::FileContentKind::Image | v1::FileContentKind::Pdf => size <= MAX_IMAGE_BYTES,
+            v1::FileContentKind::Image | v1::FileContentKind::Pdf => stream_preview,
             _ => false,
         };
         let digest = blake3::hash(&content).to_hex().to_string();
@@ -151,6 +173,12 @@ impl FileService {
             },
             content,
             digest,
+            // A slow receiver needs progress before its inactivity deadline.
+            // Bound the number of frames even if a caller requests one byte.
+            chunk_bytes: match request.chunk_bytes {
+                0 => MAX_TRANSFER_CHUNK,
+                bytes => (bytes as usize).clamp(64 * 1024, MAX_TRANSFER_CHUNK),
+            },
         })
     }
 }
