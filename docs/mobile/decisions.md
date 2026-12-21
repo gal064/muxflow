@@ -1548,3 +1548,34 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   sidecar now pins it (`NUMPY_PIN`).
 - **Not on the phone.** Raising the player's volume cannot go above full
   scale, and the voice is the same for every reply, so the host owns it.
+
+## Voice mode can fill the screen (2026-12-21)
+
+Mock: `docs/design/mobile-driving-voice-mock.html` (the options it replaced:
+`mobile-driving-voice-options-mock.html`). Phone only.
+
+- **One toggle, the same pane.** A button beside Keyboard in the talk pane's
+  controls row makes the pane fill the screen, and the same button, now
+  Minimize, puts it back. Controls and gestures are unchanged; the hold
+  surface is only bigger. A strip over it shows the newest reply's player and,
+  while the agent works, "Working" with the time since this phone saw the turn
+  start. An agent waiting on a question or permission says "Waiting for you ·
+  minimize to answer", because the card or prompt it waits on is under full
+  screen.
+- **Drawn over the screen, not in its place.** The full-screen pane is an
+  absolute overlay in the screen's root, and a spacer keeps the pane's old
+  height in the layout. The terminal under it keeps its size, so tmux is not
+  resized on every toggle. `SafeAreaView` pads it natively for the system bars
+  it covers, which differ between the terminal (its root is under the status
+  bar) and the chat (its view starts below it).
+- **State.** Full screen belongs to the screen: leaving voice mode, closing
+  the screen or the pane going ends it, Android's Back minimizes it, and it
+  keeps the screen awake. TalkBack can still reach the screen under it
+  (`accessibilityViewIsModal` is iOS only).
+  The toggle is off while a finger holds the surface, because the surface is
+  drawn again in its new place and a hold whose surface went is never let go;
+  a locked take carries over. With Stop in the row, the word "Speed" is
+  dropped to make room; the speed button stays. A row that still does not fit
+  (Send now on a 360 dp phone, a large font) wraps its last buttons to a second
+  line instead of cutting them off. On a narrow phone that can make the
+  terminal's pane taller while Stop shows; a reachable Keyboard is worth it.

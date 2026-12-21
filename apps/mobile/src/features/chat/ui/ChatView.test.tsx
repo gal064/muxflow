@@ -439,7 +439,7 @@ describe("phone chat mocks", () => {
         status: null,
         replyItemId: message.chatItemId,
         reply: <ChatReplyRow controller={controller} message={message} />,
-        pane: <ChatVoicePane controller={controller} hint="" onKeyboard={() => stops.push("keyboard")} onStop={() => stops.push("stop")} onTipDone={() => stops.push("tipDone")} phase="idle" stopping={false} tip working />,
+        pane: <ChatVoicePane controller={controller} fullScreen={false} hint="" onFullScreen={() => stops.push("fullScreen")} onKeyboard={() => stops.push("keyboard")} onStop={() => stops.push("stop")} onTipDone={() => stops.push("tipDone")} phase="idle" stopping={false} tip working />,
         ready: true,
         dictation: dictation(),
       };
@@ -463,11 +463,14 @@ describe("phone chat mocks", () => {
       expect(allByLabel(view, "Message")).toHaveLength(0);
       byLabel(view, /^Pause reply|^Play reply/);
       writeRender("voice", view.toJSON());
+      // Stop takes the room of the word "Speed"; the speed button stays.
+      expect(shown).not.toContain("Speed");
       press(byLabel(view, "Stop the agent"));
+      press(byLabel(view, "Full screen voice mode"));
       press(byLabel(view, "Keyboard"));
-      expect(stops).toEqual(["tipDone", "stop", "keyboard"]);
+      expect(stops).toEqual(["tipDone", "stop", "fullScreen", "keyboard"]);
       // With a message queued, its Stop is Send now: it says so and ends nothing.
-      const sendNow = { ...voice, pane: <ChatVoicePane controller={controller} hint="" onKeyboard={() => undefined} onStop={() => stops.push("sendNow")} onTipDone={() => undefined} phase="idle" sendsNow stopping={false} tip={false} working /> };
+      const sendNow = { ...voice, pane: <ChatVoicePane controller={controller} fullScreen={false} hint="" onFullScreen={() => undefined} onKeyboard={() => undefined} onStop={() => stops.push("sendNow")} onTipDone={() => undefined} phase="idle" sendsNow stopping={false} tip={false} working /> };
       rerender(view, <Harness calls={calls} pane={pane} voice={sendNow} voiceMode />);
       expect(allByLabel(view, "Stop the agent")).toHaveLength(0);
       expect(textOf(view.toJSON())).toContain("Send now");

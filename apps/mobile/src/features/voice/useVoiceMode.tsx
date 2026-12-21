@@ -18,7 +18,7 @@
 import { useFocusEffect, useIsFocused } from "expo-router";
 import { activateKeepAwakeAsync, deactivateKeepAwake, useKeepAwake } from "expo-keep-awake";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { AppState, Platform } from "react-native";
+import { AppState, BackHandler, Platform, View } from "react-native";
 import { useStore } from "zustand";
 
 import { androidConnectionServices } from "../../session/AndroidConnectionServices";
@@ -31,6 +31,7 @@ import { ChatReplyRow, ChatVoicePane } from "../chat/ui/ChatVoiceParts";
 import type { ComposerDictation } from "../chat/ui/ComposerMic";
 import { sharedAudio } from "./sharedAudio";
 import type { VoiceController } from "./VoiceController";
+import { VoiceFullScreen } from "./VoiceFullScreen";
 import { useVoice } from "./voiceHooks";
 import { voiceHint } from "./voiceHint";
 import { voiceRegistry } from "./voiceRegistry";
@@ -93,7 +94,7 @@ interface ScreenRoute {
 }
 const screenRoutes = new Map<string, ScreenRoute>();
 
-export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, connected, gone, screenHint, working, stopping, sendsNow = false, onStop, onKeyboard, dictate, park, routing }: {
+export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, connected, gone, screenHint, working, waiting, stopping, sendsNow = false, onStop, onKeyboard, dictate, park, routing }: {
   paneId: string;
   sessionId: string;
   serverIdentity: string;
@@ -104,6 +105,8 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   /** Why the screen takes no message now, when it is not one `voiceHint` knows; empty when it does. */
   screenHint: string;
   working: boolean;
+  /** The agent waits for the user (a question or a permission), which full screen covers. */
+  waiting: boolean;
   /** Stop was pressed and the turn has not stopped yet. */
   stopping: boolean;
   /** A message waits behind the turn: Stop is Send now. */
@@ -188,6 +191,29 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   // The screen stays on only while this screen is the one in front.
   const focused = useIsFocused();
 
+  // Full screen (mobile-driving-voice-mock.html) is this screen's: leaving
+  // voice mode or the screen ends it, and it shows only with the talk pane,
+  // which a screen whose pane went no longer draws.
+  const [fullScreenOn, setFullScreen] = useState(false);
+  const fullScreen = fullScreenOn && voiceMode && readiness === "ready" && !gone;
+  useEffect(() => {
+    if (!voiceMode) setFullScreen(false);
+  }, [voiceMode]);
+  // Android's Back minimizes it rather than leaving the agent.
+  useEffect(() => {
+    if (!fullScreen || !focused) return undefined;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      setFullScreen(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [focused, fullScreen]);
+  // Full screen hides the screen's own working line, so it times the turn itself, from when this phone saw it start.
+  const [workingSince, setWorkingSince] = useState<number | undefined>(undefined);
+  useEffect(() => setWorkingSince(working ? Date.now() : undefined), [working]);
+  // The pane's height in its place, kept while it is full screen, so the terminal or the conversation under it is not resized.
+  const [paneHeight, setPaneHeight] = useState(0);
+
   // A take on keeps the screen on whatever the preference says: the screen
   // going off takes the app out of the foreground, which cancels the take.
   // The preference is for voice mode's wait between takes.
@@ -237,16 +263,40 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   if (!controller) return { parts: undefined, controller };
   const hint = (connected && !gone ? screenHint : "") || voiceHint({ connected, gone, readiness, recorderError });
   const live = controller;
+  const replyRow = reply ? <ChatReplyRow controller={controller} message={reply} /> : null;
+  const talk = (
+    <ChatVoicePane
+      controller={controller}
+      fullScreen={fullScreen}
+      hint={hint}
+      onFullScreen={() => setFullScreen(!fullScreen)}
+      onKeyboard={onKeyboard}
+      onStop={onStop}
+      onTipDone={() => prefsStore.getState().setChatMicTipDone()}
+      phase={phase}
+      sendsNow={sendsNow}
+      stopping={stopping}
+      tip={!tipDone}
+      working={working}
+    />
+  );
   return {
     controller,
     parts: {
       status: <VoiceStatusCard connected={connected} controller={controller} />,
       replyItemId: reply?.chatItemId,
-      reply: reply ? <ChatReplyRow controller={controller} message={reply} /> : null,
+      reply: replyRow,
       pane: (
         <>
-          {keepAwake && focused ? <VoiceWakeLock /> : null}
-          <ChatVoicePane controller={controller} hint={hint} onKeyboard={onKeyboard} onStop={onStop} onTipDone={() => prefsStore.getState().setChatMicTipDone()} phase={phase} sendsNow={sendsNow} stopping={stopping} tip={!tipDone} working={working} />
+          {(keepAwake || fullScreen) && focused ? <VoiceWakeLock /> : null}
+          {fullScreen ? (
+            <>
+              <View style={{ height: paneHeight }} />
+              <VoiceFullScreen reply={replyRow} waiting={waiting} working={working} workingSince={workingSince}>{talk}</VoiceFullScreen>
+            </>
+          ) : (
+            <View onLayout={(event) => setPaneHeight(event.nativeEvent.layout.height)}>{talk}</View>
+          )}
         </>
       ),
       ready: readiness === "ready",
@@ -273,7 +323,7 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   };
 }
 
-/** Keeps the screen on while the talk pane shows, when the preference asks for it. */
+/** Keeps the screen on while the talk pane shows, when the preference asks for it, and always in full screen. */
 function VoiceWakeLock() {
   useKeepAwake("muxflow-voice-mode", { suppressDeactivateWarnings: true });
   return null;

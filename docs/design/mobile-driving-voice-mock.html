@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muxflow phone: full-screen voice mode</title>
+<style>
+:root{--pg:#f6f6f7;--card:#fff;--ink:#1c1c20;--dim:#5d5d68;--line:#dcdce1;--acc:#2f6fe0;--bad:#b91c1c;--good:#15803d;--tag:#ececf0}
+@media (prefers-color-scheme:dark){:root{--pg:#17191d;--card:#1f2228;--ink:#e8e8ea;--dim:#a0a4ad;--line:#343842;--acc:#7aa6da;--bad:#e79596;--good:#5fd27a;--tag:#2a2e36}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1340px;margin:0 auto;padding:28px 20px}
+h1{font-size:26px;margin:0 0 6px}
+h2{font-size:20px;margin:0 0 6px}
+p{margin:0 0 10px;max-width:80ch}
+code{font:12.5px ui-monospace,"JetBrains Mono",Menlo,monospace;background:var(--tag);padding:1px 5px;border-radius:4px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px;margin:22px 0}
+ul.plain{margin:0 0 10px;padding-left:20px;max-width:82ch}
+ul.plain li{margin:3px 0}
+.stage{display:flex;flex-wrap:wrap;gap:22px;margin:0 0 4px;align-items:flex-start}
+figure{margin:0;width:300px}
+figcaption{font-size:13px;color:var(--dim);margin-top:8px;line-height:1.4}
+figcaption b{color:var(--ink)}
+.lab{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;border-radius:4px;padding:1px 7px;margin-bottom:6px}
+.lab.now{background:rgba(204,101,102,.18);color:var(--bad)}
+.lab.new{background:rgba(40,200,64,.16);color:var(--good)}
+
+/* ---- the phone, in the app's own colours ---- */
+.phone{--bg:#282c34;--rs:#2c313a;--hl:#313640;--bd:#3e4451;--k:#c4c8c6;--ks:#fff;--dm:#a4abb6;--ft:#7f8794;--ac:#7aa6da;--ai:#282c34;--wash:rgba(122,166,218,.12);--dg:#cc6566;--dgi:#e79596;--wk:#f0c674;
+  width:300px;height:620px;border-radius:26px;border:1px solid var(--bd);background:var(--bg);color:var(--k);overflow:hidden;display:flex;flex-direction:column;position:relative;font:12.5px/1.45 Roboto,system-ui,sans-serif}
+.phone svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sb{height:22px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 16px;font-size:10.5px;color:var(--ks)}
+.hd{height:46px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--hl)}
+.hd .ib{width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--ks)}
+.hd .tt{flex:1;min-width:0}
+.hd .t1{color:var(--ks);font-weight:600;font-size:14.5px}
+.hd .t2{color:var(--dm);font-size:11px;display:flex;align-items:center;gap:5px}
+.dot{width:7px;height:7px;border-radius:4px;background:var(--ft);flex:none;display:inline-block}
+.tl{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:9px;padding:10px}
+.u{align-self:flex-end;max-width:86%;background:var(--rs);border:1px solid var(--hl);border-radius:11px 11px 3px 11px;padding:6px 10px;color:var(--ks)}
+.a code{font:11.5px ui-monospace,Menlo,monospace;background:var(--rs);color:var(--ks);padding:0 3px;border-radius:3px}
+.rp{border:1px solid var(--hl);border-radius:8px;display:flex;align-items:center;gap:8px;padding:6px 8px}
+.pl{width:28px;height:28px;border-radius:14px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;flex:none}
+.pl svg{width:13px;height:13px;fill:currentColor;stroke:none}
+.trk{flex:1;height:3px;border-radius:2px;background:var(--bd);position:relative}.trk i{position:absolute;left:0;top:0;height:3px;width:40%;border-radius:2px;background:var(--ac)}
+.rp small{color:var(--ft);font-size:10.5px}
+
+/* full screen: the top strip with the working line and the latest reply */
+.top{flex:none;padding:8px 10px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--hl)}
+.wkl{display:flex;align-items:center;gap:8px;color:var(--wk);font-weight:600;font-size:13px;padding:2px 2px 0}
+.wkl small{color:var(--dm);font-weight:400;font-size:12px;font-variant-numeric:tabular-nums}
+.spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--bd);border-top-color:var(--wk);flex:none}
+.lr{display:flex;align-items:center;gap:10px;border:1px solid var(--hl);border-radius:10px;padding:8px 10px}
+.lr.new{border-color:var(--ac);background:var(--wash)}
+.lr .pl{width:40px;height:40px;border-radius:20px}
+.lr .pl svg{width:17px;height:17px}
+.lr .mid{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.lr .ln{display:flex;justify-content:space-between;font-size:11px;color:var(--dm)}
+.lr .ln b{color:var(--ks);font-weight:600}
+.lr .trk{flex:none;height:4px}.lr .trk i{height:4px}
+.lr .ud{width:8px;height:8px;border-radius:4px;background:var(--ac);flex:none}
+
+/* the voice pane: controls row over the hold surface */
+.vp{flex:none;border-top:1px solid var(--hl);display:flex;flex-direction:column}
+.vp.full{flex:1;border-top:0;min-height:0}
+.vc{display:flex;align-items:center;gap:7px;padding:7px 10px;flex:none}
+.vc .cp{color:var(--ft);font-size:11px}
+.pb{height:30px;border-radius:8px;background:var(--rs);display:flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;font-weight:600;font-size:11.5px;color:var(--k);flex:none}
+.pb.on{background:var(--ac);color:var(--ai)}
+.pb.stop{background:transparent;border:1px solid var(--dg);color:var(--dgi)}
+.pb.ic{padding:0;width:34px}
+.pb.new{outline:2px solid #28c840;outline-offset:2px}
+.pb.off{opacity:.35}
+.vc .sp{flex:1}
+.hold{height:200px;background:var(--rs);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;position:relative}
+.full .hold{height:auto;flex:1}
+.hold.rec{background:var(--wash)}
+.disc{width:72px;height:72px;border-radius:36px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;position:relative;margin-bottom:6px}
+.disc svg{width:32px;height:32px}
+.disc.rec{background:var(--dg);color:var(--ks);box-shadow:0 0 0 12px rgba(204,101,102,.22)}
+.disc .lk{position:absolute;right:-4px;top:-4px;width:26px;height:26px;border-radius:13px;background:var(--ac);color:var(--ai);border:3px solid var(--rs);display:flex;align-items:center;justify-content:center}
+.disc .lk svg{width:12px;height:12px}
+.h1{color:var(--ks);font-weight:600;font-size:13px}
+.h2{color:var(--ft);font-size:10.5px;text-align:center;padding:0 20px}
+.tg{position:absolute;width:58px;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;top:calc(50% - 62px)}
+.tg i{width:44px;height:44px;border-radius:22px;border:1px solid;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+.tg i svg{width:20px;height:20px}
+.tg.l{left:12px;color:var(--ac)}.tg.l i{border-color:var(--ac)}
+.tg.r{right:12px;color:var(--dgi)}.tg.r i{border-color:var(--dg)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 4h4v16H7zM13 4h4v16h-4z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+</svg>
+
+<main>
+<h1>Phone voice mode: full screen</h1>
+<p>One new button in the voice mode controls row. Tap it and the voice mode bar fills the screen. Tap it again and the bar goes back to the bottom. Talking works the same as today, but the area you hold is bigger. In full screen, the header and the conversation are not shown. A strip at the top has the latest reply's player, so you can play it again. This is for the phone only.</p>
+<p><b>While the agent works:</b> the top strip shows an amber spinner, "Working" and the time since it started, and Stop is in the controls row.<br>The hold surface stays ready, so you can talk again at any time. When the reply arrives, it plays in the top strip.</p>
+<p>The phone screens are drawings in the app's colours. Nothing is implemented yet.</p>
+
+<section>
+  <div class="stage">
+    <figure><span class="lab now">Voice mode</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Does the suite pass now?</div>
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="rp"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="trk"><i></i></span><small>0:04 / 0:11</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="cp">Speed</span><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb ic new"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>The toggle</b> (green outline), next to Keyboard. Tap it to go full screen. It is in the controls row, not on the hold surface, so holding to talk never presses it.</figcaption></figure>
+
+    <figure><span class="lab new">Full screen · waiting</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="top">
+          <div class="lr"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="mid"><span class="ln"><b>Latest reply</b><span>0:00 / 0:11</span></span><span class="trk"><i style="width:0"></i></span></span></div>
+        </div>
+        <div class="vp full">
+          <div class="vc"><span class="cp">Speed</span><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb ic new"><svg><use href="#i-shrink"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>Waiting for you.</b> The latest reply's player is at the top. Tap Play to hear it again. The controls row is under it, and the same toggle, now a minimize icon, puts the bar back at the bottom. Everything under the row is the hold surface.</figcaption></figure>
+
+    <figure><span class="lab new">Full screen · holding</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="top">
+          <div class="lr"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="mid"><span class="ln"><b>Latest reply</b><span>0:00 / 0:11</span></span><span class="trk"><i style="width:0"></i></span></span></div>
+        </div>
+        <div class="vp full">
+          <div class="vc"><span class="cp">Speed</span><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb ic"><svg><use href="#i-shrink"/></svg></span><span class="pb ic off"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold rec">
+            <span class="tg l"><i><svg><use href="#i-lock"/></svg></i>Lock</span>
+            <span class="tg r"><i><svg><use href="#i-trash"/></svg></i>Discard</span>
+            <div class="disc rec"><svg><use href="#i-mic"/></svg></div><div class="h1">Listening…</div><div class="h2">Swipe left to lock · right to discard</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>Holding.</b> The same as today: let go to send, swipe left to lock, swipe right to discard. A locked take is sent with a tap anywhere on the surface.</figcaption></figure>
+
+    <figure><span class="lab new">Full screen · agent working</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="top">
+          <div class="wkl"><span class="spin"></span>Working <small>0:18</small></div>
+          <div class="lr"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="mid"><span class="ln"><b>Latest reply</b><span>0:00 / 0:11</span></span><span class="trk"><i style="width:0"></i></span></span></div>
+        </div>
+        <div class="vp full">
+          <div class="vc"><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb stop">Stop</span><span class="pb ic"><svg><use href="#i-shrink"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>Waiting for the agent.</b> An amber spinner, "Working" and the time since it started, over the player for the reply before. Stop is in the row. With Stop there, the row has no room for the word "Speed", so only the speed button shows. The hold surface stays ready.</figcaption></figure>
+
+    <figure><span class="lab new">Full screen · reply playing</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="top">
+          <div class="lr new"><span class="pl"><svg><use href="#i-pause"/></svg></span><span class="mid"><span class="ln"><b>Latest reply</b><span>0:04 / 0:09</span></span><span class="trk"><i style="width:45%"></i></span></span></div>
+        </div>
+        <div class="vp full">
+          <div class="vc"><span class="cp">Speed</span><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb ic"><svg><use href="#i-shrink"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>The reply arrived.</b> With Autoplay on, it plays at once, and the player shows Pause and its position. Tap the bar to seek, as in the conversation. Holding to talk stops it, as today.</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>Defaults</h2>
+  <ul class="plain">
+    <li>Full screen shows the same voice mode. A take, a reply that is playing and the settings continue when you toggle, even during a take.</li>
+    <li>The top strip is not part of the hold surface. It is the same player as the newest reply in the conversation. Before the first reply, it says "No reply yet".</li>
+    <li>The screen stays on while voice mode is full screen.</li>
+    <li>Back on Android minimizes.</li>
+    <li>When you leave the agent and come back, voice mode opens at its normal size.</li>
+    <li>The chat and the terminal both get the toggle. The host, the protocol and the desktop do not change.</li>
+  </ul>
+</section>
+</main>
+</body>
+</html>

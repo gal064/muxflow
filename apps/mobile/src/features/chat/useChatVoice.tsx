@@ -4,10 +4,10 @@
 
 import { useLayoutEffect, useMemo } from "react";
 
-import { ChatConnection } from "../../protocol/gen/chat_pb";
+import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
 import { sessionStore } from "../../store/sessionStore";
-import { canStop, hasCurrentSnapshot, withDictation, type ChatPane } from "./chatModel";
+import { canStop, hasCurrentSnapshot, turnOf, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
 import { followChatReplies } from "./followChatReplies";
 import { readDraft, writeDraft } from "./drafts";
@@ -71,6 +71,7 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
     gone: pane?.status === "gone",
     screenHint: chatHint(pane),
     working: canStop(pane, connected),
+    waiting: turnOf(pane) === ChatTurnState.WAITING,
     stopping: stopping || !connected || !hasCurrentSnapshot(pane),
     sendsNow,
     onStop,
