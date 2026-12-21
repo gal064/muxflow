@@ -62,6 +62,14 @@ export class FrameAccumulator {
     return this.tail - this.head;
   }
 
+  /** Switch decoders after the plain ServerHello, even mid-read. */
+  takeRemaining(): Uint8Array {
+    const rest = this.bytes.subarray(this.head, this.tail);
+    this.bytes = new Uint8Array(0);
+    this.head = this.tail = 0;
+    return rest;
+  }
+
   nextFrame(): Envelope | undefined {
     const pending = this.tail - this.head;
     if (pending < 4) return undefined;

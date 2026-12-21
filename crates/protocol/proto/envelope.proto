@@ -725,6 +725,10 @@ message FileServiceRequest {
   string expected_window_id = 30;
   string expected_cwd = 31;
   string search_query = 32;
+  // OpenFileStream: optional lower limits for the caller's viewer.
+  // Zero keeps the host limit. Classification and metadata still arrive.
+  uint32 max_text_bytes = 33;
+  uint32 max_preview_bytes = 34;
 }
 
 // One frame of an OpenFileStream body.
@@ -1112,6 +1116,9 @@ message GitRequest {
   // OPERATION_GIT_DIFF: defer both sides when the patch carries hunks.
   // A change with no drawable hunks still needs the whole file.
   bool hunks_only = 21;
+  // Read-only views that need the patch, current branch and totals only.
+  // Omits diff bodies, diff status, branch names and per-file summaries.
+  bool compact = 22;
 }
 
 // One file of a branch summary. Renames are not detected: a renamed file is
@@ -1152,9 +1159,8 @@ message GitBranchList {
 
 message GitResponse {
   string operation_id = 1;
-  // Every authoritative Git response carries the status it was validated
-  // against, so a diff never needs a prerequisite status round trip and a
-  // mutation never needs a follow-up one.
+  // Full diffs and mutations carry the status they were validated against,
+  // saving the desktop a separate status round trip.
   GitStatusSnapshot status = 2;
   GitDiff diff = 3;
   GitConfirmation confirmation = 4;

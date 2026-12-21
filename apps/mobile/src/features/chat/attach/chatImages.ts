@@ -7,7 +7,7 @@ import { createContext } from "react";
 
 export interface ChatImages {
   /** Reads the image at `hostPath` and answers a file on the phone that holds it. Rejects with why not. */
-  load: (hostPath: string) => Promise<{ uri: string }>;
+  load: (hostPath: string, signal?: AbortSignal) => Promise<{ uri: string }>;
   /** The viewer closed: the file `load` answered is no longer needed. */
   release: (uri: string) => void;
 }

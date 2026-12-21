@@ -1,7 +1,7 @@
 // The file viewer (design doc §9.7) and the Markdown WebView bridge (§10.3).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Stack, useRouter } from "expo-router";
+import { Stack, useFocusEffect, useRouter } from "expo-router";
 import { Directory, File, Paths } from "expo-file-system";
 import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Pdf from "react-native-pdf";
@@ -64,7 +64,7 @@ function Body({ presentation, mode, root, path }: {
   root: ResolvedRoot;
   path: string;
 }) {
-  const image = useCallback((src: string) => readMarkdownImage(root, path, src), [root, path]);
+  const image = useCallback((src: string, signal: AbortSignal) => readMarkdownImage(root, path, src, signal), [root, path]);
   const router = useRouter();
   // A link to another file opens it in a viewer of its own, read against the
   // pane's root: the host refuses one outside it.
@@ -224,7 +224,7 @@ function openExternal(href: string) {
   if (target) void Linking.openURL(target).catch(() => {});
 }
 
-type Inbound = { t?: unknown; href?: unknown; srcs?: unknown };
+type Inbound = { t?: unknown; href?: unknown; src?: unknown };
 
 /**
  * The Markdown page (§10.3). The document is inlined at build time and handed
@@ -235,22 +235,35 @@ type Inbound = { t?: unknown; href?: unknown; srcs?: unknown };
  */
 function MarkdownView({ source, image, open }: {
   source: string;
-  image: (src: string) => Promise<string | null>;
+  image: (src: string, signal: AbortSignal) => Promise<string | null>;
   /** Opens the file a relative link names. */
   open: (href: string) => void;
 }) {
   const webView = useRef<WebView<object>>(null);
   useEffect(() => log(`markdown mount chars=${source.length}`), [source]);
   const ready = useRef(false);
-  // The images read for this document. A new document, or leaving the screen,
-  // replaces it, which also stops a read loop still running for the old one.
-  const images = useRef(new Map<string, Promise<string | null>>());
+  // The page waits for one answer. Pushing a link blurs this screen without
+  // unmounting it, so resume the outstanding request when it gains focus.
+  const [pending, setPending] = useState<string>();
+  const images = useRef(new Map<string, string | null>());
   useEffect(() => {
-    images.current = new Map();
-    return () => {
-      images.current = new Map();
-    };
+    images.current.clear();
   }, [image]);
+  useEffect(() => setPending(undefined), [source]);
+  useFocusEffect(useCallback(() => {
+    if (!pending) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cached = images.current.get(pending);
+    const read = cached === undefined ? image(pending, signal) : Promise.resolve(cached);
+    void read.then((url) => {
+      if (signal.aborted) return;
+      images.current.set(pending, url);
+      webView.current?.postMessage(JSON.stringify({ t: "image", src: pending, url }));
+      setPending(undefined);
+    });
+    return () => controller.abort();
+  }, [image, pending]));
 
   // `render` is idempotent, so posting it from both `ready` and `onLoadEnd`
   // costs nothing and stops one lost message from leaving a blank page with no
@@ -294,27 +307,11 @@ function MarkdownView({ source, image, open }: {
         if (target) void Linking.openURL(target).catch(() => {});
         else open(message.href);
       }
-      // The file images the page shows, read one at a time and handed back.
-      // Each page render asks again; an image already read is not read again.
-      if (message.t === "images" && Array.isArray(message.srcs)) {
-        const srcs = message.srcs.filter((src): src is string => typeof src === "string");
-        const cache = images.current;
-        void (async () => {
-          for (const src of srcs) {
-            if (cache !== images.current) return;
-            let url = cache.get(src);
-            if (!url) {
-              url = image(src);
-              cache.set(src, url);
-            }
-            const shown = await url;
-            if (cache !== images.current) return;
-            webView.current?.postMessage(JSON.stringify({ t: "image", src, url: shown }));
-          }
-        })();
+      if (message.t === "image" && (typeof message.src === "string" || message.src === null)) {
+        setPending(message.src ?? undefined);
       }
     },
-    [image, open, send],
+    [open, send],
   );
 
   const allowNavigation = useCallback((url: string) => {

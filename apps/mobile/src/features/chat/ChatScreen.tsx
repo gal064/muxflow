@@ -71,10 +71,10 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     pathname: "/diff/[paneId]",
     params: { paneId: toRouteParam(paneId), repo: toRouteParam(place.repositoryId), path: toRouteParam(place.path), target: toRouteParam(targetParam(place.target)) },
   })), [folder, paneId, router, serverIdentity]);
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     fileLinks.show();
     return () => fileLinks.hide();
-  }, [fileLinks]);
+  }, [fileLinks]));
   useEffect(() => {
     if (connected) fileLinks.resume();
   }, [connected, fileLinks]);

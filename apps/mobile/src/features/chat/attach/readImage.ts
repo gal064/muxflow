@@ -20,7 +20,7 @@ export type AttachmentPane = TerminalFileCapture;
 
 export interface ImageReadLanes {
   /** The control connection: it answers RESOLVE_TERMINAL_FILE. */
-  control: { request(request: Request): Promise<Response> };
+  control: { request(request: Request, options?: { signal?: AbortSignal }): Promise<Response> };
   /** A bulk connection, the only kind that serves a file's bytes. The app passes `openBulkConnection`; it is left open. */
   openBulk: () => Promise<{ request: OpenFileStreamFn }>;
 }
@@ -45,15 +45,17 @@ export class AttachedImageError extends Error {
  * `ChatAttachment.path`. Refuses a file that is not an image, and an image
  * over 25 MiB, which the host does not stream.
  */
-export async function readAttachedImage(lanes: ImageReadLanes, pane: AttachmentPane, hostPath: string): Promise<AttachedImage> {
+export async function readAttachedImage(lanes: ImageReadLanes, pane: AttachmentPane, hostPath: string, signal?: AbortSignal): Promise<AttachedImage> {
   // An image the agent's record holds inline has no path.
   if (!hostPath.startsWith("/")) throw new AttachedImageError("That image is not a file on the host.");
-  const resolved = await resolveTerminalFile((request) => lanes.control.request(request), hostPath, pane);
+  const resolved = await resolveTerminalFile((request) => lanes.control.request(request, { signal }), hostPath, pane);
+  if (signal?.aborted) throw new AttachedImageError("Request cancelled.");
   const bulk = await lanes.openBulk();
   const body = await readFile(
     (request, options) => bulk.request(request, options),
     rooted(resolved.root, resolved.path),
     pane.serverIdentity,
+    { signal },
   );
   if (body.kind !== "image") throw new AttachedImageError("That attachment is not an image.");
   if (!body.bytes) throw new AttachedImageError("That image is too large to show.");

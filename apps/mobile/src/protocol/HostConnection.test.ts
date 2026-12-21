@@ -1,3 +1,5 @@
+import { constants, deflateRawSync } from "node:zlib";
+import { encodeFrame } from "./framing";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,6 +8,8 @@ import {
   AgentRouteSchema,
   AgentRecordSchema,
   EventKind,
+  FileStreamFrameSchema,
+  StreamCompression,
   HostEventSchema,
   Operation,
   TerminalBytesSchema,
@@ -21,7 +25,7 @@ import type { HistoryEvent } from "./gen/history_pb";
 import { HostConnection, HostError, type HostConnectionOptions } from "./HostConnection";
 import { TransportDialError } from "./Transport";
 import { jsBackgroundTimer } from "./backgroundTimer";
-import { chatLoadOlder, terminalInput, voiceTranscribe } from "./requests";
+import { openFileStream, chatLoadOlder, terminalInput, voiceTranscribe } from "./requests";
 import { FakeTransport, hostEnvelope, okResponse, serverHello, topologySnapshot } from "./testing/fakeTransport";
 import { createSessionStore, type SessionStore } from "../store/sessionStore";
 import { createNotificationAttention } from "../features/notifications/attention";
@@ -92,6 +96,44 @@ describe("handshake (§7.3)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("switches from plain Hello to a sync-flushed stream mid-read and decodes fragmented frames", async () => {
+    const h = harness();
+    h.connection.connect();
+    await settle();
+    const t = h.transports[0]!;
+    const hello = encodeFrame(hostEnvelope({ case: "serverHello", value: serverHello({ streamCompression: StreamCompression.DEFLATE }) }, { requestId: 1n }));
+    const reply = encodeFrame(hostEnvelope({ case: "response", value: okResponse({ snapshot: topologySnapshot() }) }, { requestId: 2n }));
+    const compressed = deflateRawSync(reply, { finishFlush: constants.Z_SYNC_FLUSH });
+    t.feedRaw(Buffer.concat([hello, compressed.subarray(0, 3)]));
+    for (const byte of compressed.subarray(3)) t.feedRaw(Uint8Array.of(byte));
+    expect(h.connection.state).toBe("connected");
+  });
+
+  it("renews the file timeout only for progress on the same read", async () => {
+    const h = harness({ fileStreamTimeoutMs: 100 });
+    const t = await connectHappily(h);
+    t.drain();
+    const result = h.connection.request(openFileStream("op", { root: "/", rootToken: "r", path: "/a" }, "server"), { onFileStream: () => {} });
+    const { requestId } = t.drain()[0]!;
+    const feed = (operationId: string, offset: bigint) => t.feed(hostEnvelope({ case: "fileStream",
+      value: create(FileStreamFrameSchema, offset < 0n ? { operationId, header: { totalBytes: 3n, contentStreaming: true } } : { operationId, offset, data: Uint8Array.of(1) }),
+    }, { requestId }));
+    const failed = vi.fn();
+    const done = result.catch(failed);
+    await vi.advanceTimersByTimeAsync(80);
+    feed("op", -1n);
+    await vi.advanceTimersByTimeAsync(80);
+    feed("op", 0n);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(failed).not.toHaveBeenCalled();
+    feed("other", 1n);
+    feed("op", 0n);
+    await vi.advanceTimersByTimeAsync(21);
+    await done;
+    expect(failed).toHaveBeenCalledOnce();
+    expect(t.drain().at(-1)?.payload).toMatchObject({ case: "cancel", value: { targetRequestId: requestId } });
+  });
+
   it("pipelines ClientHello and Subscribe, then reaches connected with the snapshot applied", async () => {
     const h = harness();
     h.connection.connect();
@@ -105,6 +147,7 @@ describe("handshake (§7.3)", () => {
     expect(hello?.payload.case).toBe("clientHello");
     if (hello?.payload.case !== "clientHello") throw new Error("unreachable");
     expect(hello.payload.value.bulkConnection).toBe(false);
+    expect(hello.payload.value.acceptStreamCompression).toBe(StreamCompression.DEFLATE);
     expect(hello.payload.value.connectionEpoch).toBe(1n);
     expect(subscribe?.requestId).toBe(2n);
     if (subscribe?.payload.case !== "request") throw new Error("unreachable");
@@ -448,6 +491,7 @@ describe("ordered events (§7.4)", () => {
     const h = harness();
     const transport = await connectHappily(h);
     transport.drain();
+    h.store.getState().setFocusedPane("%1");
     transport.feed(event(EventKind.TERMINAL_RESNAPSHOT_REQUIRED, 1n, { scope: "%1" }));
     const [seed] = transport.drain();
     if (seed?.payload.case !== "request") throw new Error("unreachable");

@@ -4,7 +4,7 @@
 // DOM — `DOMParser`, `document` — which is what the WebView gives it on the
 // phone and what jsdom gives it here.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderSafeMarkdown } from "./markdown";
 
 describe("what the sanitiser strips (§10.3, D4)", () => {
@@ -106,4 +106,46 @@ describe("what the sanitiser keeps (§9.7 acceptance)", () => {
     expect(html).toContain("done");
     expect(html).toContain("todo");
   });
+});
+
+it("requests nearby file images serially and skips images scrolled past", async () => {
+  document.body.innerHTML = '<article id="content"></article>';
+  const sent: (string | null)[] = [];
+  window.ReactNativeWebView = { postMessage: (raw) => {
+    const message = JSON.parse(raw);
+    if (message.t === "image") sent.push(message.src);
+  } };
+  let move!: (image: Element, visible: boolean) => void;
+  vi.stubGlobal("scrollTo", vi.fn());
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(cb: (entries: unknown[], observer: unknown) => void) {
+      move = (target, isIntersecting) => cb([{ target, isIntersecting }], this);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    await import("../../../webview/markdown/entry");
+    const send = (message: unknown) => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+    send({ t: "render", source: "![one](one.png) ![two](two.png) ![three](three.png)" });
+    const images = [...document.images];
+    expect(sent).toEqual([]);
+    move(images[0]!, true);
+    move(images[1]!, true);
+    move(images[2]!, true);
+    expect(sent).toEqual(["one.png"]);
+    move(images[1]!, false);
+    move(images[0]!, false);
+    expect(sent).toEqual(["one.png", "three.png"]);
+    send({ t: "image", src: "one.png", url: null });
+    expect(sent).toEqual(["one.png", "three.png"]);
+    move(images[2]!, false);
+    expect(sent.at(-1)).toBeNull();
+    move(images[2]!, true);
+    expect(sent.at(-1)).toBe("three.png");
+  } finally {
+    delete window.ReactNativeWebView;
+    vi.unstubAllGlobals();
+  }
 });
