@@ -168,7 +168,8 @@ jobs:
       - name: Bounded tmux control parser fuzz smoke
         run: cargo run --locked --manifest-path tests/integration/fuzz-smoke/Cargo.toml -- 1000
       - name: Voice sidecar
-        run: uv run --python 3.12 --no-project --no-config python -m unittest apps/host/src/service/voice/test_sidecar.py
+        # numpy matches NUMPY_PIN in sidecar.rs.
+        run: uv run --python 3.12 --no-project --no-config --with numpy==2.5.5 python -m unittest apps/host/src/service/voice/test_sidecar.py
 
       - name: Keep the vendor crates' build output
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
