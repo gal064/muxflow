@@ -25,6 +25,24 @@ export function KeyboardIcon({ size = 18, color }: IconProps) {
   );
 }
 
+/** Four corners pointing out: voice mode's talk pane takes the whole screen. */
+export function FullScreenIcon({ size = 18, color }: IconProps) {
+  return (
+    <Svg height={size} viewBox="0 0 24 24" width={size}>
+      <Path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" {...outline(color)} />
+    </Svg>
+  );
+}
+
+/** Four corners pointing in: the full-screen talk pane goes back to its place. */
+export function MinimizeIcon({ size = 18, color }: IconProps) {
+  return (
+    <Svg height={size} viewBox="0 0 24 24" width={size}>
+      <Path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" {...outline(color)} />
+    </Svg>
+  );
+}
+
 /** Three dots: Details, with the agent's Snooze and Close. */
 export function MoreIcon({ size = 20, color }: IconProps) {
   return (

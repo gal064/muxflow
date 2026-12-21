@@ -307,6 +307,7 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
     gone: !agentPresent,
     screenHint: "",
     working,
+    waiting: agent !== undefined && markState(agent) === "blocked",
     stopping: false,
     onStop: stop,
     onKeyboard: leaveVoiceMode,

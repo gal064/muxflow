@@ -1122,7 +1122,9 @@ new process up and it appears on the Agents tab.
 > commands and skills (CHAT_ACTION_TERMINAL_COMMANDS), + attaches files whose
 > paths are typed after the text, the mic taps into voice mode and holds to
 > dictate, and Stop sends Esc. Voice mode replaces the composer with the talk
-> pane, as in a chat (§9.11 is gone). `?voice=1` opens in voice mode. The
+> pane, as in a chat (§9.11 is gone), and its full-screen toggle fills the
+> screen with it (decisions.md, "Voice mode can fill the screen"). `?voice=1`
+> opens in voice mode. The
 > layout below is the earlier one and is kept for the chips and the terminal
 > area, which are unchanged.
 
