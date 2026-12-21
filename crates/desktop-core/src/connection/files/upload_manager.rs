@@ -2,11 +2,13 @@ use crate::platform::EventSink;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -839,9 +841,11 @@ fn open_regular_source(path: &Path) -> Result<(File, SourceIdentity), String> {
     if !path.is_absolute() {
         return Err("upload source path must be absolute".into());
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let file = options
         .open(path)
         // The path is in the message because without it this refusal is not
         // diagnosable: `Not a directory (os error 20)` on a file the user can
@@ -863,6 +867,7 @@ fn open_regular_source(path: &Path) -> Result<(File, SourceIdentity), String> {
 }
 
 impl SourceIdentity {
+    #[cfg(unix)]
     fn from_metadata(metadata: &std::fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),
@@ -870,6 +875,22 @@ impl SourceIdentity {
             size: metadata.len(),
             modified_seconds: metadata.mtime(),
             modified_nanoseconds: metadata.mtime_nsec(),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: 0,
+            inode: metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .map(|age| age.as_nanos() as u64)
+                .unwrap_or_default(),
+            size: metadata.len(),
+            modified_seconds: 0,
+            modified_nanoseconds: 0,
         }
     }
 }

@@ -2,12 +2,13 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     fs,
-    os::unix::ffi::OsStrExt,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
 };
+
+#[cfg(unix)]
+use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 
 use thiserror::Error;
 
@@ -185,7 +186,14 @@ fn resolve_override(
 fn path_candidates(path: &std::ffi::OsStr, program: &str) -> Vec<PathBuf> {
     std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(program))
+        .map(|directory| {
+            let candidate = directory.join(program);
+            #[cfg(windows)]
+            if candidate.extension().is_none() {
+                return directory.join(format!("{program}.exe"));
+            }
+            candidate
+        })
         .collect()
 }
 
@@ -234,21 +242,30 @@ fn first_executable(candidates: impl IntoIterator<Item = PathBuf>) -> Option<Pat
 }
 
 fn executable(path: &Path) -> bool {
-    if !path.is_absolute()
-        || !fs::metadata(path)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    {
+    if !path.is_absolute() || !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return false;
     }
+
+    #[cfg(windows)]
+    return true;
+
+    #[cfg(unix)]
+    if fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 == 0) {
+        return false;
+    }
+
+    #[cfg(unix)]
     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
+
+    #[cfg(unix)]
     // SAFETY: `path` is a live NUL-terminated string. Muxflow is never setuid,
     // so access(2)'s real-user check is the permission the child process gets.
-    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+    return unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::{
         io::Write as _,

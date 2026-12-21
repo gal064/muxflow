@@ -1097,7 +1097,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "windows 0.62.2",
- "wl-clipboard-rs",
  "x11rb",
 ]
 
@@ -4817,12 +4816,14 @@ dependencies = [
  "chrono",
  "desktop-core",
  "dirs 6.0.0",
+ "embed-resource",
  "futures",
  "gpui-kit",
  "hayro",
  "image",
  "libc",
  "live-markdown",
+ "raw-window-handle",
  "regex",
  "resvg 0.45.1",
  "rodio",

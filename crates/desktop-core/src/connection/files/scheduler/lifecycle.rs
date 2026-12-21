@@ -119,8 +119,7 @@ impl CancelState {
             .store(true, Ordering::Release);
         let process_id = self.process_id.swap(0, Ordering::AcqRel);
         if process_id != 0 {
-            // SAFETY: process_id is the exact child returned by spawn_bulk_bridge.
-            unsafe { libc::kill(process_id as i32, libc::SIGKILL) };
+            terminate_process(process_id);
         }
     }
 
@@ -193,8 +192,7 @@ impl CancelState {
             .compare_exchange(process_id, 0, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            // SAFETY: process_id is the exact child published by the caller.
-            unsafe { libc::kill(process_id as i32, libc::SIGKILL) };
+            terminate_process(process_id);
         }
     }
 
@@ -265,6 +263,22 @@ impl CancelState {
     ) -> DeadlineGuard {
         self.arm_deadline(timeout)
     }
+}
+
+#[cfg(unix)]
+fn terminate_process(process_id: u32) {
+    // SAFETY: the id is the exact child returned by spawn_bulk_bridge.
+    unsafe { libc::kill(process_id as i32, libc::SIGKILL) };
+}
+
+#[cfg(windows)]
+fn terminate_process(process_id: u32) {
+    let process_id = process_id.to_string();
+    let mut command = std::process::Command::new("taskkill.exe");
+    crate::platform::hide_console(&mut command);
+    let _ = command
+        .args(["/PID", process_id.as_str(), "/T", "/F"])
+        .status();
 }
 
 struct DeadlineState {

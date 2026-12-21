@@ -347,6 +347,7 @@ fn forward_command(
 
 fn guarded(inner: &Command) -> Command {
     let mut command = Command::new("sh");
+    crate::platform::hide_console(&mut command);
     command
         .arg("-c")
         .arg(GUARD_SCRIPT)

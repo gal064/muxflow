@@ -965,11 +965,17 @@ fn shell_in_repository(cx: &mut TestAppContext) -> Shell {
 fn shell_with(cx: &mut TestAppContext, git: bool) -> Shell {
     let dir = tempfile::tempdir().unwrap();
     let profiles = dir.path().join("profiles.json");
+    // The Windows client is remote-first and rejects Local profiles; keep the
+    // same host id and label over SSH so these UI tests exercise the same
+    // multi-host flows against the fake backend.
+    let local = if cfg!(windows) {
+        json!({ "id": "local", "label": "Local", "connection": { "mode": "ssh", "profileId": "local", "target": "local" }, "shown": true })
+    } else {
+        json!({ "id": "local", "label": "Local", "connection": { "mode": "local" }, "shown": true })
+    };
     let saved = json!({
         "schemaVersion": 1, "lastProfileId": "local",
-        "profiles": [
-            { "id": "local", "label": "Local", "connection": { "mode": "local" }, "shown": true },
-        ],
+        "profiles": [local],
     });
     std::fs::write(&profiles, saved.to_string()).unwrap();
     let state_path = dir.path().join("app-state.json");
@@ -4392,6 +4398,23 @@ mod attachments {
                 });
             });
         }
+
+        /// Says the chat's host is this machine's own, as an upload sees it.
+        /// Windows cannot run a Local profile, so its SSH fixture needs this
+        /// to stand in for one in the tests that check local upload chrome.
+        fn local(&mut self) {
+            let pane = self.pane();
+            self.visual.update(|_, cx| {
+                pane.update(cx, |pane, _| {
+                    pane.upload_scope = Rc::new(|pane, cx| {
+                        pane.transfer_scope(cx).map(|scope| TransferScope {
+                            local: true,
+                            ..scope
+                        })
+                    });
+                });
+            });
+        }
     }
 
     use crate::terminal::integration::transfers::TransferScope;
@@ -4410,6 +4433,7 @@ mod attachments {
     #[gpui_kit::test]
     fn a_pasted_image_is_uploaded_and_sent_by_its_host_path(cx: &mut TestAppContext) {
         let mut shell = open(cx);
+        shell.local();
         let dir = tempfile::tempdir().unwrap();
         let staged = files(&dir, &[SCREENSHOT]).remove(0);
         shell.clipboard(json!({"kind": "image", "staged": {
@@ -4518,6 +4542,7 @@ mod attachments {
     #[gpui_kit::test]
     fn a_failed_upload_keeps_send_off_until_it_is_retried_or_removed(cx: &mut TestAppContext) {
         let mut shell = open(cx);
+        shell.local();
         shell.host.state().upload_outcome = UploadOutcome::Fail;
         let dir = tempfile::tempdir().unwrap();
         shell.drop_files(&files(&dir, &["muxflow-gpui.log"]));

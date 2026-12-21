@@ -714,7 +714,11 @@ fn offer_and_click(
     cx.run_until_parked();
     with_window(handle, cx, |window, cx| {
         assert!(window.has_active_dialog(cx));
-        window.find_by_label("Update and restart");
+        window.find_by_label(if cfg!(windows) {
+            "Open release page"
+        } else {
+            "Update and restart"
+        });
     });
     (handle, installed, dir)
 }
@@ -726,8 +730,18 @@ fn the_pill_installs_once_the_user_agrees_to_the_restart(cx: &mut TestAppContext
         window.click("confirmation-confirm", cx)
     });
     cx.run_until_parked();
-    assert_eq!(installed.get(), 1);
-    assert_eq!(cx.opened_url(), None);
+    if cfg!(windows) {
+        // The Windows portable package links to the release page instead of
+        // running the Unix installer.
+        assert_eq!(installed.get(), 0);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/gal064/muxflow/releases/latest")
+        );
+    } else {
+        assert_eq!(installed.get(), 1);
+        assert_eq!(cx.opened_url(), None);
+    }
 }
 
 #[gpui_kit::test]
@@ -748,7 +762,7 @@ fn a_failed_install_opens_the_release_page(cx: &mut TestAppContext) {
         window.click("confirmation-confirm", cx)
     });
     cx.run_until_parked();
-    assert_eq!(installed.get(), 1);
+    assert_eq!(installed.get(), if cfg!(windows) { 0 } else { 1 });
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://github.com/gal064/muxflow/releases/latest")
@@ -811,6 +825,7 @@ fn shortcuts_are_ignored_while_a_context_menu_is_open(cx: &mut TestAppContext) {
     assert!(!palette_opens(cx), "the menu owns the keyboard");
 }
 
+#[cfg(not(windows))]
 #[gpui_kit::test]
 fn a_second_click_while_installing_is_ignored(cx: &mut TestAppContext) {
     let (_dir, handle) = app_window(cx);

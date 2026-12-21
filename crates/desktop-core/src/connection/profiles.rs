@@ -1,4 +1,7 @@
-use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
+use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -31,16 +34,36 @@ impl Default for PersistedProfiles {
     fn default() -> Self {
         Self {
             schema_version: 1,
-            profiles: vec![HostProfile {
-                id: "local".into(),
-                label: "Local".into(),
-                connection: ConnectionSpec::Local,
-                letter: None,
-                shown: true,
-            }],
-            last_profile_id: Some("local".into()),
+            profiles: default_profiles(),
+            last_profile_id: default_last_profile_id(),
         }
     }
+}
+
+#[cfg(not(windows))]
+fn default_profiles() -> Vec<HostProfile> {
+    vec![HostProfile {
+        id: "local".into(),
+        label: "Local".into(),
+        connection: ConnectionSpec::Local,
+        letter: None,
+        shown: true,
+    }]
+}
+
+#[cfg(windows)]
+fn default_profiles() -> Vec<HostProfile> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn default_last_profile_id() -> Option<String> {
+    Some("local".into())
+}
+
+#[cfg(windows)]
+fn default_last_profile_id() -> Option<String> {
+    None
 }
 
 pub struct ProfileStore {
@@ -104,6 +127,7 @@ impl ProfileStore {
     fn persist(&self, value: &PersistedProfiles) -> Result<(), String> {
         let parent = self.path.parent().ok_or("profile path has no parent")?;
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
         let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
@@ -112,6 +136,7 @@ impl ProfileStore {
             .with_extension(format!("{}.partial", Uuid::new_v4()));
         let result: Result<(), String> = (|| {
             fs::write(&temporary, data).map_err(|error| error.to_string())?;
+            #[cfg(unix)]
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
                 .map_err(|error| error.to_string())?;
             fs::rename(&temporary, &self.path).map_err(|error| error.to_string())?;
@@ -180,6 +205,7 @@ impl ProfileStore {
         if !next.profiles.iter().any(|item| item.id == profile_id) {
             return Err(format!("host profile {profile_id} does not exist"));
         }
+        #[cfg(not(windows))]
         if next.profiles.len() == 1 {
             return Err("the last host profile cannot be deleted".into());
         }
@@ -196,6 +222,14 @@ impl ProfileStore {
 
 fn normalize_and_validate(value: &mut PersistedProfiles) -> Result<(), String> {
     if value.profiles.is_empty() {
+        #[cfg(windows)]
+        {
+            if value.last_profile_id.is_some() {
+                return Err("last host profile does not exist".into());
+            }
+            return Ok(());
+        }
+        #[cfg(not(windows))]
         return Err("profile list cannot be empty".into());
     }
     let mut ids = HashSet::new();
@@ -289,6 +323,7 @@ pub fn delete_host_profile(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn persistence_is_atomic_private_and_secret_free() {
         let root = std::env::temp_dir().join(format!("ade-profiles-{}", Uuid::new_v4()));
@@ -352,6 +387,17 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_can_start_with_no_saved_hosts() {
+        let root = std::env::temp_dir().join(format!("muxflow-empty-profiles-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let store = ProfileStore::load(root.join("profiles.json")).unwrap();
+        let value = list_host_profiles(&store).unwrap();
+        assert!(value["profiles"].as_array().is_some_and(Vec::is_empty));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn deleting_a_saved_host_rewrites_the_file_and_rehomes_the_last_profile() {
         let root = std::env::temp_dir().join(format!("ade-profiles-{}", Uuid::new_v4()));
@@ -379,7 +425,7 @@ mod tests {
         store
             .delete_profile_transactionally("ssh-remote-linux")
             .unwrap();
-        let reloaded = ProfileStore::load(path).unwrap();
+        let reloaded = ProfileStore::load(path.clone()).unwrap();
         let value = reloaded.value.lock().unwrap();
         assert!(
             !value
@@ -387,22 +433,32 @@ mod tests {
                 .iter()
                 .any(|item| item.id == "ssh-remote-linux")
         );
-        assert_eq!(value.last_profile_id.as_deref(), Some("local"));
-        drop(value);
-
-        assert!(
-            store
-                .delete_profile_transactionally("ssh-remote-linux")
-                .unwrap_err()
-                .contains("does not exist")
-        );
-        // Emptying the list would make the file itself invalid.
-        assert!(
-            store
-                .delete_profile_transactionally("local")
-                .unwrap_err()
-                .contains("last host profile")
-        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(value.last_profile_id.as_deref(), Some("local"));
+            drop(value);
+            assert!(
+                store
+                    .delete_profile_transactionally("ssh-remote-linux")
+                    .unwrap_err()
+                    .contains("does not exist")
+            );
+            // Emptying the list would make the file itself invalid.
+            assert!(
+                store
+                    .delete_profile_transactionally("local")
+                    .unwrap_err()
+                    .contains("last host profile")
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(value.last_profile_id, None);
+            assert!(value.profiles.is_empty());
+            drop(value);
+            let reloaded = ProfileStore::load(path).unwrap();
+            assert!(reloaded.value.lock().unwrap().profiles.is_empty());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -459,10 +515,13 @@ mod tests {
         store
             .save_profile_transactionally(ssh_profile("ssh-work", None, true))
             .unwrap();
+        #[cfg(not(windows))]
         assert_eq!(
             store.value.lock().unwrap().last_profile_id.as_deref(),
             Some("local")
         );
+        #[cfg(windows)]
+        assert_eq!(store.value.lock().unwrap().last_profile_id, None);
 
         assert!(
             store
@@ -494,7 +553,10 @@ mod tests {
             let path = root.join("profiles.json");
             fs::write(&path, contents).unwrap();
             let store = ProfileStore::load(path.clone()).unwrap();
+            #[cfg(not(windows))]
             assert_eq!(store.value.lock().unwrap().profiles[0].id, "local");
+            #[cfg(windows)]
+            assert!(store.value.lock().unwrap().profiles.is_empty());
             let recovery = store.recovery.lock().unwrap().clone().unwrap();
             assert!(PathBuf::from(&recovery.preserved_path).exists());
             assert!(!path.exists());

@@ -106,9 +106,13 @@ fn mobile_contract_matches_rust() {
         if std::env::var_os("MUXFLOW_UPDATE_CONTRACT").is_some() {
             std::fs::write(&path, &generated).unwrap();
         }
+        // Checkouts with core.autocrlf=true (the Windows default) give the
+        // generated files CRLF line endings; compare their text, not bytes.
+        let actual = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
         assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            generated,
+            actual, generated,
             "Rust/mobile contract drift; regenerate with the command at the top of this test"
         );
     }

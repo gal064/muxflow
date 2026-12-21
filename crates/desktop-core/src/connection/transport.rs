@@ -9,12 +9,17 @@ use std::{
 
 use super::ConnectionSpec;
 
+#[cfg(windows)]
+#[path = "transport/control_master_windows.rs"]
+mod control_master;
+#[cfg(not(windows))]
 mod control_master;
 pub(crate) use control_master::discard_owned_control_masters;
 pub(super) use control_master::{
     SshLease, acquire_control_master, acquire_control_master_cancellable,
-    acquire_control_master_for_socket, ssh_profile_control_socket,
 };
+#[cfg(not(windows))]
+pub(super) use control_master::{acquire_control_master_for_socket, ssh_profile_control_socket};
 pub use control_master::{close_all_control_masters, spawn_orphan_reaper};
 
 pub(super) fn spawn_bridge(
@@ -237,8 +242,9 @@ pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
 
 fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command {
     let mut command = Command::new("ssh");
+    crate::platform::hide_console(&mut command);
     if let Some(path) = config_path {
-        command.arg("-F").arg(path);
+        command.arg("-F").arg(ssh_config_path_arg(path));
     }
     command.args([
         "-o",
@@ -258,6 +264,23 @@ fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command 
     command
 }
 
+#[cfg(windows)]
+fn ssh_config_path_arg(path: &str) -> PathBuf {
+    let candidate = PathBuf::from(path);
+    if candidate.is_dir() {
+        let config = candidate.join("config");
+        if config.is_file() {
+            return config;
+        }
+    }
+    candidate
+}
+
+#[cfg(not(windows))]
+fn ssh_config_path_arg(path: &str) -> PathBuf {
+    PathBuf::from(path)
+}
+
 /// Options that suit the interactive control lane and only that lane.
 ///
 /// Keystrokes are the latency-critical traffic, so the control connection
@@ -269,6 +292,7 @@ fn ssh_with_connect_timeout(config_path: Option<&str>, seconds: u64) -> Command 
 /// deflates its side of the connection itself
 /// (`ClientHello.accept_stream_compression`), which works whatever the SSH
 /// server offers, and compressing those bytes again would be CPU for nothing.
+#[cfg(not(windows))]
 fn apply_control_lane_options(command: &mut Command) {
     command.args(["-o", "Compression=no", "-o", "IPQoS=lowdelay"]);
 }

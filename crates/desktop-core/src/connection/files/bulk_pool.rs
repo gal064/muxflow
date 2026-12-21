@@ -1,11 +1,13 @@
 use std::{
     io::BufReader,
-    os::fd::AsRawFd,
     process::{Child, ChildStdin, ChildStdout},
     sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(not(windows))]
+use std::os::fd::AsRawFd;
 
 use tmux_agent_protocol::FrameAccumulator;
 
@@ -257,13 +259,20 @@ impl Bridge {
         if !matches!(self.child.try_wait(), Ok(None)) {
             return false;
         }
-        let mut poll = libc::pollfd {
-            fd: self.reader.get_ref().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut poll, 1, 0) };
-        ready == 0 && poll.revents == 0
+        #[cfg(windows)]
+        {
+            return true;
+        }
+        #[cfg(not(windows))]
+        {
+            let mut poll = libc::pollfd {
+                fd: self.reader.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+            ready == 0 && poll.revents == 0
+        }
     }
 }
 

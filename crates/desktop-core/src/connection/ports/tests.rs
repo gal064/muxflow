@@ -45,10 +45,27 @@ fn read_pid(pid_file: &Path) -> i32 {
     }
 }
 
+#[cfg(unix)]
+fn process_alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: i32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = Command::new("tasklist")
+        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")),
+        Err(_) => false,
+    }
+}
+
 fn process_ends(pid: i32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if unsafe { libc::kill(pid, 0) } != 0 {
+        if !process_alive(pid) {
             return true;
         }
         thread::sleep(Duration::from_millis(10));
