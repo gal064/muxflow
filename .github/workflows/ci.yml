@@ -73,13 +73,13 @@ jobs:
               libxkbcommon-x11-dev libwayland-dev libfontconfig-dev
               libvulkan1 mesa-vulkan-drivers libasound2-dev
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install system packages
         timeout-minutes: 14
         run: .github/scripts/apt-install.sh ${{ matrix.apt }}
       # Installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Bump to drop every saved Rust cache at once.
           prefix-key: v1-rust
@@ -91,7 +91,7 @@ jobs:
           # Only main saves: a pull request's copy can't be read by anything
           # else, and 1.4 GB per pull request evicts the shared one.
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg != 'frames' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         if: matrix.leg != 'frames'
         with:
           tool: cargo-nextest@0.9.152
@@ -123,7 +123,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install system packages
         timeout-minutes: 14
         # Clippy runs the GPUI crates' build scripts, which look for these.
@@ -131,7 +131,7 @@ jobs:
           .github/scripts/apt-install.sh tmux
           libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libasound2-dev
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           prefix-key: v1-rust
           key: vendor-${{ hashFiles('vendor/**') }}
@@ -143,7 +143,7 @@ jobs:
             tests/integration/fuzz-smoke
             tests/release/protocol-driver
             tests/performance/runtime/perf-driver
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - name: Restore the vendor crates' build output
         run: .github/scripts/vendor-build-cache.sh restore
 
@@ -187,21 +187,21 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       RUST_MIN_STACK: '8388608'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install system packages
         timeout-minutes: 14
         run: .github/scripts/apt-install.sh tmux
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - run: pnpm install --frozen-lockfile
 
       - name: Repository hygiene
@@ -232,9 +232,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-deny@0.20.2
       - run: cargo deny --locked check licenses advisories

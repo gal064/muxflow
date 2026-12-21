@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Build: the X11 and xkb development files. Run: Xvfb, ImageMagick for the
       # capture, and Mesa's software Vulkan (lavapipe), since the runner has no GPU.
       - name: Install system packages
@@ -48,7 +48,7 @@ jobs:
           libfontconfig-dev libvulkan1 mesa-vulkan-drivers xvfb imagemagick
       # Installs the toolchain pinned in rust-toolchain.toml (1.97.1).
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: spikes/gpui
@@ -67,7 +67,7 @@ jobs:
         run: |
           mkdir -p "$(dirname "$SPIKE_FRAME_OUT")"
           cargo test --locked --workspace
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-deny@0.20.2
       - name: Licenses
@@ -77,7 +77,7 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x800x24"
           bash spikes/gpui/ci-frame.sh spike-frames/xvfb.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: spike-frames
@@ -89,9 +89,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: spikes/gpui
