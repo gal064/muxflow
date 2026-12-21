@@ -143,6 +143,8 @@ fn folder_archive_is_streamed_and_preserves_explicit_contents() {
     fs::write(root.join(folder).join(".git/config"), "kept").unwrap();
     fs::write(root.join(folder).join("file"), "body").unwrap();
     std::os::unix::fs::symlink("file", root.join(folder).join("link")).unwrap();
+    let contents = vec![7; 2 * MAX_TRANSFER_CHUNK + 31];
+    fs::write(root.join(folder).join("large"), &contents).unwrap();
     let descriptor = service
         .start_download(root.to_str().unwrap(), folder, true, "archive-safe", 0)
         .unwrap();
@@ -152,13 +154,16 @@ fn folder_archive_is_streamed_and_preserves_explicit_contents() {
     let mut offset = 0;
     loop {
         let chunk = service
-            .read_download_chunk("archive-safe", offset, 64 * 1024)
+            .read_download_chunk("archive-safe", offset, MAX_TRANSFER_CHUNK as u32)
             .unwrap();
+        assert_eq!(chunk.offset, offset);
+        assert!(chunk.data.len() <= MAX_TRANSFER_CHUNK);
         archive.extend_from_slice(&chunk.data);
         offset += chunk.data.len() as u64;
         if chunk.eof {
             assert!(chunk.total_known);
             assert_eq!(chunk.total_bytes, offset);
+            assert_eq!(chunk.blake3, blake3::hash(&archive).to_hex().to_string());
             break;
         }
         if chunk.data.is_empty() {
@@ -176,5 +181,13 @@ fn folder_archive_is_streamed_and_preserves_explicit_contents() {
     let listing = String::from_utf8(output.stdout).unwrap();
     assert!(listing.contains(".git/config"));
     assert!(listing.contains("link"));
+    let file = Command::new("tar")
+        .arg("-xOf")
+        .arg(&archive_path)
+        .arg("./large")
+        .output()
+        .unwrap();
+    assert!(file.status.success());
+    assert_eq!(file.stdout, contents);
     fs::remove_dir_all(root).unwrap();
 }

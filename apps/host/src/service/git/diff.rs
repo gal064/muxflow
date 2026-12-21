@@ -231,11 +231,15 @@ pub(super) fn read_diff(
         )?
         .ok_or_else(|| anyhow::anyhow!("Git diff exceeds the serialized frame budget"));
     }
-    let bodies = DiffBodies::place(
-        contents.old,
-        contents.new,
-        audience.inline_limit().saturating_sub(inlined_patch),
-    );
+    // Without a patch to draw (e.g. a pure rename), the client shows the
+    // whole file even when it asked for hunks.
+    let body_limit =
+        if audience == DiffAudience::Client && request.hunks_only && send_patch && hunk_count > 0 {
+            0
+        } else {
+            audience.inline_limit().saturating_sub(inlined_patch)
+        };
+    let bodies = DiffBodies::place(contents.old, contents.new, body_limit);
     Ok(v1::GitDiff {
         repository: Some(repository),
         target: target.into(),

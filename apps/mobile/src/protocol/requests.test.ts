@@ -110,7 +110,7 @@ describe("git request builders", () => {
     const path = new TextEncoder().encode("src/a.rs");
     const diff = gitDiff("op-5", "/work/repo", "file-v2:root", "server-a", "repo-1", path, GitDiffTarget.STAGED);
     expect(diff.operation).toBe(Operation.GIT_DIFF);
-    expect(diff.git).toMatchObject({ operationId: "op-5", root: "/work/repo", rootToken: "file-v2:root", expectedServerIdentity: "server-a", repositoryId: "repo-1", path, diffTarget: GitDiffTarget.STAGED, mutation: 0, hunkIndex: 0 });
+    expect(diff.git).toMatchObject({ operationId: "op-5", root: "/work/repo", rootToken: "file-v2:root", expectedServerIdentity: "server-a", repositoryId: "repo-1", path, diffTarget: GitDiffTarget.STAGED, hunksOnly: true, mutation: 0, hunkIndex: 0 });
   });
 });
 

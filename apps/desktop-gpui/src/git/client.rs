@@ -84,6 +84,7 @@ fn command(scope: &GitScope, operation: &str) -> GitCommand {
         path: Vec::new(),
         original_path: Vec::new(),
         diff_target: String::new(),
+        hunks_only: false,
         mutation: String::new(),
         hunk_index: 0,
         confirmation_token: String::new(),
@@ -191,6 +192,7 @@ pub async fn diff(
             .map(path_bytes)
             .unwrap_or_default(),
         diff_target: target_name(request.target).to_owned(),
+        hunks_only: !bodies,
         ..command(&scope, "diff")
     };
     let answer = read(&transport, &scope, wire).await?;

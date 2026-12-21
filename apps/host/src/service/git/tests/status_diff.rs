@@ -562,6 +562,47 @@ async fn real_conflict_and_submodule_worktree_states_are_reported() {
 }
 
 #[tokio::test]
+async fn hunks_only_defers_small_sides_only_for_a_drawable_patch() {
+    let fixture = Fixture::new("hunks-only");
+    fixture.write("file", b"base\n");
+    fixture.git(&["add", "file"]);
+    fixture.git(&["commit", "-qm", "base"]);
+    fixture.write("file", b"changed\n");
+    let service = GitService::new(Arc::new(AtomicBool::new(false)), 0);
+    let mut request = fixture.request();
+    let status = service.status(&request, None).await.unwrap();
+    request.repository_id = status.repository.unwrap().repository_id;
+    request.path = b"file".to_vec();
+    request.diff_target = v1::GitDiffTarget::Unstaged.into();
+
+    let whole = service.diff_only(&request, None).await.unwrap();
+    request.hunks_only = true;
+    let hunks = service.diff_only(&request, None).await.unwrap();
+    assert_eq!(hunks.hunk_count, 1);
+    assert_eq!(hunks.patch, whole.patch);
+    assert_eq!(hunks.source_generation, whole.source_generation);
+    assert!(hunks.old_content.is_empty() && hunks.new_content.is_empty());
+    for (body, reference) in [
+        (whole.old_content, hunks.old_content_ref.unwrap()),
+        (whole.new_content, hunks.new_content_ref.unwrap()),
+    ] {
+        assert_eq!(reference.size, body.len() as u64);
+        assert_eq!(
+            reference.content_digest,
+            blake3::hash(&body).to_hex().to_string()
+        );
+    }
+
+    fixture.write("file", b"base\n");
+    fixture.git(&["update-index", "--chmod=+x", "file"]);
+    request.diff_target = v1::GitDiffTarget::Staged.into();
+    let mode = service.diff_only(&request, None).await.unwrap();
+    assert_eq!(mode.hunk_count, 0);
+    assert_eq!(mode.old_content, b"base\n");
+    assert_eq!(mode.new_content, b"base\n");
+}
+
+#[tokio::test]
 async fn large_text_bodies_are_referenced_for_the_bulk_lane_and_stream_back_exactly() {
     let fixture = Fixture::new("bulk-diff-content");
     let base: Vec<u8> = (0..40_000_u32)
