@@ -9,6 +9,8 @@
 
 import { createAudioPlayer, type AudioPlayer, type AudioSource } from "expo-audio";
 
+import { KEEP_AUDIO_SESSION_ACTIVE } from "./player";
+
 export interface VoiceTones {
   /** The transcript was typed into the pane and the host acknowledged the input. */
   sent(): void;
@@ -34,7 +36,7 @@ export function createExpoTones(): VoiceTones {
     try {
       let player = players.get(name);
       if (!player) {
-        player = createAudioPlayer(CLIPS[name]);
+        player = createAudioPlayer(CLIPS[name], { keepAudioSessionActive: KEEP_AUDIO_SESSION_ACTIVE });
         players.set(name, player);
       }
       player.seekTo(0).catch(() => undefined);

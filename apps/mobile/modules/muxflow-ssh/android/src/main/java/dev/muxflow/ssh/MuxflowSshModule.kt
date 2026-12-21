@@ -2,6 +2,7 @@ package dev.muxflow.ssh
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -36,6 +37,8 @@ import java.util.concurrent.ConcurrentHashMap
  * before any channel is closed and whether or not one is open: between reconnect attempts there is
  * no channel to report `closedByClient`, and without the event JavaScript would keep re-dialling
  * on its native timer with the service — and the notification — already gone.
+ *
+ * It also holds the audio focus that pauses other apps' audio during voice mode ([VoiceAudioFocus]).
  */
 class MuxflowSshModule : Module() {
   private companion object {
@@ -73,6 +76,9 @@ class MuxflowSshModule : Module() {
    */
   private val wakeHandler = Handler(Looper.getMainLooper())
   private val wakes = HashMap<String, Runnable>()
+
+  /** Created on first use; given back on destroy so a reload does not leave other apps paused. */
+  private var voiceAudioFocus: VoiceAudioFocus? = null
 
   @Volatile private var serviceTitle: String? = null
   @Volatile private var serviceBody: String = ""
@@ -214,9 +220,18 @@ class MuxflowSshModule : Module() {
       power?.isInteractive == false || keyguard?.isKeyguardLocked == true
     }
 
+    // Synchronous, so the pause is taken before a reply that starts playing right after it.
+    Function("holdVoiceAudioFocus") {
+      val focus = voiceAudioFocus ?: VoiceAudioFocus(context.getSystemService(AudioManager::class.java)).also { voiceAudioFocus = it }
+      focus.hold()
+    }
+
+    Function("releaseVoiceAudioFocus") { voiceAudioFocus?.release() ?: Unit }
+
     OnDestroy {
       ConnectionService.onDisconnectRequested = null
       ConnectionService.onStopped = null
+      voiceAudioFocus?.release()
       closeAllChannels()
       stopService()
       synchronized(wakes) { wakes.clear() }

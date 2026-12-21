@@ -3,6 +3,7 @@
 // single expo-audio `AudioPlayer` whose source is swapped per reply.
 
 import { createAudioPlayer, type AudioPlayer, type AudioStatus } from "expo-audio";
+import { Platform } from "react-native";
 
 import type { PlayerStatus, VoicePlayer } from "./audioPorts";
 
@@ -10,6 +11,15 @@ export type { PlayerStatus, VoicePlayer } from "./audioPorts";
 
 /** Position updates at 4 Hz: enough for a thin bar, far from a re-render storm (§2b). */
 export const PLAYER_UPDATE_INTERVAL_MS = 250;
+
+/**
+ * iOS: a reply or tone that pauses or ends would otherwise turn the shared
+ * audio session off, and paused music would resume between turns; the audio
+ * hold turns it off when voice mode is left. Android pauses other audio with
+ * its own focus request, and a player that kept its focus would keep them
+ * paused after voice mode.
+ */
+export const KEEP_AUDIO_SESSION_ACTIVE = Platform.OS === "ios";
 
 export function createExpoPlayer(): VoicePlayer {
   let player: AudioPlayer | undefined;
@@ -24,7 +34,7 @@ export function createExpoPlayer(): VoicePlayer {
   const listeners = new Set<(status: PlayerStatus) => void>();
   const ensure = (): AudioPlayer => {
     if (player) return player;
-    player = createAudioPlayer(null, { updateInterval: PLAYER_UPDATE_INTERVAL_MS });
+    player = createAudioPlayer(null, { updateInterval: PLAYER_UPDATE_INTERVAL_MS, keepAudioSessionActive: KEEP_AUDIO_SESSION_ACTIVE });
     player.addListener("playbackStatusUpdate", (status: AudioStatus) => {
       const mapped: PlayerStatus = {
         positionMs: Math.round(status.currentTime * 1000),

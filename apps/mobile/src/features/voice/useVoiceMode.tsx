@@ -137,6 +137,7 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
       getConnection,
       ...sharedAudio(),
       appInForeground: () => AppState.currentState === "active",
+      appInBackground: () => AppState.currentState === "background",
       canPlayScreenOff: () => Platform.OS === "android" && prefsStore.getState().voicePlayScreenOff && androidConnectionServices().isScreenOffOrLocked(),
       backgroundTimer: backgroundTimer(),
       canSubmit,

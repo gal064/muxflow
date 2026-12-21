@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTimer } from "../../protocol/backgroundTimer";
 import { ConnectionClosedError, HostError } from "../../protocol/HostConnection";
 import { Operation, ResponseSchema, VoiceReadiness, VoiceResponseSchema, VoiceSpeechSchema, type VoiceSpeech } from "../../protocol/gen/envelope_pb";
+import type { VoiceAudioHold } from "./audioPorts";
 import type { VoiceHaptics } from "./haptics";
 import type { VoiceTones } from "./tones";
 import { VoiceRecorderCoordinator } from "./recorderCoordinator";
@@ -28,6 +29,16 @@ class FakeTones implements VoiceTones {
   failed() { this.calls.push("failed"); }
 }
 
+class FakeAudioHold implements VoiceAudioHold {
+  readonly calls: string[] = [];
+  private holders = 0;
+  /** Appended to each call, to see what else was true at that moment. */
+  probe: () => string = () => "";
+  get held() { return this.holders > 0; }
+  acquire() { this.holders += 1; this.calls.push(`acquire${this.probe()}`); }
+  release() { this.holders -= 1; this.calls.push(`release${this.probe()}`); }
+}
+
 function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHoldMs = 0, backgroundTimer?: BackgroundTimer) {
   const haptics = new FakeHaptics();
   const tones = new FakeTones();
@@ -39,7 +50,9 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
   const recorderCoordinator = new VoiceRecorderCoordinator();
   const player = new FakePlayer();
   const files = new FakeFiles();
+  const audioHold = new FakeAudioHold();
   let foreground = true;
+  let inBackground = false;
   let canSubmit = true;
   let autoPlay = true;
   let screenOff = false;
@@ -60,6 +73,7 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     player,
     files,
     appInForeground: () => foreground,
+    appInBackground: () => inBackground,
     canPlayScreenOff: () => screenOff,
     backgroundTimer,
     autoPlay,
@@ -70,6 +84,7 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     },
     haptics,
     tones,
+    audioHold,
     toast: (message) => toasts.push(message),
     log: (line) => logs.push(line),
     now: () => Date.now(),
@@ -83,11 +98,13 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     files,
     haptics,
     tones,
+    audioHold,
     controller,
     toasts,
     logs,
     keepAlive,
     setForeground: (value: boolean) => { foreground = value; },
+    setBackground: (value: boolean) => { inBackground = value; foreground = !value; },
     setScreenOff: (value: boolean) => { screenOff = value; },
     setCanSubmit: (value: boolean) => { canSubmit = value; },
     setAutoPlay: (value: boolean) => { autoPlay = value; controller.setAutoPlay(value); },
@@ -1890,5 +1907,113 @@ describe("VoiceController after release, whatever the user does next", () => {
     await left.endUtterance();
     expect(h.toasts).toEqual(["The agent has left. Your voice message wasn't sent."]);
     expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+  });
+});
+
+describe("VoiceController pausing other audio", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("holds from focus through a take and a reply, and gives it back on blur", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.controller.beginUtterance();
+    await settle();
+    await h.controller.endUtterance();
+    h.controller.onVoiceReply(reply("agent-a", "Done."));
+    expect(h.player.playing).toBe(true);
+    h.player.emit({ positionMs: 0, durationMs: 1_000, playing: false, finished: true });
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.controller.blur();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("keeps it through iOS inactive, gives it back in the background, and holds again on return", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+
+    h.setForeground(false);
+    h.controller.onAppInactive();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+    h.setBackground(true);
+    h.controller.onAppBackground();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+
+    h.setBackground(false);
+    h.controller.onAppActive();
+    expect(h.audioHold.calls).toEqual(["acquire", "release", "acquire"]);
+  });
+
+  it("keeps it while replies play with the phone off, until the phone is used elsewhere", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+
+    h.setBackground(true);
+    h.setScreenOff(true);
+    h.controller.onAppInactive();
+    h.controller.onAppBackground();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.setScreenOff(false);
+    await vi.advanceTimersByTimeAsync(SCREEN_OFF_CHECK_MS);
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("keeps it until a locked take left on blur has stopped recording", async () => {
+    const h = harness();
+    h.audioHold.probe = () => ` recording=${h.recorder.recording}`;
+    h.controller.focus();
+    await settle();
+    h.controller.beginUtterance();
+    await settle();
+    h.controller.lockUtterance();
+
+    h.controller.blur();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire recording=false", "release recording=false"]);
+    expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+  });
+
+  it("holds on the next focus after a screen that was left while the app was in the background", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+    h.setBackground(true);
+    h.controller.onAppBackground();
+    // The screen goes while backgrounded (a take landed), so no `onAppActive` reaches it on return.
+    h.controller.blur();
+    h.setBackground(false);
+
+    h.controller.focus();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release", "acquire"]);
+  });
+
+  it("keeps it until a recorder prepare still running at blur has settled", async () => {
+    const h = harness();
+    h.controller.focus();
+    h.controller.blur();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("gives it back when the session ends, and never holds outside a focused screen", async () => {
+    const h = harness();
+    h.controller.onAppActive();
+    expect(h.audioHold.calls).toEqual([]);
+
+    h.controller.focus();
+    await settle();
+    h.controller.dispose();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
   });
 });
