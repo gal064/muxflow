@@ -1011,9 +1011,9 @@ message GitDiff {
   bool old_missing = 12;
   bool new_missing = 13;
   uint32 hunk_count = 14;
-  // Set instead of `old_content`/`new_content` when the body is large enough
-  // that inlining it would stall the shared control lane. The desktop fetches
-  // the exact same bytes with OPERATION_GIT_DIFF_CONTENT over the bulk lane.
+  // Set instead of `old_content`/`new_content` for hunk-only reads and bodies
+  // too large for the control lane. OPERATION_GIT_DIFF_CONTENT reads a side
+  // over the bulk lane if needed.
   GitDiffContentRef old_content_ref = 15;
   GitDiffContentRef new_content_ref = 16;
 }
@@ -1113,9 +1113,12 @@ message GitRequest {
   // repository lock. Refused while a conflict is open. A commit Git refuses
   // leaves the index as it was.
   bool commit_all = 20;
+  // OPERATION_GIT_DIFF: defer both sides when the patch carries hunks.
+  // A change with no drawable hunks still needs the whole file.
+  bool hunks_only = 21;
   // Read-only views that need the patch, current branch and totals only.
   // Omits diff bodies, diff status, branch names and per-file summaries.
-  bool compact = 21;
+  bool compact = 22;
 }
 
 // One file of a branch summary. Renames are not detected: a renamed file is

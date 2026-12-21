@@ -113,8 +113,16 @@ describe.skipIf(!availability.available || !hasGit)(`live Git details (${availab
     expect(compact.status).toBeUndefined();
     expect(compact.diff!.oldContent).toHaveLength(0);
     expect(compact.diff!.newContent).toHaveLength(0);
+    expect(compact.diff!.oldContentRef).toBeUndefined();
+    expect(compact.diff!.newContentRef).toBeUndefined();
     expect(new TextDecoder().decode(compact.diff!.patch)).toContain("+A line not committed.");
     diff.git!.compact = false;
+    diff.git!.operationId = newOperationId();
+    const hunks = (await control.request(diff)).git!;
+    expect(hunks.diff!.patch).toEqual(compact.diff!.patch);
+    expect(hunks.status).toBeDefined();
+    expect(hunks.diff!.oldContentRef).toBeDefined();
+    diff.git!.hunksOnly = false;
     diff.git!.operationId = newOperationId();
     const full = (await control.request(diff)).git!;
     expect(full.diff!.patch).toEqual(compact.diff!.patch);

@@ -584,8 +584,8 @@ impl GitDiffView {
         cx.notify();
     }
 
-    /// "Show whole file" and back. The whole file needs both sides, which a
-    /// hunks read left on the host when they were large: then it reads again.
+    /// "Show whole file" and back. A hunk-only read left the sides on the
+    /// host, so switching to the whole file asks for them once.
     fn toggle_whole(&mut self, cx: &mut Context<Self>) {
         self.whole = !self.whole;
         // A read in flight was asked for hunks only: ask again with the sides.
