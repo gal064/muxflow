@@ -54,11 +54,11 @@ export function AgentIcon({ adapterId, size, color }: { adapterId: string; size:
   );
 }
 
-/** The desktop `Icon` set's pin, beside a pinned row's name. */
-export function PinIcon({ size, color }: { size: number; color: string }) {
+/** The desktop `Icon` set's pin, beside a pinned row's name. `filled` fills its head: the pinned state of a pin toggle. */
+export function PinIcon({ size, color, filled = false }: { size: number; color: string; filled?: boolean }) {
   return (
     <Svg height={size} viewBox={PIN_ICON.viewBox} width={size}>
-      {PIN_ICON.paths.map((d) => <Path d={d} fill="none" key={d} stroke={color} strokeLinecap="round" strokeLinejoin="round" strokeWidth={PIN_ICON.strokeWidth} />)}
+      {PIN_ICON.paths.map((d, index) => <Path d={d} fill={filled && index === 0 ? color : "none"} key={d} stroke={color} strokeLinecap="round" strokeLinejoin="round" strokeWidth={PIN_ICON.strokeWidth} />)}
     </Svg>
   );
 }
