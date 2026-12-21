@@ -13,7 +13,7 @@ import { utf8Encode } from "../terminal/bytes";
 import { CR } from "../terminal/chips";
 import { SUBMIT_DELAY_MS } from "../terminal/TerminalController";
 import type { AgentLifecycle } from "../../store/sessionStore";
-import { RECORDING_MIME, type PlayerStatus, type VoiceFiles, type VoicePlayer, type VoiceRecorder } from "./audioPorts";
+import { RECORDING_MIME, type PlayerStatus, type VoiceAudioHold, type VoiceFiles, type VoicePlayer, type VoiceRecorder } from "./audioPorts";
 import type { VoiceHaptics } from "./haptics";
 import type { VoiceRecorderCoordinator } from "./recorderCoordinator";
 import type { VoiceTones } from "./tones";
@@ -35,6 +35,8 @@ export interface VoiceControllerOptions {
   files: VoiceFiles;
   /** `AppState.currentState === "active"`: nothing auto-plays in the background (§1). */
   appInForeground: () => boolean;
+  /** `AppState.currentState === "background"`; iOS `inactive` (Control Center) is not. Absent means never. */
+  appInBackground?: () => boolean;
   /**
    * The phone is off or locked and the preference allows replies then. Checked
    * when the app backgrounds and every `SCREEN_OFF_CHECK_MS` after, so unlocking
@@ -47,6 +49,8 @@ export interface VoiceControllerOptions {
   haptics?: VoiceHaptics;
   /** Short tones for the same steps, all but the press (a sound there would be recorded). */
   tones?: VoiceTones;
+  /** Pauses other apps' audio while this session is in use (`syncAudioHold`). */
+  audioHold?: VoiceAudioHold;
   /** Initial reply playback speed; `setPlaybackRate` follows the preference afterwards. */
   playbackRate?: number;
   /** Initial autoplay preference; `setAutoPlay` follows it afterwards. */
@@ -204,6 +208,8 @@ export class VoiceController {
   private lastLifecycle: AgentLifecycle | undefined;
   /** The "you" message whose pickup by the agent was already acknowledged. */
   private workingAckedFor: string | undefined;
+  /** This controller holds `audioHold`. */
+  private holdingAudio = false;
 
   constructor(private readonly options: VoiceControllerOptions) {
     this.sessionKey = options.sessionKey ?? `${options.serverIdentity}:${options.paneId}`;
@@ -262,6 +268,7 @@ export class VoiceController {
     if (this.disposed) return;
     this.focused = true;
     this.log("screen.focus");
+    this.syncAudioHold();
     void this.refreshStatus(true);
     if (register && this.options.registerWithHost !== false) {
       this.wantRegistered = true;
@@ -287,11 +294,13 @@ export class VoiceController {
     if (this.recordingPhase() === "recordingLocked") void this.endUtterance();
     else if (this.recordingPhase() !== undefined) void this.cancelUtterance();
     else this.disarm();
+    this.syncAudioHold();
   }
 
   /** The app came back to the foreground while this screen is on top. */
   onAppActive(): void {
     this.endScreenOff();
+    this.syncAudioHold();
     if (this.focused) this.arm();
     this.playUnplayedIfListening();
   }
@@ -311,6 +320,7 @@ export class VoiceController {
     this.endScreenOff();
     if (this.focused && this.options.canPlayScreenOff?.() === true) this.watchScreenOff();
     else this.stopForExit("background");
+    this.syncAudioHold();
   }
 
   /** Every reconnect is a new connection, and the host's registration is per connection (§4.3). */
@@ -382,6 +392,7 @@ export class VoiceController {
     this.unsubscribePlayer();
     const store = this.options.store.getState();
     this.stopForExit("dispose");
+    this.syncAudioHold();
     this.loadedMessageId = undefined;
     const reply = latestReply(store.sessions[this.sessionKey]);
     if (reply?.fileUri) this.options.files.delete(reply.fileUri);
@@ -1022,6 +1033,7 @@ export class VoiceController {
       }
       this.screenOffTimer = undefined;
       this.stopForExit("screenOn");
+      this.syncAudioHold();
     });
   }
 
@@ -1127,6 +1139,7 @@ export class VoiceController {
       })
       .finally(() => {
         this.arming = undefined;
+        this.syncAudioHold();
       });
   }
 
@@ -1258,6 +1271,25 @@ export class VoiceController {
 
   private setListening(listening: boolean): void {
     this.options.recorderCoordinator.setListening(this.recorderOwner, listening);
+    this.syncAudioHold();
+  }
+
+  /**
+   * Other apps' audio stays paused while this session is in use: its screen is
+   * focused and in front (or playing with the phone off), or its take is still
+   * recording or arming. A take on its way after that does not keep it, and neither does
+   * iOS `inactive` (Control Center) undo it.
+   */
+  private syncAudioHold(): void {
+    const inBackground = this.options.appInBackground?.() === true;
+    const inUse = !this.disposed && this.focused && (!inBackground || this.screenOffTimer !== undefined);
+    // A prepare still running activates the iOS session when it lands, so the hold waits for it.
+    const want = inUse || this.arming !== undefined || this.options.recorderCoordinator.isListeningFor(this.recorderOwner);
+    if (want === this.holdingAudio) return;
+    this.holdingAudio = want;
+    this.log(`audio.${want ? "hold" : "release"}`);
+    if (want) this.options.audioHold?.acquire();
+    else this.options.audioHold?.release();
   }
 
   private log(line: string): void {

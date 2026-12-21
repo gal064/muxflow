@@ -2,16 +2,85 @@
 // the first voice surface renders (§2c: nothing audio-related loads before
 // that). The Voice screen and a chat in voice mode share it.
 
+import { AppState } from "react-native";
+
 import { log } from "../../session/log";
+import { createAudioHold, type AudioHoldDriver } from "./audioHold";
 import { createExpoFiles } from "./files";
 import { createExpoHaptics } from "./haptics";
 import { createExpoPlayer } from "./player";
 import { createExpoRecorder } from "./recorder";
-import { createExpoTones } from "./tones";
+import { createExpoTones, type VoiceTones } from "./tones";
 
-let audio: { recorder: ReturnType<typeof createExpoRecorder>; player: ReturnType<typeof createExpoPlayer>; files: ReturnType<typeof createExpoFiles>; haptics: ReturnType<typeof createExpoHaptics>; tones: ReturnType<typeof createExpoTones> } | undefined;
+/** Long enough for the longest tone (165 ms) to finish before other audio comes back. */
+const RELEASE_GRACE_MS = 400;
+/**
+ * iOS: expo-audio turns the session off 100 ms after a player is removed when
+ * no other player keeps it, which lets other audio resume while a replaced
+ * reply's player goes mid voice mode. The hold takes it back after that.
+ */
+const REFRESH_AFTER_PLAYER_RELEASE_MS = 250;
+
+let audio: ReturnType<typeof createAudio> | undefined;
 
 export function sharedAudio() {
-  audio ??= { recorder: createExpoRecorder(log), player: createExpoPlayer(), files: createExpoFiles(), haptics: createExpoHaptics(), tones: createExpoTones() };
+  audio ??= createAudio();
   return audio;
+}
+
+function createAudio() {
+  const audioHold = createAudioHold(nativeAudioFocus(), {
+    graceMs: () => (AppState.currentState === "active" ? RELEASE_GRACE_MS : 0),
+    log,
+  });
+  AppState.addEventListener("change", (next) => {
+    if (next !== "active") audioHold.flush();
+  });
+  const player = createExpoPlayer();
+  const heldPlayer: typeof player = {
+    ...player,
+    release: () => {
+      player.release();
+      if (audioHold.held) setTimeout(() => audioHold.refresh(), REFRESH_AFTER_PLAYER_RELEASE_MS);
+    },
+  };
+  const tones = createExpoTones();
+  // A tone after voice mode was left (a take that landed late) would pause other audio again for a moment.
+  const heldTones: VoiceTones = {
+    sent: () => {
+      if (audioHold.held) tones.sent();
+    },
+    working: () => {
+      if (audioHold.held) tones.working();
+    },
+    failed: () => {
+      if (audioHold.held) tones.failed();
+    },
+  };
+  return { recorder: createExpoRecorder(log), player: heldPlayer, files: createExpoFiles(), haptics: createExpoHaptics(), tones: heldTones, audioHold };
+}
+
+interface NativeVoiceAudioFocus {
+  /** Synchronous on Android, so the pause is taken before a reply that starts right after it. */
+  holdVoiceAudioFocus(): boolean | Promise<boolean>;
+  releaseVoiceAudioFocus(): void | Promise<void>;
+}
+
+/**
+ * The pause itself is native (`muxflow-ssh`): iOS holds the app's audio
+ * session active, Android holds transient audio focus. expo-audio gives the
+ * pause back after every reply and takes none for the recorder on Android.
+ */
+function nativeAudioFocus(): AudioHoldDriver {
+  const native = require("../../../modules/muxflow-ssh").default as NativeVoiceAudioFocus;
+  const granted = (held: boolean): void => {
+    if (!held) throw new Error("refused by the OS");
+  };
+  return {
+    activate: () => {
+      const held = native.holdVoiceAudioFocus();
+      return typeof held === "boolean" ? granted(held) : held.then(granted);
+    },
+    deactivate: () => native.releaseVoiceAudioFocus(),
+  };
 }
