@@ -140,7 +140,7 @@ fn diff_response(repo: &str, path_bytes: &[u8], generation: u64) -> Value {
     json!({
         "diff": {
             "repository": repository(repo), "target": "unstaged", "path": path_bytes,
-            "displayPath": "a.txt", "oldContent": b"base\n", "newContent": b"changed\n",
+            "displayPath": "a.txt", "oldContent": "YmFzZQo=", "newContent": "Y2hhbmdlZAo=",
             "sourceGeneration": format!("source-{generation}"), "hunkCount": 1,
         },
         "status": status_in(repo, generation, vec![entry(A, "a.txt", "none", "modified")]),
@@ -485,6 +485,18 @@ fn groups_conflicts_staged_and_one_changes_list_and_shows_nothing_ignored() {
         ],
     ));
     assert!(group_entries(&ignored_only.entries).is_empty());
+}
+
+#[test]
+fn decodes_command_bytes_and_rejects_malformed_base64() {
+    let decode = |stdout: &str| {
+        let value = json!({ "command": { "stdout": stdout, "stderr": "/w==" } });
+        model::response_command(model::response(value).unwrap())
+    };
+    let result = decode("b2s=").unwrap();
+    assert_eq!(result.stdout, "ok");
+    assert_eq!(result.stderr, "Git returned non-UTF-8 output.");
+    assert!(decode("!").is_err());
 }
 
 #[test]

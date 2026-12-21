@@ -666,11 +666,7 @@ async fn serve_connection(
         Arc::clone(&closed),
         client_hello.connection_epoch,
     ));
-    files.spawn_watcher(
-        Arc::clone(&closed),
-        control_tx.clone(),
-        Arc::clone(&overflowed),
-    );
+    let mut watcher_started = false;
 
     TopologyActor {
         closed: Arc::clone(&closed),
@@ -865,6 +861,16 @@ async fn serve_connection(
                 }
                 if closed.load(Ordering::Acquire) {
                     cancellation.store(true, Ordering::Release);
+                }
+                // Start once, before dispatching the first watch. Other clients
+                // need neither a native watcher nor its polling fallback.
+                if !watcher_started && request.operation() == v1::Operation::WatchDirectory {
+                    files.spawn_watcher(
+                        Arc::clone(&closed),
+                        control_tx.clone(),
+                        Arc::clone(&overflowed),
+                    );
+                    watcher_started = true;
                 }
                 let detached_work =
                     policy.scheduling == requests::operation_policy::Scheduling::Detached;
