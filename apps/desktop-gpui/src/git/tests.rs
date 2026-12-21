@@ -1749,6 +1749,13 @@ fn with_hunks(command: &GitCommand) -> Option<Result<Value, String>> {
             let mut response = diff_response("repo", b"a.txt", 1);
             response["diff"]["target"] = json!(command.diff_target);
             response["diff"]["hunkCount"] = json!(2);
+            if command.hunks_only {
+                for side in ["old", "new"] {
+                    response["diff"][format!("{side}Content")] = json!("");
+                    response["diff"][format!("{side}ContentRef")] =
+                        json!({"size": "5", "contentDigest": "digest"});
+                }
+            }
             response["diff"]["patch"] = json!(base64::Engine::encode(
                 &base64::engine::general_purpose::STANDARD,
                 TWO_HUNKS
@@ -1773,6 +1780,7 @@ fn draws_the_hunks_and_stages_the_one_asked_for(cx: &mut TestAppContext) {
 
     view.update(cx, |view, cx| view.stage_hunk(1, cx));
     cx.run_until_parked();
+    assert!(panel.fake.requests.borrow()[1].hunks_only);
     let mutate = panel.fake.requests.borrow()[2].clone();
     assert_eq!(mutate.operation, "mutate");
     assert_eq!(mutate.hunk_index, 1);
@@ -1780,6 +1788,10 @@ fn draws_the_hunks_and_stages_the_one_asked_for(cx: &mut TestAppContext) {
     // The whole file is today's diff, drawn from both sides.
     view.update(cx, |view, cx| view.show_whole_file(cx));
     cx.run_until_parked();
+    let requests = panel.fake.requests.borrow();
+    let whole = requests.last().unwrap();
+    assert_eq!(whole.operation, "diff");
+    assert!(!whole.hunks_only);
     assert!(view.read_with(cx, |view, _| view.hunk_headers()).is_empty());
     assert_eq!(view.read_with(cx, |view, _| view.shown()), (true, None));
 }

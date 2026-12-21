@@ -357,7 +357,7 @@ export function gitDiff(
 ): Request {
   return create(RequestSchema, {
     operation: Operation.GIT_DIFF,
-    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget }),
+    git: create(GitRequestSchema, { operationId, root, rootToken, expectedServerIdentity, repositoryId, path, diffTarget, hunksOnly: true }),
   });
 }
 

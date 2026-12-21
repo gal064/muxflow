@@ -35,6 +35,8 @@ pub struct GitCommand {
     #[serde(default)]
     pub diff_target: String,
     #[serde(default)]
+    pub hunks_only: bool,
+    #[serde(default)]
     pub mutation: String,
     #[serde(default)]
     pub hunk_index: u32,
@@ -94,6 +96,7 @@ pub async fn git_request(
         path: command.path,
         original_path: command.original_path,
         diff_target: diff_target_from_name(&command.diff_target)?.into(),
+        hunks_only: command.hunks_only,
         mutation: mutation_from_name(&command.mutation)?.into(),
         hunk_index: command.hunk_index,
         confirmation_token: command.confirmation_token,
