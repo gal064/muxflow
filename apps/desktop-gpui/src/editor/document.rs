@@ -194,19 +194,51 @@ impl Document {
             // A read in flight wins over what an earlier one or an event said.
             (Some(_), Content::Loading) if self.load.is_some() => Content::Loading,
             (Some(error), Content::Loading) => Content::Failed(error.clone()),
+            // A read failure must leave unsaved text available to copy.
+            (Some(_), Content::Text) if self.save_state() != Some(SaveState::Saved) => {
+                Content::Text
+            }
             (Some(error), _) => Content::Changed(error.clone()),
             (None, content) => content.clone(),
         }
     }
 
     pub fn save_state(&self) -> Option<SaveState> {
+        self.draft().map(|view| view.state)
+    }
+
+    /// The watcher and view have gone. Only the write may outlive them:
+    /// a late reread could otherwise replace the draft after a failed save.
+    pub(super) fn retire(&mut self) {
+        self.load_serial += 1;
+        self.load = None;
+        self.reconciliation = Reconciliation::Pending;
+        self.editor = None;
+        self._subscriptions.clear();
+    }
+
+    pub(super) fn owes_save(&self) -> bool {
         self.autosave
             .as_ref()
-            .map(|autosave| autosave.current().state)
+            .is_some_and(|a| !a.settled() || a.saving())
+    }
+
+    pub(super) fn draft(&self) -> Option<&super::autosave::AutosaveView> {
+        self.autosave.as_ref().map(Autosave::current)
+    }
+
+    pub(super) fn copied(&mut self, revision: u64, cx: &mut Context<Self>) {
+        if self.revision == revision
+            && let Some(a) = &mut self.autosave
+            && a.current().state == SaveState::Error
+        {
+            a.copied();
+            cx.notify();
+        }
     }
 
     pub fn save_error(&self) -> Option<String> {
-        self.autosave.as_ref()?.current().error.clone()
+        self.draft()?.error.clone().or_else(|| self.error.clone())
     }
 
     pub fn can_write(&self, cx: &App) -> bool {
@@ -594,40 +626,39 @@ impl Document {
     /// failed save is tried once more first.
     pub fn flush(document: &Entity<Self>, cx: &mut App) -> Task<Result<(), String>> {
         let document = document.clone();
-        // The flush writes what the debounce would have; an edit typed while
-        // it waits arms a debounce of its own, which stays.
-        document.update(cx, |this, _| this.debounce = None);
         cx.spawn(async move |cx| {
-            let mut tried = false;
+            let mut attempted = None;
             loop {
-                let step = document.update(cx, |this, cx| {
-                    let autosave = this.autosave.as_mut()?;
+                let result = document.update(cx, |this, cx| {
+                    let Some(autosave) = &mut this.autosave else {
+                        return Some(Ok(()));
+                    };
                     if autosave.saving() {
                         return None;
                     }
-                    match autosave.current().state {
-                        SaveState::Dirty | SaveState::Error if !tried => {
-                            tried = true;
-                            if let Some(request) = autosave.flush() {
-                                this.start_save(request, cx);
-                            }
-                            None
-                        }
-                        SaveState::Error => {
-                            Some(Err(autosave.current().error.clone().unwrap_or_else(|| {
-                                "The file could not be saved.".to_owned()
-                            })))
-                        }
-                        _ => Some(Ok(())),
+                    if autosave.settled() {
+                        return Some(Ok(()));
                     }
+                    // A flush gets one attempt per revision. A later edit
+                    // still needs its own write, even before its timer fires.
+                    if attempted == Some(autosave.revision()) {
+                        return Some(Err(autosave
+                            .current()
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "The file could not be saved.".to_owned())));
+                    }
+                    this.debounce = None;
+                    attempted = Some(autosave.revision());
+                    if let Some(request) = autosave.flush() {
+                        this.start_save(request, cx);
+                    }
+                    None
                 });
-                match step {
-                    Some(result) => return result,
-                    None if document.read_with(cx, |this, _| this.autosave.is_none()) => {
-                        return Ok(());
-                    }
-                    None => cx.background_executor().timer(POLL).await,
+                if let Some(result) = result {
+                    return result;
                 }
+                cx.background_executor().timer(POLL).await;
             }
         })
     }

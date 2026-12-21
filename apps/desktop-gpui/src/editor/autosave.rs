@@ -21,6 +21,8 @@ const SELF_OPERATIONS: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveState {
     Saved,
+    /// The host rejected this revision, but the user saved a local copy.
+    LocalCopy,
     Dirty,
     Saving,
     Error,
@@ -102,14 +104,15 @@ pub struct Autosave {
     /// The generations our writes produced, so a read that lands late and
     /// finds one of them is not mistaken for someone else's write.
     self_generations: VecDeque<String>,
-    /// The bytes of the write on the wire, as the file will hold them.
-    in_flight: Option<Rope>,
-    /// The generation a read found that write at, if one did before it
-    /// answered: the base to build on should its answer be lost.
+    in_flight: Option<Write>,
+}
+
+/// A queued save needs only a revision. Its bytes and base generation come
+/// from the buffer once the previous write answers.
+struct Write {
+    written: Rope,
     echoed: Option<String>,
-    /// A save asked for while another was on the wire. Only the newest is kept:
-    /// an older one would find itself superseded when its turn came.
-    queued: Option<SaveRequest>,
+    queued: Option<u64>,
 }
 
 impl Autosave {
@@ -127,13 +130,24 @@ impl Autosave {
             self_operations: VecDeque::new(),
             self_generations: VecDeque::new(),
             in_flight: None,
-            echoed: None,
-            queued: None,
         }
     }
 
     pub fn current(&self) -> &AutosaveView {
         &self.view
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        matches!(self.view.state, SaveState::Saved | SaveState::LocalCopy)
+    }
+
+    pub(super) fn copied(&mut self) {
+        self.view.state = SaveState::LocalCopy;
+        self.view.error = None;
     }
 
     /// A write is on the wire.
@@ -160,7 +174,13 @@ impl Autosave {
     /// none: the revision was superseded, nothing is owed, or a write is on the
     /// wire and this one waits behind it.
     pub fn due(&mut self, revision: u64) -> Option<SaveRequest> {
-        if revision != self.revision || self.view.state == SaveState::Saved {
+        if revision != self.revision || self.settled() {
+            return None;
+        }
+        self.view.state = SaveState::Saving;
+        self.view.error = None;
+        if let Some(write) = &mut self.in_flight {
+            write.queued = Some(revision);
             return None;
         }
         let operation_id = uuid::Uuid::new_v4().to_string();
@@ -168,8 +188,6 @@ impl Autosave {
         if self.self_operations.len() > SELF_OPERATIONS {
             self.self_operations.pop_front();
         }
-        self.view.state = SaveState::Saving;
-        self.view.error = None;
         let request = SaveRequest {
             operation_id,
             content: self.view.content.clone(),
@@ -178,11 +196,11 @@ impl Autosave {
             revision,
             external_epoch: self.external_epoch,
         };
-        if self.saving() {
-            self.queued = Some(request);
-            return None;
-        }
-        self.in_flight = Some(Rope::from(request.written().as_str()));
+        self.in_flight = Some(Write {
+            written: Rope::from(request.written().as_str()),
+            echoed: None,
+            queued: None,
+        });
         Some(request)
     }
 
@@ -201,56 +219,34 @@ impl Autosave {
         request: &SaveRequest,
         result: Result<String, String>,
     ) -> Option<SaveRequest> {
-        self.in_flight = None;
-        let echoed = self.echoed.take();
-        // A newer external generation replaced the buffer while this was on
-        // the wire: its answer describes content nobody is looking at.
+        let write = self.in_flight.take()?;
         if request.external_epoch == self.external_epoch {
+            // A newer edit must build on the generation this write produced.
+            // A watcher can see it even if the write's answer was lost.
             match &result {
                 Ok(generation) => {
+                    self.view.generation = generation.clone();
                     self.self_generations.push_back(generation.clone());
                     if self.self_generations.len() > SELF_OPERATIONS {
                         self.self_generations.pop_front();
                     }
                 }
-                // The write landed but its answer did not: the next one
-                // builds on what it left, or every retry is refused as stale.
                 Err(_) => {
-                    if let Some(generation) = echoed {
+                    if let Some(generation) = write.echoed {
                         self.view.generation = generation;
                     }
                 }
             }
-            match result {
-                Ok(generation) if request.revision == self.revision => {
-                    self.view = AutosaveView {
-                        content: request.content.clone(),
-                        generation,
-                        line_ending: request.line_ending,
-                        state: SaveState::Saved,
-                        error: None,
-                    };
-                }
-                // The buffer moved on while this was saving. The next write
-                // must build on what this one produced.
-                Ok(generation) => {
-                    self.view.generation = generation;
-                    self.view.state = SaveState::Dirty;
-                }
-                Err(error) if request.revision == self.revision => {
-                    self.view.state = SaveState::Error;
-                    self.view.error = Some(error);
-                }
-                Err(_) => {}
+            if request.revision == self.revision {
+                self.view.error = result.err();
+                self.view.state = if self.view.error.is_some() {
+                    SaveState::Error
+                } else {
+                    SaveState::Saved
+                };
             }
         }
-        let mut next = self.queued.take()?;
-        if next.revision != self.revision || next.external_epoch != self.external_epoch {
-            return None;
-        }
-        next.generation = self.view.generation.clone();
-        self.in_flight = Some(Rope::from(next.written().as_str()));
-        Some(next)
+        self.due(write.queued?)
     }
 
     /// Content that changed on disk, last writer wins. Returns false for the
@@ -264,12 +260,10 @@ impl Autosave {
         // someone else's change would put the buffer back to what was written
         // and drop everything typed since.
         if operation_id.is_none() {
-            if self
-                .in_flight
-                .as_ref()
-                .is_some_and(|written| *written == snapshot.content)
+            if let Some(write) = &mut self.in_flight
+                && write.written == snapshot.content
             {
-                self.echoed = Some(snapshot.generation);
+                write.echoed = Some(snapshot.generation);
                 return false;
             }
             if self.self_generations.contains(&snapshot.generation) {
@@ -283,7 +277,6 @@ impl Autosave {
         self.self_generations.clear();
         self.revision += 1;
         self.external_epoch += 1;
-        self.queued = None;
         self.view = AutosaveView {
             content: snapshot.content,
             generation: snapshot.generation,
@@ -384,6 +377,7 @@ mod tests {
         let second = autosave
             .finished(&first, Ok("2".into()))
             .expect("the queued save runs");
+        assert_eq!(autosave.current().state, SaveState::Saving);
         assert_eq!(second.content.to_string(), "ccc");
         assert_eq!(second.generation, "2");
         assert_eq!(autosave.finished(&second, Ok("3".into())), None);

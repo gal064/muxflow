@@ -3140,6 +3140,35 @@ fn the_pinned_only_filter_is_set_from_either_palette_command(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_bulk_close_leaves_a_reused_preview_slot_open(cx: &mut TestAppContext) {
+    let tabs = json!([doc("a", "main.rs", 0), doc("b", "lib.rs", 1)]);
+    let mut shell = shell(cx, tabs, json!({}));
+    let workspaces = shell.workspaces();
+    shell.visual.update(|_, cx| {
+        workspaces.update(cx, |this, cx| {
+            let view = this.view(cx);
+            let files = view
+                .tabs
+                .into_iter()
+                .filter(|tab| tab.app_tab_id().is_some())
+                .collect();
+            this.close_tab_set(view.scope, files, false, cx);
+            this.update_app_state(
+                |state| {
+                    let tab = state.app_tabs.iter_mut().find(|tab| tab.id == "a").unwrap();
+                    tab.resource = "/repo/new.rs".into();
+                    tab.title = "new.rs".into();
+                    true
+                },
+                cx,
+            );
+        });
+    });
+    shell.settle();
+    assert_eq!(shell.app_tab_ids(), ["a"]);
+}
+
+#[gpui_kit::test]
 fn closing_a_file_tab_says_nothing(cx: &mut TestAppContext) {
     let tabs = json!([doc("a", "main.rs", 0)]);
     let mut shell = shell(cx, tabs, json!({ "tabsInTitleBar": false }));
