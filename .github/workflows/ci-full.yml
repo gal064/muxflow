@@ -40,10 +40,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       RUST_MIN_STACK: '8388608'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: brew install tmux
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # Bump to drop every saved Rust cache at once.
           prefix-key: v1-rust
@@ -52,7 +52,7 @@ jobs:
           cache-directories: ${{ env.VENDOR_BUILD_STORE }}
           # Only main saves (the nightly run); releases and branches read it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-nextest@0.9.152
       - name: Restore the vendor crates' build output
@@ -82,8 +82,8 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/work/cache/release-target/macos
       VENDOR_BUILD_PROFILE: release
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - run: rustup show active-toolchain || rustup toolchain install
@@ -100,7 +100,7 @@ jobs:
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
         with:
           tool: cargo-about@0.9.3
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       - name: Build the package (ad-hoc signed)
         run: release/macos/build-package.sh
       - name: Keep the vendor crates' build output

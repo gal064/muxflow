@@ -52,13 +52,13 @@ jobs:
       # on a simulator that may still be settling.
       MAESTRO_DRIVER_STARTUP_TIMEOUT: '300000'
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - name: Toolchain
         id: toolchain
         run: |
@@ -86,14 +86,14 @@ jobs:
       # locally ad hoc signed QA artifact, never a distribution build.
       - name: Restore compiled simulator app
         id: simulator-app
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tmp/work/ios/Build/Products/Release-iphonesimulator/Muxflow.app
           key: ios-simulator-app-${{ runner.arch }}-${{ steps.toolchain.outputs.cache-key }}-${{ hashFiles('apps/mobile/**', 'packages/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches/**') }}
       # The contract only depends on these inputs, so a pass on them stands.
       - name: Restore native SSH contract pass
         id: native-contract
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tmp/ios-native-contract-passed
           key: ios-native-contract-${{ runner.arch }}-${{ steps.toolchain.outputs.cache-key }}-${{ hashFiles('apps/mobile/modules/muxflow-ssh/**', 'tests/mobile/ios/check-native.sh', 'tests/mobile/ios/native-transport.m', 'tests/mobile/ios/ssh-spike.c', 'tests/mobile/ios/ssh-fixture.py') }}
@@ -117,7 +117,7 @@ jobs:
           cp "$reports"/native-transport* "$RUNNER_TEMP/ios-native-crashes/" || echo 'No crash report found'
       - name: Remember native SSH contract pass
         if: steps.native-contract.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tmp/ios-native-contract-passed
           key: ${{ steps.native-contract.outputs.cache-primary-key }}
@@ -129,7 +129,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/maestro/bin/maestro" --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build fixture host
@@ -142,7 +142,7 @@ jobs:
       # Keep a successfully built app even when a later UI assertion fails.
       - name: Cache compiled simulator app
         if: steps.simulator-app.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tmp/work/ios/Build/Products/Release-iphonesimulator/Muxflow.app
           key: ${{ steps.simulator-app.outputs.cache-primary-key }}
@@ -150,7 +150,7 @@ jobs:
         run: bash tests/mobile/ios/launch-simulator.sh
       - name: SSH, terminal and Markdown UI flows
         run: bash tests/mobile/ios/test-simulator.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: ios-simulator-evidence
@@ -172,7 +172,7 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=6144
       OPENSSL_DOWNLOAD: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate TestFlight audience
         env:
           TESTFLIGHT_AUDIENCE: ${{ inputs.audience }}
@@ -194,12 +194,12 @@ jobs:
       - name: Require a fresh run
         # Retry upload with the retained IPA; a new binary needs a new number.
         run: test "$GITHUB_RUN_ATTEMPT" = 1
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - name: Toolchain and release versions
         run: |
           xcodebuild -version
@@ -223,7 +223,7 @@ jobs:
           MUXFLOW_APPLE_TEAM_ID: ${{ secrets.MUXFLOW_APPLE_TEAM_ID }}
         run: uv run --no-project release/ios/testflight.py build
       - name: Retain the exact upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-testflight-${{ github.sha }}
           path: |
@@ -259,14 +259,14 @@ jobs:
           uv run --no-project release/ios/distribute.py external
       - name: Build logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-testflight-logs-${{ github.run_id }}
           path: tmp/release/ios/*.log
           if-no-files-found: ignore
       - name: Apple build record
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-testflight-apple-${{ github.run_id }}
           path: tmp/release/ios/apple-build.json
