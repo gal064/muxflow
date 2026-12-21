@@ -43,9 +43,11 @@ export class FrameAccumulator {
       this.tail = 0;
     }
     if (this.tail + chunk.byteLength > this.bytes.byteLength) {
-      // Compact and, if still short, grow to at least double.
+      // A stream can stay mid-frame at every read. Limit speculative growth
+      // while still growing geometrically for a single large pending frame.
       const needed = pending + chunk.byteLength;
-      const grown = new Uint8Array(Math.max(needed, this.bytes.byteLength * 2));
+      const reserve = Math.min(this.bytes.byteLength * 2, 1024 * 1024);
+      const grown = new Uint8Array(Math.max(needed, pending * 2, reserve));
       grown.set(this.bytes.subarray(this.head, this.tail), 0);
       this.bytes = grown;
       this.head = 0;

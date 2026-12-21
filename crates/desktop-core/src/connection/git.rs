@@ -256,10 +256,9 @@ fn status_entry_json(value: &v1::GitStatusEntry) -> Value {
 fn diff_json(value: &v1::GitDiff) -> Value {
     json!({ "repository": value.repository.as_ref().map(repository_json), "target": diff_target_name(value.target),
         "path": value.path, "originalPath": value.original_path, "displayPath": value.display_path,
-        // The hunks the tab draws; a hunk index sent back names one of them.
-        // Base64, as paths are, rather than an array of numbers.
+        // As with paths, avoid a JSON number per byte on the desktop hop.
         "patch": BASE64.encode(&value.patch),
-        "oldContent": value.old_content, "newContent": value.new_content,
+        "oldContent": BASE64.encode(&value.old_content), "newContent": BASE64.encode(&value.new_content),
         "sourceGeneration": value.source_generation, "binary": value.binary, "tooLarge": value.too_large,
         "oldMissing": value.old_missing, "newMissing": value.new_missing, "hunkCount": value.hunk_count,
         "oldContentRef": value.old_content_ref.as_ref().map(content_ref_json),
@@ -283,7 +282,7 @@ fn branch_summary_json(value: &v1::GitBranchSummary) -> Value {
 }
 
 fn command_json(value: &v1::GitCommandResult) -> Value {
-    json!({ "exitCode": value.exit_code, "stdout": value.stdout, "stderr": value.stderr,
+    json!({ "exitCode": value.exit_code, "stdout": BASE64.encode(&value.stdout), "stderr": BASE64.encode(&value.stderr),
         "status": value.status.as_ref().map(status_json), "applied": value.applied,
         "refreshFailed": value.refresh_failed, "refreshError": value.refresh_error,
         "outcome": command_outcome_name(value.outcome), "stdoutTruncated": value.stdout_truncated,
@@ -363,6 +362,8 @@ mod tests {
                 refresh_failed: true,
                 refresh_error: "cancelled after apply".into(),
                 outcome: v1::GitCommandOutcome::PartialOrUnknown.into(),
+                stdout: b"ok".to_vec(),
+                stderr: vec![0xff],
                 stdout_truncated: true,
                 error: "outcome requires authority refresh".into(),
                 pre_status_generation: u64::MAX - 1,
@@ -378,6 +379,8 @@ mod tests {
         assert_eq!(value["command"]["status"], Value::Null);
         assert_eq!(value["command"]["refreshError"], "cancelled after apply");
         assert_eq!(value["command"]["outcome"], "partialOrUnknown");
+        assert_eq!(value["command"]["stdout"], "b2s=");
+        assert_eq!(value["command"]["stderr"], "/w==");
         assert_eq!(value["command"]["stdoutTruncated"], true);
         assert_eq!(
             value["command"]["preStatusGeneration"],
@@ -459,6 +462,8 @@ mod tests {
             diff: Some(v1::GitDiff {
                 target: v1::GitDiffTarget::Base.into(),
                 patch: b"@@ -1 +1 @@\n".to_vec(),
+                old_content: vec![0, 0xff],
+                new_content: b"changed".to_vec(),
                 ..Default::default()
             }),
             branch_summary: Some(v1::GitBranchSummary {
@@ -476,6 +481,8 @@ mod tests {
         });
         assert_eq!(value["diff"]["target"], "base");
         assert_eq!(value["diff"]["patch"], "QEAgLTEgKzEgQEAK");
+        assert_eq!(value["diff"]["oldContent"], "AP8=");
+        assert_eq!(value["diff"]["newContent"], "Y2hhbmdlZA==");
         let summary = &value["branchSummary"];
         assert_eq!(summary["files"][0]["path"], "c3JjL/8ucnM=");
         assert_eq!(summary["files"][0]["kind"], "untracked");
