@@ -27,6 +27,7 @@ import { sendWithFiles, useAttachments } from "./attach/useAttachments";
 import { EDIT_STARTING, sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
+import { ToolDetailsContext } from "./ui/ToolRow";
 import { ChatView } from "./ui/ChatView";
 import type { PendingAnswer } from "./ui/PendingCard";
 import { useChatVoice } from "./useChatVoice";
@@ -110,6 +111,8 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const git = useGitDetails({ paneId, serverIdentity, folder, turn: turnOf(pane), open: detailsOpen, connected });
 
   const focused = useIsFocused();
+  const loadTool = useCallback((item: ChatItem) => chatClient.loadTool(paneId, item), [paneId]);
+  const detailsReady = focused && connected && pane?.status === "open" && !pane.resyncing;
   const agentId = agent?.id;
   useFocusEffect(useCallback(() => (agentId ? notificationAttention.focusAgent(agentId) : undefined), [agentId]));
 
@@ -323,6 +326,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   return (
     <Animated.View style={[styles.root, { paddingTop: insets.top }, keyboardPadding]}>
       <ConnectionStrip />
+      <ToolDetailsContext.Provider value={detailsReady ? loadTool : undefined}>
       <ChatImagesContext.Provider value={images}>
         <ChatFilesContext.Provider value={fileLinks}>
         <ChatView
@@ -370,6 +374,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         />
         </ChatFilesContext.Provider>
       </ChatImagesContext.Provider>
+      </ToolDetailsContext.Provider>
     </Animated.View>
   );
 }

@@ -158,6 +158,8 @@ fn snapshot_in(
             catalog: Some(catalog()),
             items,
             older_cursor: older_cursor.into(),
+            generation: "current".into(),
+            ..Default::default()
         })),
     }
 }
@@ -201,6 +203,45 @@ fn held() -> Chat {
     ];
     assert_eq!(chat.apply(snapshot(10, items, "older-1")), Outcome::Reset);
     chat
+}
+
+#[test]
+fn resume_applies_replacements_and_appends_without_losing_cached_rows() {
+    let mut chat = held();
+    let base = chat.resume().unwrap();
+    assert_eq!(base.first_item_id, "u1");
+    assert_eq!(base.revision, 10);
+    let before = chat.page_request().unwrap();
+    let catalog = chat.catalog.clone();
+    let patch = ChatSnapshot {
+        generation: base.generation,
+        base_revision: Some(base.revision),
+        revision: 25,
+        items: vec![
+            item("a1", ChatItemKind::Assistant, "answer"),
+            item("a2", ChatItemKind::Assistant, "last"),
+        ],
+        state: Some(state(ChatTurnState::Working)),
+        older_cursor: "u1".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        chat.apply(event(25, ChatChange::Snapshot(patch.clone()))),
+        Outcome::Resumed
+    );
+    assert_eq!(ids(&chat), ["u1", "a1", "a2"]);
+    assert_eq!(chat.items[1].text, "answer");
+    assert_eq!(chat.catalog, catalog);
+    assert_eq!(
+        chat.page_answer(&before, page(10, vec![], "")),
+        PageOutcome::Dropped
+    );
+    assert_eq!(chat.apply(delta(26, "a2", "!")), Outcome::Updated(2));
+    assert_eq!(
+        chat.apply(event(25, ChatChange::Snapshot(patch))),
+        Outcome::Reopen
+    );
+    assert!(chat.resume().is_none());
 }
 
 // The model: `chat.proto`'s client rules.
@@ -1168,6 +1209,25 @@ fn a_message_shows_at_once_and_is_sent_under_its_own_id(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_compact_snapshot_retires_an_acknowledged_send_outside_its_window(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    shell.input("Show the full log.");
+    shell.press("enter");
+    let pending = format!(
+        "chat-sending-{}",
+        shell.host.last(ChatAction::Send).client_message_id
+    );
+    assert!(shell.shows(&pending));
+    shell.chat(snapshot(
+        15,
+        vec![item("answer", ChatItemKind::Assistant, "Log")],
+        "answer",
+    ));
+    assert!(!shell.shows(&pending));
+    assert!(!shell.shows("chat-working"));
+}
+
+#[gpui_kit::test]
 fn editing_an_earlier_message_rewinds_to_it_before_sending(cx: &mut TestAppContext) {
     let mut shell = open(cx);
     // The button shows while the pointer is on the message.
@@ -1846,7 +1906,7 @@ fn a_side_question_forks_instead_of_sending(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn earlier_messages_load_when_the_top_shows(cx: &mut TestAppContext) {
+fn a_short_chat_waits_for_the_reader_before_loading_older(cx: &mut TestAppContext) {
     let mut shell = shell(cx);
     shell.host.state().chat_answers.push_back(Ok(page(
         10,
@@ -1859,6 +1919,8 @@ fn earlier_messages_load_when_the_top_shows(cx: &mut TestAppContext) {
         vec![item("u1", ChatItemKind::User, "Find out why.")],
         "older-1",
     ));
+    assert_eq!(shell.host.count(ChatAction::LoadOlder), 0);
+    shell.click("chat-load-older");
     let asked = shell.host.last(ChatAction::LoadOlder);
     assert_eq!(asked.older_cursor, "older-1");
     assert_eq!(shell.label("chat-item-u0"), "Before that.");
@@ -1871,6 +1933,7 @@ fn earlier_messages_load_when_the_top_shows(cx: &mut TestAppContext) {
         vec![item("u1", ChatItemKind::User, "Find out why.")],
         "older-9",
     ));
+    shell.click("chat-load-older");
     assert_eq!(shell.host.count(ChatAction::LoadOlder), 2);
     assert!(shell.named("Load earlier messages"));
     shell.click("chat-load-older");
@@ -1881,16 +1944,71 @@ fn earlier_messages_load_when_the_top_shows(cx: &mut TestAppContext) {
 fn a_tool_row_opens_to_show_its_output(cx: &mut TestAppContext) {
     let mut shell = shell(cx);
     let mut run = tool("t1", ChatToolKind::Command, "run", "cargo test links");
-    run.tool.as_mut().unwrap().output_preview = "test result: ok. 14 passed".into();
+    let mut full = run.tool.clone().unwrap();
+    full.output_preview = "test result: ok. 14 passed".into();
+    run.tool.as_mut().unwrap().details_key = "key".into();
+    run.tool.as_mut().unwrap().has_output = true;
+    shell.host.state().chat_answers.push_back(Ok(ChatResponse {
+        tool: Some(full),
+        ..Default::default()
+    }));
     let read = tool("t2", ChatToolKind::Read, "read", "src/links.rs");
     shell.chat(snapshot(10, vec![run, read], ""));
+    let copy = |shell: &mut Shell, output| {
+        let pane = shell.pane();
+        shell.visual.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.fetch_tool("t1".into(), "key".into(), Some(output), cx)
+            })
+        });
+    };
+    copy(&mut shell, false);
+    assert_eq!(clipboard(&mut shell).as_deref(), Some("cargo test links"));
+    assert_eq!(shell.host.count(ChatAction::GetToolDetails), 0);
     assert!(!shell.shows("chat-tool-output-t1"));
     shell.click("chat-tool-open-t1");
     assert!(shell.shows("chat-tool-output-t1"));
+    assert_eq!(
+        shell.host.last(ChatAction::GetToolDetails).details_key,
+        "key"
+    );
+    shell.click("chat-tool-open-t1");
+    shell.click("chat-tool-open-t1");
+    copy(&mut shell, true);
+    assert_eq!(
+        clipboard(&mut shell).as_deref(),
+        Some("test result: ok. 14 passed")
+    );
+    assert_eq!(shell.host.count(ChatAction::GetToolDetails), 1);
     shell.click("chat-tool-open-t1");
     assert!(!shell.shows("chat-tool-output-t1"));
     // Nothing to show: not a control.
     assert!(!shell.shows("chat-tool-open-t2"));
+}
+
+#[gpui_kit::test]
+fn a_late_tool_result_does_not_overwrite_a_newer_copy(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    let mut run = tool("run", ChatToolKind::Command, "run", "make");
+    let mut full = run.tool.clone().unwrap();
+    full.output_preview = "done".into();
+    run.tool.as_mut().unwrap().details_key = "v1".into();
+    run.tool.as_mut().unwrap().has_output = true;
+    shell.host.state().chat_answers.push_back(Ok(ChatResponse {
+        tool: Some(full),
+        ..Default::default()
+    }));
+    shell.chat(snapshot(10, vec![run], ""));
+    let pane = shell.pane();
+    shell.visual.update(|_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.fetch_tool("run".into(), "v1".into(), Some(true), cx);
+            pane.fetch_tool("run".into(), "v1".into(), Some(false), cx);
+        })
+    });
+    shell.settle();
+    assert_eq!(shell.host.count(ChatAction::GetToolDetails), 1);
+    assert_eq!(clipboard(&mut shell).as_deref(), Some("make"));
 }
 
 #[gpui_kit::test]
@@ -2315,6 +2433,7 @@ fn the_same_text_sent_again_keeps_its_id_and_a_duplicate_means_it_arrived(cx: &m
     let again = shell.host.last(ChatAction::Send);
     assert_eq!(again.client_message_id, first.client_message_id);
     assert!(!shell.shows("chat-notice"));
+    assert!(!shell.shows(&format!("chat-sending-{}", first.client_message_id)));
     let arrived = |id: &str, text: &str| ChatChange::Item(item(id, ChatItemKind::User, text));
     shell.chat(event(
         11,
@@ -3508,6 +3627,7 @@ fn a_page_that_continues_a_run_joins_its_group(cx: &mut TestAppContext) {
         ],
         "older-1",
     ));
+    shell.click("chat-load-older");
     assert!(shell.shows("chat-item-u0"), "the page arrived");
     assert_eq!(shell.label("chat-group-r1"), "3 steps, read 3");
     assert!(!shell.shows("chat-tool-r2"));

@@ -18,6 +18,7 @@ import {
   chatInterrupt,
   chatLoadOlder,
   chatOpen,
+  chatToolDetails,
   chatRewind,
   chatSend,
   chatSendNow,
@@ -256,7 +257,14 @@ export class ChatClient {
     const token = Symbol(paneId);
     this.opening.set(paneId, token);
     this.log(`chat.open pane=${paneId} reason=${pane.revision === undefined ? "first" : "again"}`);
-    connection.request(chatOpen(this.target(pane))).then(
+    if (pane.loadingOlder || pane.pendingPage) {
+      // A page for the previous first item cannot extend a patch in flight.
+      this.put({ ...pane, loadingOlder: false, pendingPage: undefined, snapshotSeq: pane.snapshotSeq + 1 });
+    }
+    const resume = pane.generation && pane.revision !== undefined && this.sameConversation(pane)
+      ? { generation: pane.generation, revision: pane.revision, firstItemId: pane.items[0]?.id ?? "" }
+      : undefined;
+    connection.request(chatOpen(this.target(pane), resume)).then(
       () => {
         if (this.opening.get(paneId) !== token) return;
         this.opening.delete(paneId);
@@ -314,7 +322,7 @@ export class ChatClient {
     if (!pane || !this.holders.has(event.paneId) || pane.status === "gone") return;
     const outcome = applyChatEvent(pane, event);
     this.put(outcome.pane);
-    if (event.change.case === "snapshot") this.resendUnsure(event.paneId);
+    if (event.change.case === "snapshot" && !outcome.reopen) this.resendUnsure(event.paneId);
     if (outcome.reopen) {
       this.log(`chat.resync pane=${event.paneId} held=${pane.revision ?? "none"} got=${event.revision} change=${event.change.case ?? "none"}`);
       this.open(event.paneId);
@@ -558,10 +566,26 @@ export class ChatClient {
     await this.request(chatStopTask(this.target(this.requirePane(paneId)), taskId));
   }
 
+  /** Keep the result on the exact row that asked. A replacement invalidates it. */
+  async loadTool(paneId: string, item: ChatItem): Promise<void> {
+    const pane = this.requirePane(paneId);
+    const key = item.tool?.detailsKey;
+    if (!key || !hasCurrentSnapshot(pane) || !pane.items.includes(item)) return;
+    const hold = this.holds.get(paneId);
+    const response = await this.request(chatToolDetails(this.target(pane), item.id, key));
+    const tool = response.chat?.tool;
+    if (!tool) throw new Error("Tool details unavailable.");
+    if (hold !== this.holds.get(paneId)) return;
+    this.update(paneId, (held) => ({
+      ...held,
+      items: held.items.map((row) => row === item ? { ...row, tool } : row),
+    }));
+  }
+
   /** The page before what the pane holds. */
   async loadOlder(paneId: string): Promise<void> {
     const pane = this.pane(paneId);
-    if (!pane || pane.status !== "open" || pane.loadingOlder || pane.olderCursor === "") return;
+    if (!pane || !hasCurrentSnapshot(pane) || pane.loadingOlder || pane.olderCursor === "") return;
     const snapshotSeq = pane.snapshotSeq;
     const cursor = pane.olderCursor;
     const hold = this.holds.get(paneId);

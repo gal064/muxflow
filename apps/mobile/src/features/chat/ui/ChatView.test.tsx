@@ -93,9 +93,9 @@ function listOf(view: ReactTestRenderer): ReactTestInstance {
 }
 
 /** The list reports itself `offset` dp from the newest message, with no finger on it. */
-function reportOffset(view: ReactTestRenderer, offset: number): void {
+function reportOffset(view: ReactTestRenderer, offset: number, height = 5000): void {
   act(() => {
-    (listOf(view).props.onScroll as (event: unknown) => void)({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
+    (listOf(view).props.onScroll as (event: unknown) => void)({ nativeEvent: { contentOffset: { x: 0, y: offset }, contentSize: { height }, layoutMeasurement: { height: 600 } } });
   });
 }
 
@@ -112,9 +112,10 @@ function scrollTo(view: ReactTestRenderer, offset: number): void {
 
 /** The top of the conversation came within reach. */
 function reachTop(view: ReactTestRenderer): void {
-  act(() => {
-    (listOf(view).props.onEndReached as (info: { distanceFromEnd: number }) => void)({ distanceFromEnd: 0 });
-  });
+  reportOffset(view, 0, 900);
+  act(() => { (listOf(view).props.onScrollBeginDrag as () => void)(); });
+  reportOffset(view, 300, 900);
+  act(() => { (listOf(view).props.onMomentumScrollEnd as () => void)(); });
 }
 
 function focus(node: ReactTestInstance): void {
@@ -614,7 +615,10 @@ describe("the conversation as one anchored list (mobile-chat-mock.html, S1)", ()
     const calls = newCalls();
     const pane = paneFrom([snapshotEvent(5n, chatItems(), { olderCursor: "c1" })]);
     const view = render(<Harness calls={calls} pane={pane} />);
-    expect(textOf(view.toJSON())).not.toContain("earlier messages");
+    expect(textOf(view.toJSON())).toContain("Load earlier messages");
+    reportOffset(view, 0, 900);
+    reportOffset(view, 20, 900);
+    expect(calls.older).toBe(0);
     reachTop(view);
     expect(calls.older).toBe(1);
     // While the page is on its way the top says so, and reaching it again asks for nothing.

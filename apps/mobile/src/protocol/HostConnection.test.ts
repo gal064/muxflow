@@ -143,7 +143,7 @@ describe("handshake (§7.3)", () => {
     const transport = h.transports[0]!;
     const [hello, subscribe] = transport.drain();
     expect(hello?.requestId).toBe(1n);
-    expect(hello?.protocolMajor).toBe(6);
+    expect(hello?.protocolMajor).toBe(7);
     expect(hello?.payload.case).toBe("clientHello");
     if (hello?.payload.case !== "clientHello") throw new Error("unreachable");
     expect(hello.payload.value.bulkConnection).toBe(false);
@@ -173,10 +173,10 @@ describe("handshake (§7.3)", () => {
     const h = harness();
     h.connection.connect();
     await settle();
-    h.transports[0]!.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor: 7 }));
+    h.transports[0]!.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor: 6 }));
     expect(h.store.getState().connection).toMatchObject({
       state: "incompatible",
-      message: "This host's Muxflow helper speaks protocol v7; this app needs v6. Update Muxflow on this phone, or update the helper from Muxflow desktop.",
+      message: "This host's Muxflow helper speaks protocol v6; this app needs v7. Update Muxflow on this phone, or update the helper from Muxflow desktop.",
     });
     expect(h.transports[0]!.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);

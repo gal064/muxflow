@@ -6,7 +6,7 @@ import { Operation, ResponseSchema, type Request } from "../../protocol/gen/enve
 import { HostError } from "../../protocol/HostConnection";
 import { FakeConnection } from "../voice/testing";
 import { ChatClient, createChatStore, KEPT_CHATS, OPEN_ATTEMPTS } from "./ChatClient";
-import { chatItems, itemEvent, PANE, SERVER, snapshotEvent, text, truncateEvent } from "./testing";
+import { chatItems, itemEvent, PANE, SERVER, snapshotEvent, text, tool, truncateEvent, updatedEvent } from "./testing";
 
 function setup() {
   const connection = new FakeConnection();
@@ -57,6 +57,61 @@ function setup() {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("ChatClient", () => {
+  it("resumes the retained suffix on a revisit and reconnect and rejects a stale base", async () => {
+    const { client, connection, holdSnapshots } = setup();
+    holdSnapshots();
+    const release = client.acquire(PANE);
+    const saved = chatItems();
+    const initial = snapshotEvent(10n, saved);
+    if (initial.change.case !== "snapshot") throw Error();
+    initial.change.value.generation = "a";
+    client.onEvent(initial);
+    await flush();
+    release();
+    await flush();
+    client.acquire(PANE);
+    const resume = () => connection.of(Operation.CHAT).at(-1)?.chat?.resume;
+    expect(resume()).toMatchObject({ generation: "a", revision: 10n, firstItemId: "q1" });
+    const changed = text("a1", ChatItemKind.ASSISTANT, "finished");
+    const last = text("a2", ChatItemKind.ASSISTANT, "latest");
+    const patch = snapshotEvent(16n, [changed, last]);
+    if (patch.change.case !== "snapshot") throw Error();
+    Object.assign(patch.change.value, { generation: "a", baseRevision: 10n, catalog: undefined });
+    client.onEvent(patch);
+    const pane = client.pane(PANE)!;
+    expect(pane.items.map((row) => row.id)).toEqual([...saved.map((row) => row.id), "a2"]);
+    expect(pane.items[2]?.text).toBe("finished");
+    expect(pane.catalog).toEqual(initial.change.value.catalog);
+    expect(pane.resyncing).toBe(false);
+    client.onConnected();
+    expect(resume()?.revision).toBe(16n);
+    client.onEvent(patch);
+    await flush();
+    expect(client.pane(PANE)?.resyncing).toBe(true);
+    expect(resume()).toBeUndefined();
+    expect(connection.of(Operation.CHAT)).toHaveLength(5);
+  });
+
+  it("keeps tool details on their row and ignores a result after a concurrent update", async () => {
+    const { client, connection } = setup();
+    client.acquire(PANE);
+    const row = tool("cmd", { detailsKey: "v1", hasOutput: true });
+    client.onEvent(itemEvent(11n, row));
+    const full = tool("cmd", { outputPreview: "first" }).tool!;
+    connection.answer(Operation.CHAT, () => create(ResponseSchema, { ok: true, chat: { tool: full } }));
+    const reading = client.loadTool(PANE, client.pane(PANE)!.items.at(-1)!);
+    const changed = tool("cmd", { detailsKey: "v2", hasOutput: true });
+    client.onEvent(updatedEvent(12n, changed));
+    await reading;
+    expect(client.pane(PANE)?.items.at(-1)?.tool?.detailsKey).toBe("v2");
+    full.outputPreview = "second";
+    await client.loadTool(PANE, client.pane(PANE)!.items.at(-1)!);
+    const cached = client.pane(PANE)!.items.at(-1)!;
+    expect(cached.tool?.outputPreview).toBe("second");
+    await client.loadTool(PANE, cached);
+    expect(connection.of(Operation.CHAT).map(r => r.chat!.action)).toEqual([ChatAction.OPEN, ChatAction.GET_TOOL_DETAILS, ChatAction.GET_TOOL_DETAILS]);
+  });
+
   it("opens on the first holder, quoting the pane and its server, and closes after the last", async () => {
     const { client, store, actions, connection } = setup();
     const releaseA = client.acquire(PANE);

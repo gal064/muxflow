@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextLayoutEvent, type TextStyle } from "react-native";
 
 import { ChatItemKind, ChatToolKind, ChatToolStatus, type ChatItem, type ChatTool } from "../../../protocol/gen/chat_pb";
@@ -50,6 +50,8 @@ function CutProbe({ children, style, onCut }: { children: string; style: StylePr
   );
 }
 
+export const ToolDetailsContext = createContext<((item: ChatItem) => Promise<void>) | undefined>(undefined);
+
 function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   const row = toolRowText(tool);
   const subagent = tool.kind === ChatToolKind.SUBAGENT;
@@ -60,9 +62,18 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   const showFull = shortened || cut;
   const files = useContext(ChatFilesContext);
   const edit = files !== undefined && tool.kind === ChatToolKind.EDIT && tool.path !== "";
-  const expandable = !edit && (tool.outputPreview !== "" || showFull);
-  const [held, toggle] = useHeldOpen("rows", item.id);
+  const expandable = !edit && (tool.detailsKey !== "" || tool.outputPreview !== "" || showFull);
+  const [held, toggle] = useHeldOpen("rows", item.id, tool.detailsKey !== "");
   const open = held && expandable;
+  const load = useContext(ToolDetailsContext);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+    if (!open || !tool.detailsKey || !load) return;
+    let live = true;
+    void load(item).catch(() => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [open, tool.detailsKey, load, item]);
   // A subagent's time runs from when its row appeared. Nothing says when one ended, so a finished one shows no time.
   const ran = useRan(subagent && running ? startedAt(item.atUnixMillis) : undefined);
   const under = subagent ? (running ? subagentLine(tool, ran) : figures(tool)) : "";
@@ -97,6 +108,7 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
       </Pressable>
       {open ? (
         <View style={styles.detail}>
+          {tool.detailsKey ? <Text style={styles.note}>{failed ? "Couldn’t load details. Reopen to retry." : load ? "Loading details…" : "Waiting for the chat…"}</Text> : null}
           {showFull ? <Text selectable style={styles.full}>{row.full}</Text> : null}
           {tool.outputPreview ? <Text selectable style={styles.output}>{tool.outputPreview.replace(/\n+$/, "")}</Text> : null}
           {tool.outputTruncated ? <Text style={styles.note}>Output shortened.</Text> : null}

@@ -54,7 +54,7 @@ pub mod v1 {
 
 // Admission requires matching majors. Bump only when a phone that has not
 // updated cannot work with the new host. Ship phone-affecting changes together.
-pub const PROTOCOL_MAJOR: u32 = 6;
+pub const PROTOCOL_MAJOR: u32 = 7;
 pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 

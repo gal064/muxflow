@@ -141,6 +141,12 @@ describe("what the end of the conversation looks like", () => {
     expect(mark([text("q0", ChatItemKind.USER, "Earlier question"), ...base, ...steps])).toBe(group);
   });
 
+  it("does not count a fetched tool result as a new message", () => {
+    const summary = tool("t", { detailsKey: "key", hasOutput: true });
+    const full = tool("t", { outputPreview: "completed" });
+    expect(mark([...base, summary])).toBe(mark([...base, full]));
+  });
+
   it("does not change when earlier messages are loaded", () => {
     expect(mark([text("q0", ChatItemKind.USER, "Earlier question"), ...base])).toBe(mark());
   });

@@ -8,7 +8,7 @@
 //! already includes have arrived, and asks again for one that missed a change.
 
 use desktop_core::connection::chat::{
-    ChatCatalog, ChatChange, ChatEvent, ChatItem, ChatResponse, ChatState,
+    ChatCatalog, ChatChange, ChatEvent, ChatItem, ChatResponse, ChatResume, ChatState,
 };
 
 /// What an event did to the chat, in terms of the rows a view keeps.
@@ -20,6 +20,8 @@ pub enum Outcome {
     Reopen,
     /// Everything held was replaced.
     Reset,
+    /// A successful OPEN kept the existing rows.
+    Resumed,
     /// This many items were added at the end.
     Appended(usize),
     /// The item at this index changed.
@@ -55,6 +57,7 @@ pub struct PageRequest {
 pub struct Chat {
     /// A snapshot has arrived. Until then every other event is ignored.
     held: bool,
+    generation: String,
     revision: u64,
     pub state: ChatState,
     pub catalog: ChatCatalog,
@@ -72,6 +75,18 @@ pub struct Chat {
 }
 
 impl Chat {
+    pub fn resume(&self) -> Option<ChatResume> {
+        (self.held && !self.generation.is_empty()).then(|| ChatResume {
+            generation: self.generation.clone(),
+            revision: self.revision,
+            first_item_id: self
+                .items
+                .first()
+                .map(|item| item.id.clone())
+                .unwrap_or_default(),
+        })
+    }
+
     pub fn is_held(&self) -> bool {
         self.held
     }
@@ -84,14 +99,38 @@ impl Chat {
     pub fn apply(&mut self, event: ChatEvent) -> Outcome {
         let change = match event.change {
             Some(ChatChange::Snapshot(snapshot)) => {
+                let outcome = if let Some(base) = snapshot.base_revision {
+                    if self.generation.is_empty()
+                        || self.generation != snapshot.generation
+                        || self.revision != base
+                        || base > snapshot.revision
+                    {
+                        self.generation.clear();
+                        return Outcome::Reopen;
+                    }
+                    for item in snapshot.items {
+                        if let Some(index) = self.position(&item.id) {
+                            self.items[index] = item;
+                        } else {
+                            self.items.push(item);
+                        }
+                    }
+                    if let Some(catalog) = snapshot.catalog {
+                        self.catalog = catalog;
+                    }
+                    Outcome::Resumed
+                } else {
+                    self.catalog = snapshot.catalog.unwrap_or_default();
+                    self.items = snapshot.items;
+                    Outcome::Reset
+                };
                 self.held = true;
+                self.generation = snapshot.generation;
                 self.revision = snapshot.revision;
                 self.state = snapshot.state.unwrap_or_default();
-                self.catalog = snapshot.catalog.unwrap_or_default();
-                self.items = snapshot.items;
                 self.older_cursor = snapshot.older_cursor;
                 self.replaced();
-                return Outcome::Reset;
+                return outcome;
             }
             Some(change) if self.held => change,
             _ => return Outcome::Ignored,
@@ -148,7 +187,10 @@ impl Chat {
                     self.items.truncate(index + 1);
                     Outcome::Truncated(index + 1)
                 }
-                None => Outcome::Reopen,
+                None => {
+                    self.generation.clear();
+                    Outcome::Reopen
+                }
             },
             ChatChange::Snapshot(_) => unreachable!("handled above"),
         }

@@ -88,10 +88,10 @@ messages are prepended with nothing holding the reader's place.
   keyboard resizes it, and follows new text only while the reader is within
   about 80 dp of the end. Away from the end, new rows and growing text do not
   move what is being read.
-- Earlier messages load by themselves when the top comes within reach (D9),
-  under a "Loading earlier messages…" line; "Earlier messages are not
-  available." stays for an incomplete history. Loading does not move the
-  reader.
+- Earlier messages load when the reader scrolls near the top (D9). A short
+  chat offers "Load earlier messages" so opening never triggers a second page.
+  "Earlier messages are not available." stays for an incomplete history.
+  Loading does not move the reader.
 - A **Latest** pill shows whenever the reader is away from the end; its dot
   shows once anything arrived below since they left it. Tapping it goes to the
   end.

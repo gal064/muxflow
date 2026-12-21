@@ -66,6 +66,7 @@ export interface ChatPane {
    */
   status: "opening" | "open" | "gone" | "error";
   error: string;
+  generation: string;
   /** Undefined until a snapshot arrives. */
   revision: bigint | undefined;
   /** Counts snapshots, so a page asked for before the current one is dropped. */
@@ -106,6 +107,7 @@ export function newChatPane(paneId: string, serverIdentity: string): ChatPane {
     serverIdentity,
     status: "opening",
     error: "",
+    generation: "",
     revision: undefined,
     snapshotSeq: 0,
     resyncing: false,
@@ -131,7 +133,7 @@ export interface EventOutcome {
 }
 
 /**
- * Applies one chat event. A snapshot replaces everything; any other event
+ * A snapshot replaces everything or updates its exact base. A live event
  * applies only at exactly the next revision, is ignored at or below the
  * current one, and is a lost change above it.
  */
@@ -139,17 +141,32 @@ export function applyChatEvent(pane: ChatPane, event: ChatEvent, now: number = D
   const change = event.change;
   if (change.case === "snapshot") {
     const snapshot = change.value;
-    const items = [...snapshot.items];
+    const base = snapshot.baseRevision;
+    const partial = base !== undefined;
+    if (partial && (!pane.generation || pane.generation !== snapshot.generation ||
+      base !== pane.revision || snapshot.revision < base)) {
+      return { pane: { ...pane, generation: "", resyncing: true }, reopen: true };
+    }
+    // A patch has at most one whole replacement per changed id, then the
+    // newly appended rows. Map.set preserves the position of existing keys.
+    let items = snapshot.items;
+    if (partial && snapshot.items.length === 0) items = pane.items;
+    else if (partial) {
+      const held = new Map(pane.items.map((item) => [item.id, item]));
+      for (const item of snapshot.items) held.set(item.id, item);
+      items = [...held.values()];
+    }
     return {
       pane: followSends(pane, {
         ...pane,
         status: "open",
         error: "",
         revision: snapshot.revision,
+        generation: snapshot.generation,
         snapshotSeq: pane.snapshotSeq + 1,
         resyncing: false,
         state: snapshot.state,
-        catalog: snapshot.catalog,
+        catalog: snapshot.catalog ?? (partial ? pane.catalog : undefined),
         items,
         olderCursor: snapshot.olderCursor,
         loadingOlder: false,
