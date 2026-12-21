@@ -235,17 +235,19 @@ impl DocumentPane {
         watcher: Option<Watcher>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let document = cx.new(|cx| {
-            Document::new(
-                record.id.clone(),
-                record.host_profile_id.clone(),
-                record.server_identity.clone(),
-                record.resource.clone(),
-                root.clone(),
-                io,
-                live,
-                cx,
-            )
+        let document = super::recover(&record, &root, cx).unwrap_or_else(|| {
+            cx.new(|cx| {
+                Document::new(
+                    record.id.clone(),
+                    record.host_profile_id.clone(),
+                    record.server_identity.clone(),
+                    record.resource.clone(),
+                    root.clone(),
+                    io,
+                    live,
+                    cx,
+                )
+            })
         });
         let (host, tab_id) = (record.host_profile_id.clone(), record.id.clone());
         let subscriptions = vec![

@@ -15,6 +15,7 @@ pub const SLOW_SAVE_DELAY: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visible {
+    LocalCopy,
     Dirty,
     Saving,
     Error,
@@ -23,6 +24,7 @@ pub enum Visible {
 impl Visible {
     pub fn label(self) -> &'static str {
         match self {
+            Self::LocalCopy => "Local copy only",
             Self::Saving => "Saving…",
             Self::Dirty => "Unsaved",
             Self::Error => "Save failed",
@@ -32,6 +34,7 @@ impl Visible {
 
 pub fn project(state: Option<SaveState>, slow: bool, write_available: bool) -> Option<Visible> {
     match state? {
+        SaveState::LocalCopy => Some(Visible::LocalCopy),
         SaveState::Error => Some(Visible::Error),
         SaveState::Saved => None,
         SaveState::Dirty if !write_available => Some(Visible::Dirty),
