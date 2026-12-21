@@ -430,35 +430,40 @@ impl ChatPane {
         if self.loading_older {
             return note("Loading earlier messages…").into_any_element();
         }
-        if self.older_failed || !self.is_live() {
-            let wash = palette.accent_wash;
-            return h_flex()
-                .w_full()
-                .justify_center()
-                .child(
-                    div()
-                        .id("chat-load-older")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Load earlier messages")
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .px(ui(6.))
-                        .rounded(ui(4.))
-                        .focus_visible(move |style| style.bg(wash))
-                        .text_size(ui(12.5))
-                        .text_color(palette.link_ink)
-                        .child("Load earlier messages")
-                        .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))),
-                )
-                .into_any_element();
+        if !self.older_failed && self.is_live() {
+            // The list is mutably borrowed while rendering this row.
+            // A short page can reveal the header without a scroll.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    if !this.list.read(cx).is_following_tail() {
+                        this.load_older(cx);
+                    }
+                })
+                .ok();
+            });
         }
-        // Reached by scrolling up to it: the page before is wanted.
-        let this = cx.entity().downgrade();
-        cx.defer(move |cx| {
-            this.update(cx, |this, cx| this.load_older(cx)).ok();
-        });
-        note("Loading earlier messages…").into_any_element()
+        let wash = palette.accent_wash;
+        h_flex()
+            .w_full()
+            .justify_center()
+            .child(
+                div()
+                    .id("chat-load-older")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Load earlier messages")
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .px(ui(6.))
+                    .rounded(ui(4.))
+                    .focus_visible(move |style| style.bg(wash))
+                    .text_size(ui(12.5))
+                    .text_color(palette.link_ink)
+                    .child("Load earlier messages")
+                    .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))),
+            )
+            .into_any_element()
     }
 
     fn item_row(
@@ -682,7 +687,10 @@ impl ChatPane {
         let tool = item.tool.clone().unwrap_or_default();
         let id = item.id.clone();
         let edit = tool.kind == i32::from(ChatToolKind::Edit) && !tool.path.is_empty();
-        let expandable = !edit && !tool.output_preview.is_empty();
+        let expandable = !edit
+            && (!tool.details_key.is_empty()
+                || !tool.output_preview.is_empty()
+                || tool.detail.len() > 256);
         let expanded = expandable && self.expanded.contains(&id);
         let verb = verb(&tool);
         let detail: SharedString = if tool.detail.is_empty() {
@@ -696,9 +704,40 @@ impl ChatPane {
         } else {
             SharedString::from(format!("{verb} {detail}"))
         };
-        let mut copies = vec![("Copy", detail.clone())];
-        if !tool.output_preview.is_empty() {
-            copies.push(("Copy output", tool.output_preview.clone().into()));
+        let copy = |label, output| {
+            let pane = cx.entity().downgrade();
+            let id = id.clone();
+            let key = tool.details_key.clone();
+            Entry::from(Item::new(label, move |_, cx| {
+                pane.update(cx, |this, cx| {
+                    this.fetch_tool(id.clone(), key.clone(), Some(output), cx)
+                })
+                .ok();
+            }))
+        };
+        let mut copies = vec![copy("Copy", false)];
+        if tool.has_output || !tool.output_preview.is_empty() {
+            copies.push(copy("Copy output", true));
+        }
+        let copies = Rc::new(copies);
+        let menu =
+            move |menu,
+                  window: &mut Window,
+                  cx: &mut Context<gpui_kit::component::menu::PopupMenu>| {
+                context_menu::fill(menu, &copies, window, cx)
+            };
+        if expanded
+            && (tool.has_output || tool.detail_truncated)
+            && self.is_live()
+            && !self.updating
+        {
+            let pane = cx.entity().downgrade();
+            let id = id.clone();
+            let key = tool.details_key.clone();
+            cx.defer(move |cx| {
+                pane.update(cx, |this, cx| this.fetch_tool(id, key, None, cx))
+                    .ok();
+            });
         }
         // A subagent's row says who it was and what it was asked, in prose,
         // with its figures quieter after it (S9), in the dim ink (S8, C1).
@@ -772,7 +811,7 @@ impl ChatPane {
             .bg(palette.chrome_bg)
             .overflow_hidden();
         if !edit && !expandable {
-            return copyable(row.child(head), copies);
+            return row.child(head).context_menu(menu).into_any_element();
         }
         let (hover, wash) = (palette.chrome_hover, palette.accent_wash);
         let head = div()
@@ -801,7 +840,15 @@ impl ChatPane {
         let output = expanded.then(|| {
             let tool = item.tool.as_ref();
             let text: SharedString = tool
-                .map(|tool| tool.output_preview.clone())
+                .map(|tool| {
+                    if tool.has_output || tool.detail_truncated {
+                        "Loading details…".to_owned()
+                    } else if tool.detail.len() > 256 {
+                        format!("{}\n{}", tool.detail, tool.output_preview)
+                    } else {
+                        tool.output_preview.clone()
+                    }
+                })
                 .unwrap_or_default()
                 .into();
             let truncated = tool.is_some_and(|tool| tool.output_truncated);
@@ -841,7 +888,10 @@ impl ChatPane {
                     )
                 })
         });
-        copyable(row.child(head).children(output), copies)
+        row.child(head)
+            .children(output)
+            .context_menu(menu)
+            .into_any_element()
     }
 
     /// A finished thought: one row, "Thought for 8s" when this pane watched

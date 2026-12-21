@@ -525,8 +525,12 @@ function chat(action: ChatAction, target: ChatTarget, fields: MessageInitShape<t
  * gap, and for every open chat after a reconnect: subscriptions are per
  * connection.
  */
-export function chatOpen(target: ChatTarget): Request {
-  return chat(ChatAction.OPEN, target);
+export function chatOpen(target: ChatTarget, resume?: { generation: string; revision: bigint; firstItemId: string }): Request {
+  return chat(ChatAction.OPEN, target, resume ? { resume } : {});
+}
+
+export function chatToolDetails(target: ChatTarget, itemId: string, detailsKey: string): Request {
+  return chat(ChatAction.GET_TOOL_DETAILS, target, { itemId, detailsKey });
 }
 
 /** CHAT_ACTION_CLOSE: ends this connection's subscription. The chat keeps running. */

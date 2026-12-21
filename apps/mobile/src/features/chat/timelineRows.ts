@@ -104,7 +104,7 @@ export function latestMark(rows: readonly TimelineRow[]): string {
 }
 
 function itemMark(item: ChatItem): string {
-  return `${item.id}:${item.text.length}:${item.tool?.status ?? ""}:${item.tool?.outputPreview.length ?? ""}`;
+  return `${item.id}:${item.text.length}:${item.tool?.status ?? ""}:${!!(item.tool?.hasOutput || item.tool?.outputPreview)}`;
 }
 
 /** What the top of the conversation says about the messages before it. */

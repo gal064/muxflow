@@ -369,7 +369,17 @@ The messages above are in the tree; the field numbers and comments are in
   their consumers on different paths, so a snapshot in the response could
   reach a consumer after the events that follow it. As an event it is in order
   with them by construction. A client keeps one revision per open pane:
-  - a `snapshot` replaces what it holds and sets the revision;
+  - `OPEN` can carry the generation, revision and first item id of a cached
+    suffix. The host queues the snapshot and subscribes under the same lock.
+    The host remembers just the latest revision per item and for the catalog.
+    A matching base gets the final versions of changed rows in order, current
+    state, the cursor before the merged items and the catalog only if changed.
+    The client replaces existing ids in place and appends new ids. An unchanged
+    chat sends no rows. If the local base changed in flight, ask for a fresh
+    snapshot.
+  - A snapshot without a base replaces the timeline. This includes a new
+    generation (restart or history replacement), a missed rewind, an expired
+    first id, an invalid revision or too many changes for one update.
   - any other event applies when its revision is one more, is ignored when it
     is not newer, and otherwise means a change was lost: send `OPEN` again;
   - events for a pane it holds no snapshot of are ignored;
@@ -378,8 +388,15 @@ The messages above are in the tree; the field numbers and comments are in
     while it resyncs, and a dropped last event of a turn leaves no later gap
     to notice.
 
-  `OPEN` on a chat that is already open only brings a fresh snapshot. A
-  connection may open several panes.
+  A connection may open several panes. Kept chats still receive live events.
+  Hidden desktop chats defer a reconnect request until shown. Mobile keeps
+  previews for recently closed chats, with their resume positions.
+
+  Snapshots, older pages and live events carry tool summaries. The host
+  keeps the bounded result. When a tool has output or a detail longer than
+  256 bytes, the summary includes a content key. Expanding or copying requests
+  `GET_TOOL_DETAILS` by pane, id and key. A changed result invalidates the key.
+  Clients keep fetched details only with the corresponding row.
 - **New items and updates.** `item` is always a new item, after every other.
   A change to an item already in the timeline is `updated`, which keeps the
   item's place; a client that does not hold the item (it lies before what it
@@ -465,9 +482,13 @@ The messages above are in the tree; the field numbers and comments are in
   - an item id 128 bytes: an item with a longer or an empty id is dropped;
   - a pending request 8 questions of 16 options; a catalog 64 models of 16
     efforts and 256 commands;
-  - a snapshot 50 items and 128 KiB, reaching farther only to include the
-    current turn's user message or a still-running subagent, up to an older
-    page's 200 items and 1 MiB;
+  - an initial window of 50 items with a 32 KiB row budget, reaching up to
+    200 rows for the latest reply, current turn or running subagent. The
+    newest item always fits. The latest reply, active turns and running
+    subagents may use a page to keep their context. A queued follow-up
+    retains the original 1 MiB limit for Send Now. A partial update fits
+    200 items and 32 KiB. Earlier pages fit 200 items and 288 KiB and load on scroll or
+    explicit request. A single oversized item always fits.
   - a pane's timeline 2,000 items and 32 MiB of text. Past either the oldest
     items are dropped and `history_complete` turns false;
   - inbound: a message 256 KiB, a `client_message_id` 128 bytes, an answer

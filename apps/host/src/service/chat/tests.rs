@@ -68,8 +68,19 @@ impl Connection {
     /// snapshot, which is already queued when `open` returns. Events still
     /// waiting from before it are passed over.
     fn open(&mut self, runtime: &ChatRuntime, pane_id: &str) -> v1::ChatSnapshot {
+        self.resume(runtime, pane_id, None)
+    }
+
+    fn resume(
+        &mut self,
+        runtime: &ChatRuntime,
+        pane_id: &str,
+        base: Option<&v1::ChatResume>,
+    ) -> v1::ChatSnapshot {
         let adapter_id = runtime.providers.keys().next().copied().unwrap();
-        runtime.open(self.id, &pane(pane_id), adapter_id).unwrap();
+        runtime
+            .open(self.id, &pane(pane_id), adapter_id, base)
+            .unwrap();
         loop {
             let message = self.events.try_recv().expect("OPEN queued no snapshot");
             let Some(event) = chat_event(message) else {
@@ -247,7 +258,9 @@ async fn a_new_chat_opens_on_the_newest_page_of_a_finished_transcript() {
     assert_eq!((edit.added, edit.removed), (3, 1));
     assert!(edit.path.ends_with("links.rs"));
     assert!(tools.iter().any(|tool| {
-        tool.kind == i32::from(v1::ChatToolKind::Command) && !tool.output_preview.is_empty()
+        tool.kind == i32::from(v1::ChatToolKind::Command)
+            && tool.has_output
+            && tool.output_preview.is_empty()
     }));
     for kind in 1..=5 {
         assert!(
@@ -1311,7 +1324,7 @@ async fn a_snapshot_that_cannot_be_queued_subscribes_nobody() {
     let mut connection = Connection::with_queue(1);
     let filler = SequencerControl::OrderedEvent(v1::HostEvent::default());
     connection.sender.try_send(filler).unwrap();
-    let refused = runtime.open(connection.id, &pane("%1"), scripted::ADAPTER_ID);
+    let refused = runtime.open(connection.id, &pane("%1"), scripted::ADAPTER_ID, None);
     assert_eq!(refused.unwrap_err().code, "chat_queue_full");
     assert!(connection.is_quiet());
     send(&runtime, "%1", "go", "").unwrap();
@@ -1361,7 +1374,7 @@ async fn a_subscriber_whose_queue_is_full_is_told_to_resync_and_stays_subscribed
     let directory = tempfile::tempdir().unwrap();
     let (runtime, _first, sink) = quiet_runtime(&directory);
     let mut slow = Connection::with_queue(8);
-    runtime.open(slow.id, &pane("%1"), "quiet").unwrap();
+    runtime.open(slow.id, &pane("%1"), "quiet", None).unwrap();
     for index in 0..16 {
         let id = format!("i{index}");
         sink.publish(Change::Item(item(&id, v1::ChatItemKind::Assistant, "")));
@@ -1427,7 +1440,7 @@ async fn a_closed_pane_is_forgotten_unless_another_connection_has_it_open() {
         pane_id: "%1".into(),
     };
     runtime
-        .open(here.id, &reopened, scripted::ADAPTER_ID)
+        .open(here.id, &reopened, scripted::ADAPTER_ID, None)
         .unwrap();
     assert_eq!(runtime.panes().0[&reopened].items.len(), 233);
 }
@@ -1439,7 +1452,7 @@ async fn a_pane_without_a_registered_provider_has_no_chat() {
     assert_eq!(runtime.adapter_for(""), "");
     assert_eq!(runtime.adapter_for("claude"), "claude");
     for adapter_id in ["", "scripted", "claude"] {
-        let refused = runtime.open(1, &pane("%1"), adapter_id);
+        let refused = runtime.open(1, &pane("%1"), adapter_id, None);
         assert_eq!(refused.unwrap_err().code, "chat_unavailable");
     }
     // The scripted provider claims untagged panes only while it is registered.
@@ -1835,8 +1848,14 @@ async fn what_a_provider_publishes_is_bounded_and_numbered() {
         unreachable!();
     };
     let preview = &tool.tool.as_ref().unwrap();
-    assert_eq!(preview.output_preview.len(), MAX_OUTPUT_PREVIEW_BYTES);
+    assert!(preview.output_preview.is_empty() && preview.has_output);
     assert!(preview.output_truncated);
+    let full = runtime
+        .tool_details(&pane("%1"), "quiet", "t1", &preview.details_key)
+        .unwrap()
+        .tool
+        .unwrap();
+    assert_eq!(full.output_preview.len(), MAX_OUTPUT_PREVIEW_BYTES);
     let Some(Change::State(state)) = &events[4].change else {
         unreachable!();
     };
@@ -2117,7 +2136,12 @@ async fn every_string_and_list_a_provider_publishes_is_cut_to_its_bound() {
     let label = |text: &String| text.len() == MAX_LABEL_BYTES;
     let detail = |text: &String| text.len() == MAX_DETAIL_BYTES;
     let tool = snapshot.items[0].tool.as_ref().unwrap();
-    assert!(label(&tool.title) && label(&tool.result_summary) && detail(&tool.detail));
+    assert!(
+        label(&tool.title)
+            && label(&tool.result_summary)
+            && tool.detail.len() == 256
+            && !tool.details_key.is_empty()
+    );
     assert_eq!(tool.path.len(), MAX_PATH_BYTES);
 
     let state = snapshot.state.unwrap();
@@ -2167,11 +2191,7 @@ async fn a_snapshot_is_smaller_than_a_page_and_older_pages_walk_back_to_the_star
     }
     for index in 0..4 {
         let text = "x".repeat(MAX_ITEM_TEXT_BYTES);
-        let mut heavy = item(&format!("heavy{index}"), v1::ChatItemKind::Tool, &text);
-        heavy.tool = Some(v1::ChatTool {
-            output_preview: "y".repeat(MAX_OUTPUT_PREVIEW_BYTES),
-            ..Default::default()
-        });
+        let heavy = item(&format!("heavy{index}"), v1::ChatItemKind::Assistant, &text);
         published.push(heavy);
     }
     for item in &published {
@@ -2199,8 +2219,32 @@ async fn a_snapshot_is_smaller_than_a_page_and_older_pages_walk_back_to_the_star
     }
     // The pages before the snapshot are whole ones: its bounds are its own.
     let sizes: Vec<usize> = pages.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [53, 200, 200, 1]);
+    assert_eq!(sizes, [51, 200, 200, 1, 1, 1]);
     assert_eq!(pages.concat(), published);
+
+    // A small trailing tool must not hide the newest oversized reply.
+    sink.publish(Change::Item(items::tool(
+        "tool",
+        v1::ChatToolKind::Command,
+        "run",
+        "ls",
+    )));
+    let latest = connection.open(&runtime, "%1");
+    assert_eq!(latest.items.len(), 2);
+    assert_eq!(latest.items[0], published[453]);
+    sink.publish(Change::Item(item(
+        "recent",
+        v1::ChatItemKind::Assistant,
+        "Done",
+    )));
+    for index in 0..60 {
+        let mut row = items::tool(format!("paths{index}"), v1::ChatToolKind::Read, "read", "");
+        row.tool.as_mut().unwrap().path = "x".repeat(600);
+        sink.publish(Change::Item(row));
+    }
+    let with_tools = connection.open(&runtime, "%1");
+    assert_eq!(with_tools.items.first().unwrap().id, "recent");
+    assert_eq!(with_tools.items.len(), 61);
 
     for stale in ["", "gone"] {
         let refused = runtime.load_older(&pane("%1"), "quiet", stale);
@@ -2272,7 +2316,7 @@ async fn a_snapshot_keeps_a_subagent_that_is_still_running_from_an_older_turn() 
         MAX_SNAPSHOT_ITEMS
     );
 
-    // A subagent outside the byte budget cannot make its row visible.
+    // Hidden output does not push the running subagent out of the window.
     agent.tool.as_mut().unwrap().status = v1::ChatToolStatus::Running.into();
     sink.publish(Change::Item(agent));
     for index in 0..100 {
@@ -2293,10 +2337,11 @@ async fn a_snapshot_keeps_a_subagent_that_is_still_running_from_an_older_turn() 
         .map(prost::Message::encoded_len)
         .sum::<usize>();
     assert!(bytes <= MAX_SNAPSHOT_BYTES);
+    assert_eq!(snapshot.items[0].id, "agent");
 }
 
 #[tokio::test]
-async fn large_tool_results_can_use_a_full_pages_bytes_to_reach_the_user() {
+async fn large_tool_results_do_not_block_the_latest_reply() {
     let directory = tempfile::tempdir().unwrap();
     let (runtime, mut connection, sink) = quiet_runtime(&directory);
     sink.publish(Change::Item(item(
@@ -2315,24 +2360,47 @@ async fn large_tool_results_can_use_a_full_pages_bytes_to_reach_the_user() {
         sink.publish(Change::Item(result));
         if matches!(index, 24 | 60) {
             let snapshot = connection.open(&runtime, "%1");
-            assert_eq!(snapshot.items.first(), Some(&user));
-            assert_eq!(snapshot.items.len(), index + 1);
-            assert_eq!(snapshot.older_cursor, user.id);
+            assert!(snapshot.items.contains(&user));
+            assert_eq!(snapshot.items.len(), index + 2);
             if index == 60 {
                 let mut queued = item("q2", v1::ChatItemKind::User, "Then run the lints");
                 queued.queued = true;
                 sink.publish(Change::Item(queued.clone()));
                 let reopened = connection.open(&runtime, "%1");
-                assert_eq!(reopened.items.first(), Some(&user));
+                assert_eq!(reopened.items[0].id, "before");
+                assert_eq!(reopened.items[1], user);
                 assert_eq!(reopened.items.last(), Some(&queued));
             }
         }
     }
-    // Once the turn exceeds 1 MiB, the snapshot stops at the old page bound.
+    sink.publish(Change::Item(item(
+        "answer",
+        v1::ChatItemKind::Assistant,
+        "Checks passed",
+    )));
     let snapshot = connection.open(&runtime, "%1");
-    let bytes: usize = snapshot.items.iter().map(prost::Message::encoded_len).sum();
-    assert!(bytes <= MAX_PAGE_BYTES && bytes > MAX_PAGE_BYTES - 16 * 1024);
-    assert_eq!(snapshot.items.last().unwrap().id, "t100");
+    assert!(snapshot.encoded_len() < 12 * 1024);
+    assert_eq!(snapshot.items.last().unwrap().id, "answer");
+    let row = snapshot
+        .items
+        .iter()
+        .find(|i| i.id == "t100")
+        .unwrap()
+        .tool
+        .as_ref()
+        .unwrap();
+    assert!(row.has_output && row.output_preview.is_empty());
+    let full = runtime
+        .tool_details(&pane("%1"), "quiet", "t100", &row.details_key)
+        .unwrap()
+        .tool
+        .unwrap();
+    assert_eq!(full.output_preview.len(), 12 * 1024);
+    assert!(
+        runtime
+            .tool_details(&pane("%1"), "quiet", "t100", "old")
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -2890,4 +2958,135 @@ async fn set_mode_over_the_wire_stores_the_mode() {
     client.close().await;
     // The test build's settings live in a directory of this process's own.
     let _ = std::fs::remove_dir_all(runtime.settings_path.parent().unwrap());
+}
+
+#[tokio::test]
+async fn resume_an_empty_chat_and_keep_queued_controls_across_a_long_reply() {
+    use v1::ChatItemKind::{Assistant, User};
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    let empty = connection.open(&runtime, "%1");
+    runtime.disconnect(connection.id);
+    let base = v1::ChatResume {
+        generation: empty.generation,
+        revision: empty.revision,
+        first_item_id: String::new(),
+    };
+    sink.publish(Change::Item(item("user", User, "start")));
+    let first = connection.resume(&runtime, "%1", Some(&base));
+    assert_eq!(first.base_revision, Some(empty.revision));
+    assert!(first.catalog.is_none());
+    assert_eq!(first.items[0].id, "user");
+    let mut queued = item("next", User, &"b".repeat(40 * 1024));
+    queued.queued = true;
+    sink.publish(Change::Item(queued));
+    sink.publish(Change::Item(item(
+        "reply",
+        Assistant,
+        &"a".repeat(MAX_ITEM_TEXT_BYTES),
+    )));
+    let snapshot = connection.resume(&runtime, "%1", Some(&base));
+    assert!(snapshot.base_revision.is_none());
+    assert_eq!(snapshot.items.len(), 3);
+    assert!(snapshot.items[1].queued);
+}
+
+#[tokio::test]
+async fn resume_sends_only_last_writes_and_recovers_after_a_rewind_or_reset() {
+    use v1::ChatItemKind::{Assistant, User};
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    sink.publish(Change::Item(item("q", User, "start")));
+    let mut a = item("a", Assistant, "first");
+    a.streaming = true;
+    sink.publish(Change::Item(a));
+    let old = connection.open(&runtime, "%1");
+    runtime.close(connection.id, &pane("%1"));
+    let mut base = v1::ChatResume {
+        generation: old.generation.clone(),
+        revision: old.revision,
+        first_item_id: "q".into(),
+    };
+    let reopen = |c: &mut Connection, b: &v1::ChatResume| c.resume(&runtime, "%1", Some(b));
+    let idle = reopen(&mut connection, &base);
+    assert_eq!(idle.base_revision, Some(old.revision));
+    assert!(idle.items.is_empty() && idle.catalog.is_none());
+    runtime.disconnect(connection.id);
+    for part in [" second", " third"] {
+        sink.publish(Change::Delta(v1::ChatItemDelta {
+            item_id: "a".into(),
+            text_append: part.into(),
+        }));
+    }
+    sink.publish(Change::Item(item("q2", User, "again")));
+    let mut next = Connection::new();
+    let patch = reopen(&mut next, &base);
+    assert_eq!(patch.base_revision, Some(old.revision));
+    assert_eq!(patch.items.len(), 2);
+    assert_eq!(patch.items[0].text, "first second third");
+    assert_eq!(patch.items[1].id, "q2");
+    assert_eq!(patch.items, connection.open(&runtime, "%1").items[1..]);
+    base.revision = patch.revision;
+    base.first_item_id = "a".into();
+    assert_eq!(reopen(&mut next, &base).older_cursor, "a");
+    sink.publish(Change::Truncate(v1::ChatTruncate {
+        after_item_id: "a".into(),
+    }));
+    let fresh = reopen(&mut next, &base);
+    assert!(fresh.base_revision.is_none() && fresh.catalog.is_some());
+    base.revision = fresh.revision;
+    runtime.disconnect(next.id);
+    sink.reset(vec![item("a", Assistant, "different history")], true);
+    let reset = reopen(&mut next, &base);
+    assert_ne!(reset.generation, old.generation);
+    assert!(reset.base_revision.is_none());
+    assert_eq!(reset.items[0].text, "different history");
+    sink.publish(Change::Item(item("live", Assistant, "still subscribed")));
+    let events = next
+        .until(|c| matches!(c, Change::Item(i) if i.id == "live"))
+        .await;
+    assert_eq!(events[0].revision, reset.revision + 1);
+}
+
+#[tokio::test]
+async fn pages_and_live_changes_defer_tool_details_and_reject_stale_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, mut connection, sink) = quiet_runtime(&directory);
+    let mut row = items::tool(
+        "run",
+        v1::ChatToolKind::Command,
+        "run",
+        "é".repeat(500).as_str(),
+    );
+    row.tool.as_mut().unwrap().output_preview = "first".into();
+    sink.publish(Change::Item(row.clone()));
+    sink.publish(Change::Item(item(
+        "after",
+        v1::ChatItemKind::Assistant,
+        "done",
+    )));
+    let page = runtime.load_older(&pane("%1"), "quiet", "after").unwrap();
+    let summary = page.older[0].tool.as_ref().unwrap();
+    assert_eq!(summary.detail.len(), 256);
+    assert!(summary.detail_truncated);
+    assert!(summary.output_preview.is_empty());
+    assert_eq!(
+        runtime
+            .tool_details(&pane("%1"), "quiet", "run", &summary.details_key)
+            .unwrap()
+            .tool,
+        row.tool
+    );
+    row.tool.as_mut().unwrap().output_preview = "new".into();
+    sink.publish(Change::Updated(row));
+    let events = connection.until(|c| matches!(c, Change::Updated(_))).await;
+    let Some(Change::Updated(item)) = &events.last().unwrap().change else {
+        panic!()
+    };
+    assert!(item.tool.as_ref().unwrap().output_preview.is_empty());
+    assert!(
+        runtime
+            .tool_details(&pane("%1"), "quiet", "run", &summary.details_key)
+            .is_err()
+    );
 }

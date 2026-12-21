@@ -6,7 +6,7 @@ use tmux_agent_protocol::{PROTOCOL_MAJOR, encode_frame, read_frame_sync, v1};
 #[test]
 fn assigned_operation_and_enum_numbers_do_not_move() {
     use v1::Operation::*;
-    assert_eq!(PROTOCOL_MAJOR, 6);
+    assert_eq!(PROTOCOL_MAJOR, 7);
     for (operation, number) in [
         (ReconcileTerminalUpload, 41),
         (SelectTerminalSession, 43),

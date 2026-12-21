@@ -438,6 +438,20 @@ impl<D: Dialect + Wire> Replay<D> {
                 self.client.apply(event);
             }
         }
+        // Provider assertions inspect the complete conversation, as if the
+        // reader expanded each tool after the recorded step settled.
+        for item in &mut self.client.items {
+            if let Some(tool) = &item.tool
+                && !tool.details_key.is_empty()
+            {
+                assert!(tool.output_preview.is_empty());
+                item.tool = self
+                    .runtime
+                    .tool_details(&pane(PANE), ADAPTER, &item.id, &tool.details_key)
+                    .unwrap()
+                    .tool;
+            }
+        }
     }
 
     pub(in crate::service::chat) fn connect(&mut self, tag: &Tag) {
