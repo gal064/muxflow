@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Rgba, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     assets::IconName,
     base::{RootPlugin, Selectable, TestSupportExt},
     component::{
@@ -23,7 +23,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    relative,
+    px, relative,
 };
 
 use crate::{
@@ -44,6 +44,9 @@ use super::{
     },
     panel::AutomationsPanel,
 };
+
+/// The width of the ring the Kit draws outside a focused field.
+const FOCUS_RING: Pixels = px(3.);
 
 fn session_label(
     definition: &super::model::AutomationDefinition,
@@ -1180,7 +1183,12 @@ impl Render for EditorView {
                 v_flex()
                     .id("automation-editor-fields")
                     .flex_1()
-                    .pr(ui(12.))
+                    // The scroll area clips a focused field's ring, and the
+                    // scrollbar paints an opaque track over its right edge:
+                    // leave room for both, with the fields still in line.
+                    .ml(-FOCUS_RING)
+                    .pl(FOCUS_RING)
+                    .pr(Scrollbar::width() + FOCUS_RING)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .child(fields),
