@@ -157,6 +157,9 @@ changes within 15 seconds. Keep any entries already in the file.
   a script, `prompt` may be empty: a failed check then marks the run `failed`.
   Use one to skip runs with nothing to do, or for a job that needs no agent.
 - Cron has five fields in the host's local time. There are no `@hourly` macros.
+  Cron has no year, so a job pinned to dates (`0 9 23 12 *`) runs again next
+  year. For a one-time or date-bound job, set `maxRuns` to the number of runs
+  it should make.
 - New agents run unattended: Claude in auto mode, Codex with `--approve-for-me`.
   Without a script, write the prompt so that a run with nothing to do stops.
 - Run history and errors in the file are in `automations/runs.json`. Check it
