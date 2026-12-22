@@ -93,6 +93,7 @@ FLOW_LIMIT_SECONDS=${FLOW_LIMIT_SECONDS:-720}
 flow() {
   local name=$1; shift
   local status=0 maestro_pid watchdog_pid
+  echo "$(date -u +%H:%M:%S) flow $name started"
   maestro --device "$device_id" test --format junit --output "$evidence/$name.xml" --test-output-dir "$evidence/$name" "$@" &
   maestro_pid=$!
   (
@@ -110,6 +111,7 @@ flow() {
   wait "$maestro_pid" || status=$?
   kill "$watchdog_pid" 2>/dev/null || true
   wait "$watchdog_pid" 2>/dev/null || true
+  echo "$(date -u +%H:%M:%S) flow $name ended with status $status"
   [ "$status" -eq 0 ] && return 0
   if grep -qs 'DeviceUnreachable' "$evidence/$name.xml"; then
     echo "$name: the XCTest driver became unreachable" >> "$evidence/driver-hang.txt"
