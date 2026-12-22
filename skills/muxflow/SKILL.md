@@ -120,8 +120,7 @@ to the user.
 
 ## Automations
 
-An automation is a cron schedule that opens a new tab in the `automation` tmux
-session and runs an agent with a prompt. Create one by editing
+An automation runs on a cron schedule. Create one by editing
 `automations.json` in the state directory. There is no CLI. The helper picks up
 changes within 15 seconds. Keep any entries already in the file.
 
@@ -142,19 +141,23 @@ changes within 15 seconds. Keep any entries already in the file.
 ```
 
 - `id` must match `[a-z0-9-]{1,64}` and be unique. `agent` is `claude`, `codex`,
-  or `custom` (custom also needs `command`; the prompt is added as its last
+  `existing` or `custom` (custom also needs `command`; the prompt is added as its last
   argument). For pi, use `"agent": "custom", "command": "pi"`; for OpenCode,
   `"agent": "custom", "command": "opencode --auto --prompt"`.
+- For `"agent": "existing"`, copy `adapter_id` and `native_session_id` from a live chat
+  into `adapterId` and `nativeSessionId`. A closed chat fails. Only checks need `cwd`.
+- Optional `maxRuns` caps attempts (1 for once), including manual runs, passed checks
+  and failures. Skipped runs don't count. Clear completed removes jobs at their limit.
 - Optional fields: `enabled` (default true), `keepTabs` (1–50, default 5),
   `maxRuntimeMinutes` (5–1440, default 120), `script` and
   `scriptTimeoutMinutes` (default 10, below `maxRuntimeMinutes`).
 - `script` is a one-line shell command run in the tab before the agent. Exit 0
-  ends the run as `passed` and no agent starts; any other status, or the
-  timeout, starts the agent with the end of the output after the prompt. With
+  ends the run as `passed`. Failure or timeout sends the prompt and output
+  tail to the existing chat or starts a new agent with that message. With
   a script, `prompt` may be empty: a failed check then marks the run `failed`.
   Use one to skip runs with nothing to do, or for a job that needs no agent.
 - Cron has five fields in the host's local time. There are no `@hourly` macros.
-- Runs are unattended: Claude in auto mode, Codex with `--approve-for-me`.
+- New agents run unattended: Claude in auto mode, Codex with `--approve-for-me`.
   Without a script, write the prompt so that a run with nothing to do stops.
 - Run history and errors in the file are in `automations/runs.json`. Check it
   after you edit.

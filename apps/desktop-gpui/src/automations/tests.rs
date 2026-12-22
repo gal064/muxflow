@@ -193,6 +193,29 @@ fn lists_a_connected_host_and_asks_a_disconnected_one_nothing(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn clearing_confirms_only_finished_jobs_at_their_limit(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx, vec![host("local", Some("client"))]);
+    let mut done = summary("done", true);
+    done["canClear"] = true.into();
+    done["definition"]["maxRuns"] = 1.into();
+    done["runCount"] = 1.into();
+    harness.helper.answer(
+        cx,
+        Ok(listing(
+            "g1",
+            vec![done, summary("paused", false), summary("live", true)],
+        )),
+    );
+    harness.update(cx, AutomationsPanel::clear_completed);
+    assert_eq!(harness.helper.actions(), ["list"]);
+    harness.update(cx, AutomationsPanel::clear_completed);
+    let clear = harness.helper.last();
+    assert_eq!(clear.action, "clearCompleted");
+    assert_eq!(clear.completed_ids, ["done"]);
+    assert_eq!(clear.base_generation, "g1");
+}
+
+#[gpui_kit::test]
 fn pauses_through_a_save_over_the_listed_version(cx: &mut TestAppContext) {
     let harness = Harness::listed(cx);
     harness.update(cx, |panel, cx| panel.toggle("ci", cx));

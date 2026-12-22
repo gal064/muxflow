@@ -8,7 +8,7 @@ Mock: [design/automations-mock.html](design/automations-mock.html) (open locally
 ## Summary
 
 An automation is a cron schedule, a working directory, a command and a prompt,
-stored as JSON on the host. The helper daemon runs it. Each run opens a new tab
+stored as JSON on the host. The helper daemon runs it. By default each run opens a new tab
 in one dedicated `automation` workspace (tmux session) on that host and types
 the command with the prompt appended. Claude Code and Codex have built-in
 default commands that run unattended in each agent's auto-approval mode, and
@@ -47,7 +47,7 @@ Write `automations.json` in the helper's state directory, or ask an agent to:
 Or use the Automations panel beside Files, Git and Ports in the desktop. It is
 on by default; "Show Automations" in Settings, Workspace tab, turns it off.
 
-The helper notices changes within 15 seconds. Each run opens a tab named
+The helper notices changes within 15 seconds. Each new agent or check opens a tab named
 `Fix failing CI #<n>` in the `automation` workspace, which shows up on desktop
 and mobile like any other workspace. Run history, and anything wrong with the
 file, is in `automations/runs.json` next to it.
@@ -88,13 +88,37 @@ Things to know:
   never saves trust for the home directory, so a Claude automation in `~` asks
   on every run. The editor warns about that case.
 
+### Message an existing session
+
+Choose **Existing session** and a running chat on this host. In JSON set
+`"agent": "existing"`, `"adapterId": "claude-code"` (or `codex` or `opencode`)
+and `"nativeSessionId"` to the chat's native ID. Set `cwd` for the optional
+check. A direct message opens no tab. A check runs in its own automation tab.
+Exit 0 ends the run. On failure or timeout the chat receives the prompt and
+the end of the output. As with other checks, an empty prompt means no message.
+
+The helper resolves the live session at send time. A closed or ambiguous
+target fails the run. **Sent** means the chat accepted the message. The
+session keeps its permissions and may still be waiting on you.
+
+### Limit runs
+
+Set **Max runs** (`maxRuns`) to a positive integer, or leave it blank for
+unlimited runs. Use 1 for the next cron occurrence. Manual starts, failed
+attempts and passed checks count. Skipped minutes do not. The count stays
+with the automation ID through edits and restarts. Counting begins when
+the updated helper is installed. If existing run history cannot be read,
+the helper pauses automations until the file is repaired. **Clear completed**
+deletes definitions and history for jobs at their limit once all their runs
+finish, including failed runs. Their tabs stay open.
+
 ## Decisions
 
 Settled with the user:
 
 - The helper owns the automations, stores them as JSON, and runs them whether
   or not a desktop is connected.
-- There is one `automation` workspace per host, and each run is a new tab in it.
+- There is one `automation` workspace per host, and new agents and checks run in tabs there.
 - Each automation has its own working directory. A new one starts from
   Settings' "Start in directory" for that host, or `~/` when that is unset.
 - The helper does not skip the agents' folder-trust question: no flag, setting
@@ -166,8 +190,9 @@ fsync the parent directory. Prompt files are plain 0600 writes.
 | `name` | yes | 1–100 bytes, no control characters. Used in tab names. |
 | `enabled` | no, default `true` | |
 | `schedule` | yes | Cron, see [Cron dialect](#cron-dialect). |
-| `cwd` | yes | Absolute or `~/…`. `~` is expanded from the helper's `$HOME`, as for new workspaces. Must exist, be a directory and be enterable when the run starts. |
-| `agent` | yes | `claude`, `codex` or `custom`. |
+| `cwd` | except direct messages | Absolute or `~/…`. `~` is expanded from the helper's `$HOME`, as for new workspaces. Must exist, be a directory and be enterable when the run starts. |
+| `agent` | yes | `claude`, `codex`, `custom` or `existing` with `adapterId` and `nativeSessionId`. |
+| `maxRuns` | no | Positive run limit. |
 | `command` | only when `agent` is `custom` | Non-empty, one line. Typed as is. Ignored for `claude` and `codex`. |
 | `prompt` | yes, unless `script` is set | Up to 64 KiB. Without one, a failed check marks the run `failed`. |
 | `script` | no | One line, up to 4 KiB. See [Checks](#checks). |
@@ -198,6 +223,7 @@ Loading:
   "automations": {
     "fix-ci": {
       "definitionError": "",
+      "runCount": 12,
       "runs": [
         {
           "number": 12,
@@ -220,8 +246,8 @@ Loading:
 
 - `status` is one of `checking` (its script is running), `passed` (its script
   exited 0, so no agent started), `launched`, `working`, `needs_attention`,
-  `done`, `closed` (the tab went away before the run finished), `failed` (it
-  could not start, or its check failed without a prompt; see `error`) and
+  `sent` (accepted by the chat), `done`, `closed` (the tab went away before the run finished), `failed` (it
+  could not start or send, or its check failed without a prompt) and
   `skipped` (the previous run was still working).
 - `check` says how a check that did not pass ended: `exited 3`,
   `timed out after 10 min`, or `stopped before it reported a status`. A
@@ -239,7 +265,7 @@ Loading:
   next successful load once none of its runs is unfinished, never while the
   file is unreadable. A file that is missing counts as empty; one that can't
   be read counts as unreadable.
-- An unreadable `runs.json` starts over empty rather than stopping automations.
+- The helper retries unreadable history on each tick to preserve spent limits.
 
 ## Scheduler
 
@@ -259,7 +285,7 @@ The scheduler is a tokio task started through the host plugin list (see
      was asleep or the process stalled), those minutes are skipped. Measuring
      from the end means a slow tick is never mistaken for a sleep.
 4. For each such minute, starts a run of every enabled automation whose cron
-   matches that minute's local time, unless the automation's history already
+   matches that minute's local time, unless it reached its limit or its history already
    has a run for the same local minute. Iterating Unix minutes and comparing
    local keys means each minute of the hour daylight saving time repeats fires
    once, and the hour it skips never matches.
@@ -564,11 +590,13 @@ Requests:
   contents (empty for no file). A mismatch fails with `stale_generation` and
   the UI reloads, so a UI save never overwrites an agent's edit. An id the
   file uses twice is refused (`duplicate_id`) rather than guessed. Save validates
-  like loading, plus that `cwd` exists. The file is edited as JSON so unknown
+  like loading, plus that `cwd` exists when needed. The file is edited as JSON so unknown
   fields survive, written pretty-printed and atomically
   (`snapshot::write_private_atomic`), and reloaded at once. A file that can't
   be read as a list of automations is refused (`file_unreadable`) rather than
   replaced, so a half-finished hand edit is never lost.
+- **Clear completed** takes the confirmed IDs and file generation. The host
+  checks each limit and run status again before deleting the set in one edit.
 - **RunNow** starts a run through the scheduled path, without the overlap
   check. Its `scheduledFor` is empty, so it never stands in for a scheduled
   minute.

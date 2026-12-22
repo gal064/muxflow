@@ -11,6 +11,14 @@ use super::*;
 
 pub(super) mod replay;
 
+#[test]
+fn skill_mentions_are_read_only_from_the_authored_prompt() {
+    let text = format!(
+        "Use $review{CHECK_CONTEXT}`echo $script`, exited 1. It ended:\n\n```\n$deploy\n```"
+    );
+    assert_eq!(dollar_names(&text).collect::<Vec<_>>(), ["review"]);
+}
+
 const WAIT: Duration = Duration::from_secs(5);
 
 // --- an isolated runtime, with connections that are only an event queue -----

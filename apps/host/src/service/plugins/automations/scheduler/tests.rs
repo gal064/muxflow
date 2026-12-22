@@ -1,4 +1,7 @@
-use std::{cell::Cell, path::PathBuf};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+};
 
 use super::*;
 use crate::service::plugins::automations::{cron::weekday, test_support::TmuxFixture};
@@ -70,6 +73,7 @@ struct Harness {
     fixture: TmuxFixture,
     dir: tempfile::TempDir,
     clock: Cell<i64>,
+    sent: RefCell<Vec<(String, String)>>,
 }
 
 impl Harness {
@@ -77,6 +81,7 @@ impl Harness {
         Self {
             fixture: TmuxFixture::new(),
             dir: tempfile::tempdir().unwrap(),
+            sent: RefCell::default(),
             clock: Cell::new(START_SECS * 1000),
         }
     }
@@ -101,18 +106,33 @@ impl Harness {
     }
 
     fn tick(&self, state: &mut State, local: &dyn Fn(i64) -> Option<LocalMinute>) {
+        self.with_env(|env| {
+            state.tick(&Env { local, ..*env });
+        });
+    }
+
+    fn with_env<R>(&self, body: impl FnOnce(&Env) -> R) -> R {
         let factory = self.fixture.factory();
         let identity =
             || crate::service::snapshot::server_identity_from_command(factory().unwrap());
-        state.tick(&Env {
+        body(&Env {
             tmux: &factory,
             now_ms: &|| self.clock.get(),
-            local,
+            local: &utc_minute,
             server_identity: &identity,
             agents: &|_| Vec::new(),
             embedded_codex: &|| false,
+            send: &|definition, prompt| {
+                if definition.native_session_id == "closed" {
+                    return Err("closed".into());
+                }
+                self.sent
+                    .borrow_mut()
+                    .push((definition.native_session_id.clone(), prompt));
+                Ok(())
+            },
             replies: &Vec::new,
-        });
+        })
     }
 
     /// Moves the fake clock, and lets the real shells in the fixture catch up
@@ -124,6 +144,7 @@ impl Harness {
 
     fn runs(&self, id: &str) -> Vec<Run> {
         RunsFile::load(&self.paths().runs)
+            .unwrap()
             .automations
             .get(id)
             .map(|history| history.runs.clone())
@@ -266,6 +287,7 @@ fn a_run_still_working_skips_the_next_until_its_limit() {
         harness.advance(60);
         harness.tick(&mut state, &utc_minute);
     }
+    assert_eq!(state.run_count("slow"), 2);
     let runs = harness.runs("slow");
     let summary: Vec<(u32, Status)> = runs.iter().map(|run| (run.number, run.status)).collect();
     // Run 1 starts at minute 1 and blocks minutes 2 to 5, which share one
@@ -327,7 +349,7 @@ fn a_broken_file_keeps_the_last_set_and_reports_why() {
     std::fs::write(harness.paths().definitions, b"{\"version\": 1,").unwrap();
     harness.advance(60);
     harness.tick(&mut state, &utc_minute);
-    let file = RunsFile::load(&harness.paths().runs);
+    let file = RunsFile::load(&harness.paths().runs).unwrap();
     assert!(
         file.file_error.contains("not valid JSON"),
         "{}",
@@ -346,7 +368,10 @@ fn a_broken_file_keeps_the_last_set_and_reports_why() {
     harness.write(serde_json::json!([automation("quick", &work, "true")]));
     harness.advance(60);
     harness.tick(&mut state, &utc_minute);
-    assert_eq!(RunsFile::load(&harness.paths().runs).file_error, "");
+    assert_eq!(
+        RunsFile::load(&harness.paths().runs).unwrap().file_error,
+        ""
+    );
 }
 
 #[test]
@@ -533,4 +558,105 @@ fn a_check_stopped_in_its_tab_wakes_the_agent_at_once() {
     harness
         .fixture
         .wait_until(|| std::fs::read_to_string(&woke).is_ok_and(|text| text.contains("working")));
+}
+
+fn chat(id: &str, script: &str, max_runs: u32) -> serde_json::Value {
+    serde_json::json!({
+        "id":id, "name":id, "agent":"existing", "adapterId":"codex",
+        "nativeSessionId":id, "cwd":"/tmp", "prompt":"hello",
+        "schedule":"* * * * *", "script":script, "maxRuns":max_runs,
+    })
+}
+
+#[test]
+fn limits_survive_restart_and_apply_to_manual_failed_and_batched_runs() {
+    let h = Harness::new();
+    h.write(serde_json::json!([
+        chat("live", "", 2),
+        chat("closed", "", 1)
+    ]));
+    let mut state = State::new(h.paths(), h.clock.get());
+    h.tick(&mut state, &utc_minute);
+    h.with_env(|env| state.run_now(env, "live")).unwrap();
+    h.advance(120);
+    h.tick(&mut state, &utc_minute);
+    assert!(!h.fixture.server_running());
+    assert_eq!(h.runs("closed")[0].status, Status::Failed);
+    assert_eq!(h.runs("live")[0].status, Status::Sent);
+    let mut state = State::new(h.paths(), h.clock.get());
+    h.advance(60);
+    h.tick(&mut state, &utc_minute);
+    assert!(h.with_env(|env| state.run_now(env, "live")).is_err());
+    assert_eq!(h.sent.borrow().len(), 2);
+    assert_eq!(state.run_count("closed"), 1);
+    assert!(state.definitions.good.iter().all(|d| state.can_clear(d)));
+}
+
+#[test]
+fn existing_sessions_receive_only_failed_checks_and_passes_count_after_compaction() {
+    let h = Harness::new();
+    h.write(serde_json::json!([
+        chat("pass", "echo ok", 2),
+        chat("fail", "echo detail; exit 7", 1)
+    ]));
+    let mut state = State::new(h.paths(), h.clock.get());
+    h.tick(&mut state, &utc_minute);
+    h.advance(60);
+    h.tick(&mut state, &utc_minute);
+    assert!(!state.definitions.good.iter().any(|d| state.can_clear(d)));
+    for _ in 0..3 {
+        h.advance(60);
+        h.tick(&mut state, &utc_minute);
+    }
+    assert_eq!(h.runs("pass").len(), 1);
+    assert_eq!(state.run_count("pass"), 2);
+    assert_eq!(h.runs("pass")[0].status, Status::Passed);
+    assert_eq!(h.runs("fail")[0].status, Status::Sent);
+    let sent = h.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "fail");
+    assert!(sent[0].1.starts_with("hello"));
+    assert!(sent[0].1.contains("exited 7"));
+    assert!(sent[0].1.contains("\ndetail\n"));
+}
+
+#[test]
+fn interrupted_save_cannot_repeat_a_checked_ping() {
+    let h = Harness::new();
+    h.write(serde_json::json!([chat("once", "exit 1", 1)]));
+    let mut state = State::new(h.paths(), h.clock.get());
+    h.tick(&mut state, &utc_minute);
+    h.advance(60);
+    h.tick(&mut state, &utc_minute);
+    let checking = std::fs::read(h.paths().runs).unwrap();
+    h.advance(15);
+    h.tick(&mut state, &utc_minute);
+    assert_eq!(h.sent.borrow().len(), 1);
+    std::fs::write(h.paths().runs, checking).unwrap();
+    let mut restarted = State::new(h.paths(), h.clock.get());
+    h.tick(&mut restarted, &utc_minute);
+    assert_eq!(h.runs("once")[0].status, Status::Failed);
+    assert_eq!(h.sent.borrow().len(), 1);
+}
+
+#[test]
+fn history_read_error_preserves_spent_limits_until_repaired() {
+    let h = Harness::new();
+    h.write(serde_json::json!([chat("once", "", 1)]));
+    let mut state = State::new(h.paths(), h.clock.get());
+    h.tick(&mut state, &utc_minute);
+    h.advance(60);
+    h.tick(&mut state, &utc_minute);
+    let spent = std::fs::read(h.paths().runs).unwrap();
+    std::fs::write(h.paths().runs, "{").unwrap();
+    let mut restarted = State::new(h.paths(), h.clock.get());
+    h.advance(60);
+    h.tick(&mut restarted, &utc_minute);
+    assert!(restarted.history_error.is_some());
+    assert_eq!(std::fs::read(h.paths().runs).unwrap(), b"{");
+    std::fs::write(h.paths().runs, spent).unwrap();
+    h.advance(60);
+    h.tick(&mut restarted, &utc_minute);
+    assert!(restarted.history_error.is_none());
+    assert_eq!(h.sent.borrow().len(), 1);
 }

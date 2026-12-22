@@ -37,6 +37,7 @@ pub(in crate::service) fn handle(
             .ok_or_else(|| refusal("invalid_automation", "a save needs a definition"))
             .and_then(|definition| save(definition, &request.base_generation)),
         Action::Delete => delete(&request.id, &request.base_generation),
+        Action::ClearCompleted => clear_completed(&request.completed_ids, &request.base_generation),
         Action::RunNow => run_now(&request.id),
         Action::PreviewSchedule => Ok(preview(&request.schedule)),
         Action::Unspecified => Err(refusal("invalid_automation", "unknown automation action")),
@@ -119,10 +120,18 @@ fn list() -> Result<v1::AutomationResponse, Refusal> {
         super::notify();
     }
     let state = state();
+    if let Some(error) = &state.history_error {
+        return Err(refusal("history_unreadable", error));
+    }
     let path = state.paths().definitions.clone();
     let bytes = read(&path)?;
     let mut response = v1::AutomationResponse {
         generation: generation(bytes.as_deref()),
+        chats: super::track::observe(&crate::service::snapshot::tmux_command)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|pane| pane.chat)
+            .collect(),
         state_dir: path
             .parent()
             .map(|parent| parent.display().to_string())
@@ -145,7 +154,9 @@ fn list() -> Result<v1::AutomationResponse, Refusal> {
         };
         match store::definition(entry, year) {
             Ok(definition) => {
-                if definition.enabled {
+                summary.run_count = state.run_count(&definition.id);
+                summary.can_clear = state.can_clear(&definition);
+                if definition.enabled && !state.exhausted(&definition) {
                     summary.next_run = definition
                         .schedule
                         .next_runs(now_secs, 1, clock::local_minute)
@@ -170,6 +181,7 @@ fn list() -> Result<v1::AutomationResponse, Refusal> {
         {
             summary.definition_error = "another automation already uses this id".into();
             summary.next_run.clear();
+            summary.can_clear = false;
         }
         summary.definition = Some(shown);
         response.automations.push(summary);
@@ -207,6 +219,12 @@ fn shown(entry: &Value) -> v1::AutomationDefinition {
         keep_tabs: number("keepTabs", 5),
         max_runtime_minutes: number("maxRuntimeMinutes", 120),
         script: text("script"),
+        max_runs: entry
+            .get("maxRuns")
+            .filter(|v| !v.is_null())
+            .map(|_| number("maxRuns", 0)),
+        adapter_id: text("adapterId"),
+        native_session_id: text("nativeSessionId"),
     }
 }
 
@@ -241,8 +259,23 @@ fn write_fields(entry: &mut Map<String, Value>, definition: &v1::AutomationDefin
     entry.insert("name".into(), definition.name.clone().into());
     entry.insert("enabled".into(), definition.enabled.into());
     entry.insert("schedule".into(), definition.schedule.trim().into());
-    entry.insert("cwd".into(), definition.cwd.trim().into());
+
     entry.insert("agent".into(), definition.agent.clone().into());
+    if let Some(limit) = definition.max_runs {
+        entry.insert("maxRuns".into(), limit.into());
+    } else {
+        entry.remove("maxRuns");
+    }
+    if definition.agent == "existing" {
+        entry.insert("adapterId".into(), definition.adapter_id.clone().into());
+        entry.insert(
+            "nativeSessionId".into(),
+            definition.native_session_id.clone().into(),
+        );
+    } else {
+        entry.remove("adapterId");
+        entry.remove("nativeSessionId");
+    }
     if definition.agent == "custom" {
         entry.insert("command".into(), definition.command.trim().into());
     } else {
@@ -255,6 +288,13 @@ fn write_fields(entry: &mut Map<String, Value>, definition: &v1::AutomationDefin
     } else {
         entry.insert("script".into(), definition.script.trim().into());
     }
+    if definition.agent == "existing" && definition.script.trim().is_empty() {
+        entry.remove("cwd");
+        entry.remove("keepTabs");
+        entry.remove("maxRuntimeMinutes");
+        return;
+    }
+    entry.insert("cwd".into(), definition.cwd.trim().into());
     entry.insert("keepTabs".into(), definition.keep_tabs.into());
     entry.insert(
         "maxRuntimeMinutes".into(),
@@ -266,7 +306,7 @@ fn save(
     definition: v1::AutomationDefinition,
     base_generation: &str,
 ) -> Result<v1::AutomationResponse, Refusal> {
-    edit(base_generation, |entries| {
+    edit(base_generation, |entries, _| {
         let at = only_entry(entries, &definition.id)?;
         let mut entry = at
             .and_then(|at| entries[at].as_object().cloned())
@@ -275,8 +315,10 @@ fn save(
         let entry = Value::Object(entry);
         store::definition(&entry, this_year())
             .map_err(|error| refusal("invalid_automation", error))?;
-        resolved_start_directory(definition.cwd.trim())
-            .map_err(|error| refusal("invalid_automation", format!("{error:#}")))?;
+        if definition.agent != "existing" || !definition.script.trim().is_empty() {
+            resolved_start_directory(definition.cwd.trim())
+                .map_err(|error| refusal("invalid_automation", format!("{error:#}")))?;
+        }
         match at {
             Some(at) => entries[at] = entry,
             None => entries.push(entry),
@@ -286,10 +328,29 @@ fn save(
 }
 
 fn delete(id: &str, base_generation: &str) -> Result<v1::AutomationResponse, Refusal> {
-    edit(base_generation, |entries| {
+    edit(base_generation, |entries, _| {
         let at = only_entry(entries, id)?
             .ok_or_else(|| refusal("not_found", format!("no automation {id:?}")))?;
         entries.remove(at);
+        Ok(())
+    })
+}
+
+fn clear_completed(ids: &[String], generation: &str) -> Result<v1::AutomationResponse, Refusal> {
+    edit(generation, |entries, state| {
+        let year = this_year();
+        for id in ids {
+            let eligible = only_entry(entries, id)?
+                .and_then(|at| store::definition(&entries[at], year).ok())
+                .is_some_and(|definition| state.can_clear(&definition));
+            if !eligible {
+                return Err(refusal(
+                    "stale_generation",
+                    "The completed automations changed.",
+                ));
+            }
+        }
+        entries.retain(|entry| !ids.iter().any(|id| entry["id"] == *id));
         Ok(())
     })
 }
@@ -318,12 +379,15 @@ fn only_entry(entries: &[Value], id: &str) -> Result<Option<usize>, Refusal> {
 /// the caller listed, and answers with the new listing.
 fn edit(
     base_generation: &str,
-    change: impl FnOnce(&mut Vec<Value>) -> Result<(), Refusal>,
+    change: impl FnOnce(&mut Vec<Value>, &super::State) -> Result<(), Refusal>,
 ) -> Result<v1::AutomationResponse, Refusal> {
     {
         let mut state = state();
+        if let Some(error) = &state.history_error {
+            return Err(refusal("history_unreadable", error));
+        }
         let path = state.paths().definitions.clone();
-        edit_file(&path, base_generation, change)?;
+        edit_file(&path, base_generation, |entries| change(entries, &state))?;
         state.reload(this_year());
     }
     super::notify();
@@ -407,6 +471,36 @@ mod tests {
             "prompt": "hello",
             "owner": "kept",
         })
+    }
+
+    #[test]
+    fn session_targets_and_limits_round_trip_and_can_be_removed() {
+        let mut object = entry().as_object().unwrap().clone();
+        let mut definition = shown(&entry());
+        definition.agent = "existing".into();
+        definition.max_runs = Some(1);
+        definition.adapter_id = "claude-code".into();
+        definition.native_session_id = "chat-1".into();
+        write_fields(&mut object, &definition);
+        let value = Value::Object(object.clone());
+        assert_eq!(shown(&value).max_runs, Some(1));
+        assert_eq!(
+            store::definition(&value, 2026).unwrap().target(),
+            Some(("claude-code".into(), "chat-1".into()))
+        );
+        for (field, bad) in [
+            ("maxRuns", Value::from(0)),
+            ("adapterId", Value::from("pi")),
+            ("nativeSessionId", Value::from("")),
+        ] {
+            let mut invalid = value.clone();
+            invalid[field] = bad;
+            assert!(store::definition(&invalid, 2026).is_err());
+        }
+        write_fields(&mut object, &shown(&entry()));
+        for key in ["maxRuns", "adapterId", "nativeSessionId"] {
+            assert!(!object.contains_key(key));
+        }
     }
 
     #[test]

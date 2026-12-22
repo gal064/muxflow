@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file automation.proto.
  */
 export const file_automation: GenFile = /*@__PURE__*/
-  fileDesc("ChBhdXRvbWF0aW9uLnByb3RvEhZ0bXV4X2FnZW50LnByb3RvY29sLnYxItABChRBdXRvbWF0aW9uRGVmaW5pdGlvbhIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEg8KB2VuYWJsZWQYAyABKAgSEAoIc2NoZWR1bGUYBCABKAkSCwoDY3dkGAUgASgJEg0KBWFnZW50GAYgASgJEg8KB2NvbW1hbmQYByABKAkSDgoGcHJvbXB0GAggASgJEhEKCWtlZXBfdGFicxgJIAEoDRIbChNtYXhfcnVudGltZV9taW51dGVzGAogASgNEg4KBnNjcmlwdBgLIAEoCSKMAgoNQXV0b21hdGlvblJ1bhIOCgZudW1iZXIYASABKA0SFQoNc2NoZWR1bGVkX2ZvchgCIAEoCRIeChZzdGFydGVkX2F0X3VuaXhfbWlsbGlzGAMgASgDEh8KF2ZpbmlzaGVkX2F0X3VuaXhfbWlsbGlzGAQgASgDEg4KBnN0YXR1cxgFIAEoCRISCgpzZXNzaW9uX2lkGAYgASgJEhEKCXdpbmRvd19pZBgHIAEoCRIPCgdwYW5lX2lkGAggASgJEhcKD3NlcnZlcl9pZGVudGl0eRgJIAEoCRIUCgxsYXN0X21lc3NhZ2UYCiABKAkSDQoFZXJyb3IYCyABKAkSDQoFY2hlY2sYDCABKAki0wEKEUF1dG9tYXRpb25TdW1tYXJ5EkAKCmRlZmluaXRpb24YASABKAsyLC50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25EZWZpbml0aW9uEhgKEGRlZmluaXRpb25fZXJyb3IYAiABKAkSEAoIbmV4dF9ydW4YAyABKAkSOgoLcmVjZW50X3J1bnMYBCADKAsyJS50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25SdW4SFAoMY29tbWFuZF9saW5lGAUgASgJIsYBChFBdXRvbWF0aW9uUmVxdWVzdBI4CgZhY3Rpb24YASABKA4yKC50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25BY3Rpb24SQAoKZGVmaW5pdGlvbhgCIAEoCzIsLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvbkRlZmluaXRpb24SCgoCaWQYAyABKAkSFwoPYmFzZV9nZW5lcmF0aW9uGAQgASgJEhAKCHNjaGVkdWxlGAUgASgJIroBChJBdXRvbWF0aW9uUmVzcG9uc2USPgoLYXV0b21hdGlvbnMYASADKAsyKS50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25TdW1tYXJ5EhIKCmZpbGVfZXJyb3IYAiABKAkSEgoKZ2VuZXJhdGlvbhgDIAEoCRIRCglzdGF0ZV9kaXIYBCABKAkSEQoJbmV4dF9ydW5zGAUgAygJEhYKDnNjaGVkdWxlX2Vycm9yGAYgASgJIiIKD0F1dG9tYXRpb25FdmVudBIPCgdjaGFuZ2VkGAEgASgIKtIBChBBdXRvbWF0aW9uQWN0aW9uEiEKHUFVVE9NQVRJT05fQUNUSU9OX1VOU1BFQ0lGSUVEEAASGgoWQVVUT01BVElPTl9BQ1RJT05fTElTVBABEhoKFkFVVE9NQVRJT05fQUNUSU9OX1NBVkUQAhIcChhBVVRPTUFUSU9OX0FDVElPTl9ERUxFVEUQAxIdChlBVVRPTUFUSU9OX0FDVElPTl9SVU5fTk9XEAQSJgoiQVVUT01BVElPTl9BQ1RJT05fUFJFVklFV19TQ0hFRFVMRRAFYgZwcm90bzM");
+  fileDesc("ChBhdXRvbWF0aW9uLnByb3RvEhZ0bXV4X2FnZW50LnByb3RvY29sLnYxIqMCChRBdXRvbWF0aW9uRGVmaW5pdGlvbhIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEg8KB2VuYWJsZWQYAyABKAgSEAoIc2NoZWR1bGUYBCABKAkSCwoDY3dkGAUgASgJEg0KBWFnZW50GAYgASgJEg8KB2NvbW1hbmQYByABKAkSDgoGcHJvbXB0GAggASgJEhEKCWtlZXBfdGFicxgJIAEoDRIbChNtYXhfcnVudGltZV9taW51dGVzGAogASgNEg4KBnNjcmlwdBgLIAEoCRIVCghtYXhfcnVucxgMIAEoDUgAiAEBEhIKCmFkYXB0ZXJfaWQYDSABKAkSGQoRbmF0aXZlX3Nlc3Npb25faWQYDiABKAlCCwoJX21heF9ydW5zIowCCg1BdXRvbWF0aW9uUnVuEg4KBm51bWJlchgBIAEoDRIVCg1zY2hlZHVsZWRfZm9yGAIgASgJEh4KFnN0YXJ0ZWRfYXRfdW5peF9taWxsaXMYAyABKAMSHwoXZmluaXNoZWRfYXRfdW5peF9taWxsaXMYBCABKAMSDgoGc3RhdHVzGAUgASgJEhIKCnNlc3Npb25faWQYBiABKAkSEQoJd2luZG93X2lkGAcgASgJEg8KB3BhbmVfaWQYCCABKAkSFwoPc2VydmVyX2lkZW50aXR5GAkgASgJEhQKDGxhc3RfbWVzc2FnZRgKIAEoCRINCgVlcnJvchgLIAEoCRINCgVjaGVjaxgMIAEoCSL5AQoRQXV0b21hdGlvblN1bW1hcnkSQAoKZGVmaW5pdGlvbhgBIAEoCzIsLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvbkRlZmluaXRpb24SGAoQZGVmaW5pdGlvbl9lcnJvchgCIAEoCRIQCghuZXh0X3J1bhgDIAEoCRI6CgtyZWNlbnRfcnVucxgEIAMoCzIlLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvblJ1bhIUCgxjb21tYW5kX2xpbmUYBSABKAkSEQoJcnVuX2NvdW50GAYgASgNEhEKCWNhbl9jbGVhchgHIAEoCCLdAQoRQXV0b21hdGlvblJlcXVlc3QSOAoGYWN0aW9uGAEgASgOMigudG11eF9hZ2VudC5wcm90b2NvbC52MS5BdXRvbWF0aW9uQWN0aW9uEkAKCmRlZmluaXRpb24YAiABKAsyLC50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25EZWZpbml0aW9uEgoKAmlkGAMgASgJEhcKD2Jhc2VfZ2VuZXJhdGlvbhgEIAEoCRIQCghzY2hlZHVsZRgFIAEoCRIVCg1jb21wbGV0ZWRfaWRzGAYgAygJIk4KDkF1dG9tYXRpb25DaGF0EhIKCmFkYXB0ZXJfaWQYASABKAkSGQoRbmF0aXZlX3Nlc3Npb25faWQYAiABKAkSDQoFdGl0bGUYAyABKAki8QEKEkF1dG9tYXRpb25SZXNwb25zZRI+CgthdXRvbWF0aW9ucxgBIAMoCzIpLnRtdXhfYWdlbnQucHJvdG9jb2wudjEuQXV0b21hdGlvblN1bW1hcnkSEgoKZmlsZV9lcnJvchgCIAEoCRISCgpnZW5lcmF0aW9uGAMgASgJEhEKCXN0YXRlX2RpchgEIAEoCRIRCgluZXh0X3J1bnMYBSADKAkSFgoOc2NoZWR1bGVfZXJyb3IYBiABKAkSNQoFY2hhdHMYByADKAsyJi50bXV4X2FnZW50LnByb3RvY29sLnYxLkF1dG9tYXRpb25DaGF0IiIKD0F1dG9tYXRpb25FdmVudBIPCgdjaGFuZ2VkGAEgASgIKvkBChBBdXRvbWF0aW9uQWN0aW9uEiEKHUFVVE9NQVRJT05fQUNUSU9OX1VOU1BFQ0lGSUVEEAASGgoWQVVUT01BVElPTl9BQ1RJT05fTElTVBABEhoKFkFVVE9NQVRJT05fQUNUSU9OX1NBVkUQAhIcChhBVVRPTUFUSU9OX0FDVElPTl9ERUxFVEUQAxIdChlBVVRPTUFUSU9OX0FDVElPTl9SVU5fTk9XEAQSJgoiQVVUT01BVElPTl9BQ1RJT05fUFJFVklFV19TQ0hFRFVMRRAFEiUKIUFVVE9NQVRJT05fQUNUSU9OX0NMRUFSX0NPTVBMRVRFRBAGYgZwcm90bzM");
 
 /**
  * One entry of automations.json, as written there.
@@ -44,7 +44,7 @@ export type AutomationDefinition = Message<"tmux_agent.protocol.v1.AutomationDef
   cwd: string;
 
   /**
-   * "claude", "codex" or "custom".
+   * "claude", "codex", "existing" or "custom".
    *
    * @generated from field: string agent = 6;
    */
@@ -79,6 +79,23 @@ export type AutomationDefinition = Message<"tmux_agent.protocol.v1.AutomationDef
    * @generated from field: string script = 11;
    */
   script: string;
+
+  /**
+   * @generated from field: optional uint32 max_runs = 12;
+   */
+  maxRuns?: number | undefined;
+
+  /**
+   * Both required for "existing". Resolve the pane at delivery.
+   *
+   * @generated from field: string adapter_id = 13;
+   */
+  adapterId: string;
+
+  /**
+   * @generated from field: string native_session_id = 14;
+   */
+  nativeSessionId: string;
 };
 
 /**
@@ -115,7 +132,7 @@ export type AutomationRun = Message<"tmux_agent.protocol.v1.AutomationRun"> & {
   finishedAtUnixMillis: bigint;
 
   /**
-   * checking, passed, launched, working, needs_attention, done, closed,
+   * checking, passed, sent, launched, working, needs_attention, done, closed,
    * failed or skipped.
    *
    * @generated from field: string status = 5;
@@ -203,6 +220,16 @@ export type AutomationSummary = Message<"tmux_agent.protocol.v1.AutomationSummar
    * @generated from field: string command_line = 5;
    */
   commandLine: string;
+
+  /**
+   * @generated from field: uint32 run_count = 6;
+   */
+  runCount: number;
+
+  /**
+   * @generated from field: bool can_clear = 7;
+   */
+  canClear: boolean;
 };
 
 /**
@@ -248,6 +275,13 @@ export type AutomationRequest = Message<"tmux_agent.protocol.v1.AutomationReques
    * @generated from field: string schedule = 5;
    */
   schedule: string;
+
+  /**
+   * The ids confirmed for CLEAR_COMPLETED.
+   *
+   * @generated from field: repeated string completed_ids = 6;
+   */
+  completedIds: string[];
 };
 
 /**
@@ -256,6 +290,33 @@ export type AutomationRequest = Message<"tmux_agent.protocol.v1.AutomationReques
  */
 export const AutomationRequestSchema: GenMessage<AutomationRequest> = /*@__PURE__*/
   messageDesc(file_automation, 3);
+
+/**
+ * @generated from message tmux_agent.protocol.v1.AutomationChat
+ */
+export type AutomationChat = Message<"tmux_agent.protocol.v1.AutomationChat"> & {
+  /**
+   * @generated from field: string adapter_id = 1;
+   */
+  adapterId: string;
+
+  /**
+   * @generated from field: string native_session_id = 2;
+   */
+  nativeSessionId: string;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+};
+
+/**
+ * Describes the message tmux_agent.protocol.v1.AutomationChat.
+ * Use `create(AutomationChatSchema)` to create a new message.
+ */
+export const AutomationChatSchema: GenMessage<AutomationChat> = /*@__PURE__*/
+  messageDesc(file_automation, 4);
 
 /**
  * @generated from message tmux_agent.protocol.v1.AutomationResponse
@@ -299,6 +360,11 @@ export type AutomationResponse = Message<"tmux_agent.protocol.v1.AutomationRespo
    * @generated from field: string schedule_error = 6;
    */
   scheduleError: string;
+
+  /**
+   * @generated from field: repeated tmux_agent.protocol.v1.AutomationChat chats = 7;
+   */
+  chats: AutomationChat[];
 };
 
 /**
@@ -306,7 +372,7 @@ export type AutomationResponse = Message<"tmux_agent.protocol.v1.AutomationRespo
  * Use `create(AutomationResponseSchema)` to create a new message.
  */
 export const AutomationResponseSchema: GenMessage<AutomationResponse> = /*@__PURE__*/
-  messageDesc(file_automation, 4);
+  messageDesc(file_automation, 5);
 
 /**
  * Something changed: list again.
@@ -325,7 +391,7 @@ export type AutomationEvent = Message<"tmux_agent.protocol.v1.AutomationEvent"> 
  * Use `create(AutomationEventSchema)` to create a new message.
  */
 export const AutomationEventSchema: GenMessage<AutomationEvent> = /*@__PURE__*/
-  messageDesc(file_automation, 5);
+  messageDesc(file_automation, 6);
 
 /**
  * @generated from enum tmux_agent.protocol.v1.AutomationAction
@@ -369,6 +435,11 @@ export enum AutomationAction {
    * @generated from enum value: AUTOMATION_ACTION_PREVIEW_SCHEDULE = 5;
    */
   PREVIEW_SCHEDULE = 5,
+
+  /**
+   * @generated from enum value: AUTOMATION_ACTION_CLEAR_COMPLETED = 6;
+   */
+  CLEAR_COMPLETED = 6,
 }
 
 /**

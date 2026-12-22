@@ -45,11 +45,26 @@ use super::{
     panel::AutomationsPanel,
 };
 
+fn session_label(
+    definition: &super::model::AutomationDefinition,
+    panel: &AutomationsPanel,
+) -> String {
+    panel
+        .listing()
+        .and_then(|list| {
+            list.chats.iter().find(|chat| {
+                chat.adapter_id == definition.adapter_id
+                    && chat.native_session_id == definition.native_session_id
+            })
+        })
+        .map_or_else(|| command_preview(definition, ""), |chat| chat.label())
+}
+
 fn chip(status: &str, text: String, palette: &Palette) -> impl IntoElement {
     let wash = |color: Rgba| Rgba { a: 0.14, ..color };
     let (ink, background) = match status {
         "working" | "launched" | "checking" => (palette.state_working, wash(palette.state_working)),
-        "done" | "passed" => (palette.state_done, wash(palette.state_done)),
+        "done" | "passed" | "sent" => (palette.state_done, wash(palette.state_done)),
         "needs_attention" | "failed" | "invalid" => (palette.danger_ink, palette.danger_wash),
         _ => (palette.chrome_dim, palette.chrome_raised),
     };
@@ -146,6 +161,7 @@ impl Render for AutomationsPanel {
             .as_ref()
             .is_some_and(|listing| listing.automations.is_empty() && listing.file_error.is_empty());
 
+        let completed = self.completed_ids();
         let header = selected.is_none().then(|| {
             let chooser = if self.hosts().len() > 1 {
                 let hosts: Vec<_> = self
@@ -194,6 +210,22 @@ impl Render for AutomationsPanel {
                 .px(ui(10.))
                 .py(ui(6.))
                 .child(chooser)
+                .when(!completed.is_empty(), |this| {
+                    let confirming = self.confirming_clear == completed;
+                    this.child(
+                        small_button(
+                            "automations-clear",
+                            if confirming {
+                                format!("Delete {} for good", completed.len())
+                            } else {
+                                "Clear completed".to_owned()
+                            },
+                        )
+                        .when(confirming, |button| button.danger())
+                        .disabled(read_only || host.client_id.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_completed(cx))),
+                    )
+                })
                 .when(!empty, |this| {
                     this.child(
                         Button::new("automations-new")
@@ -257,7 +289,7 @@ impl Render for AutomationsPanel {
                         vec![
                             strong(format!("No automations on {}", host.label), &palette),
                             div()
-                                .child("Run an agent on a cron schedule. Each run opens a new tab in the automation workspace.")
+                                .child("Schedule a new agent or message an existing chat.")
                                 .into_any_element(),
                             Button::new("automations-new-first")
                                 .primary()
@@ -265,7 +297,8 @@ impl Render for AutomationsPanel {
                                 .label("New automation")
                                 .on_click(cx.listener(|this, _, _, cx| this.open_editor(None, cx)))
                                 .into_any_element(),
-                            code(format!("{}/automations.json", listing.state_dir), &palette).into_any_element(),
+                            code(format!("{}/automations.json", listing.state_dir), &palette)
+                                .into_any_element(),
                         ],
                         &palette,
                     )
@@ -316,7 +349,7 @@ impl AutomationsPanel {
         let running = summary.recent_runs.iter().find(|run| unfinished(run));
         let last = running.or(summary.recent_runs.first());
         let runnable = summary.definition_error.is_empty();
-        let paused = !(definition.enabled && runnable);
+        let paused = !(definition.enabled && runnable) || summary.exhausted();
         let starting = self.starting(&definition.id);
         let status: Option<AnyElement> = if !runnable {
             Some(chip("invalid", "invalid".into(), &palette).into_any_element())
@@ -335,9 +368,11 @@ impl AutomationsPanel {
             } else {
                 format!(" · next {}", describe_minute(&summary.next_run, today))
             };
-            div()
-                .truncate()
-                .child(format!("{}{next}", describe_schedule(&definition.schedule)))
+            div().truncate().child(format!(
+                "{}{}{next}",
+                summary.progress(),
+                describe_schedule(&definition.schedule)
+            ))
         } else {
             div()
                 .text_color(palette.danger_ink)
@@ -410,7 +445,11 @@ impl AutomationsPanel {
                                     .truncate()
                                     .font_family(fonts::MONO)
                                     .text_color(palette.chrome_faint)
-                                    .child(agent_text(summary).to_owned()),
+                                    .child(if definition.agent == "existing" {
+                                        session_label(definition, self)
+                                    } else {
+                                        agent_text(summary).to_owned()
+                                    }),
                             ),
                     ),
             )
@@ -424,14 +463,14 @@ impl AutomationsPanel {
                             format!("automation-run-{index}"),
                             if starting { "Starting…" } else { "Run now" },
                         )
-                        .disabled(!runnable || starting)
+                        .disabled(!runnable || summary.exhausted() || starting)
                         .on_click(cx.listener(move |this, _, _, cx| this.run_now(&run_id, cx))),
                     )
                     .child(
                         Switch::new(SharedString::from(format!("automation-switch-{index}")))
                             .checked(enabled)
                             .accessibility_label(switch_label)
-                            .disabled(!runnable || read_only)
+                            .disabled(!runnable || summary.exhausted() || read_only)
                             .on_click(cx.listener(move |this, _: &bool, _, cx| {
                                 this.toggle(&toggle_id, cx)
                             })),
@@ -534,7 +573,9 @@ impl AutomationsPanel {
                             "automation-detail-run",
                             if starting { "Starting…" } else { "Run now" },
                         )
-                        .disabled(!summary.definition_error.is_empty() || starting)
+                        .disabled(
+                            !summary.definition_error.is_empty() || summary.exhausted() || starting,
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| this.run_now(&run_id, cx))),
                     ),
             )
@@ -551,29 +592,49 @@ impl AutomationsPanel {
                             .gap(ui(4.))
                             .child(code(definition.schedule.clone(), &palette))
                             .child(format!(
-                                "· {}{next}",
+                                "· {}{}{next}",
+                                summary.progress(),
                                 describe_schedule(&definition.schedule)
                             ))
                             .into_any_element(),
                     ))
                     .child(fact(
                         "Runs",
-                        code(command_text(summary).to_owned(), &palette).into_any_element(),
+                        code(
+                            if definition.agent == "existing" {
+                                session_label(definition, self)
+                            } else {
+                                command_text(summary).to_owned()
+                            },
+                            &palette,
+                        )
+                        .into_any_element(),
                     ))
-                    .child(fact(
-                        "Directory",
-                        code(definition.cwd.clone(), &palette).into_any_element(),
-                    ))
-                    .child(fact(
-                        "Tabs",
-                        div()
-                            .child(format!(
-                                "Keep {} · overlap limit {}",
-                                definition.keep_tabs,
-                                overlap_text(definition.max_runtime_minutes)
+                    .when(!definition.script.is_empty(), |this| {
+                        this.child(fact(
+                            "Check",
+                            code(definition.script.clone(), &palette).into_any_element(),
+                        ))
+                    })
+                    .when(
+                        definition.agent != "existing" || !definition.script.is_empty(),
+                        |this| {
+                            this.child(fact(
+                                "Directory",
+                                code(definition.cwd.clone(), &palette).into_any_element(),
                             ))
-                            .into_any_element(),
-                    )),
+                            .child(fact(
+                                "Tabs",
+                                div()
+                                    .child(format!(
+                                        "Keep {} · overlap limit {}",
+                                        definition.keep_tabs,
+                                        overlap_text(definition.max_runtime_minutes)
+                                    ))
+                                    .into_any_element(),
+                            ))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -685,6 +746,7 @@ pub struct EditorView {
     script: Entity<InputState>,
     cwd: Entity<InputState>,
     schedule: Entity<InputState>,
+    max_runs: Entity<InputState>,
     keep_tabs: Entity<InputState>,
     overlap: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -736,6 +798,18 @@ impl EditorView {
         });
         // `Number(value)` in Tauri: what is not a number reaches the host as 0,
         // and the host says what is wrong with it.
+        let max_runs = field(
+            draft
+                .max_runs
+                .map(|max| max.to_string())
+                .unwrap_or_default(),
+            window,
+            cx,
+            |draft, value| {
+                draft.max_runs =
+                    (!value.trim().is_empty()).then(|| value.trim().parse().unwrap_or(0))
+            },
+        );
         let keep_tabs = field(draft.keep_tabs.to_string(), window, cx, |draft, value| {
             draft.keep_tabs = value.trim().parse().unwrap_or(0)
         });
@@ -776,6 +850,7 @@ impl EditorView {
             script,
             cwd,
             schedule,
+            max_runs,
             keep_tabs,
             overlap,
             _subscriptions: subscriptions,
@@ -789,6 +864,7 @@ impl EditorView {
             &self.script,
             &self.cwd,
             &self.schedule,
+            &self.max_runs,
             &self.keep_tabs,
             &self.overlap,
         ]
@@ -801,6 +877,8 @@ impl EditorView {
             Missing::Name => self.name.focus_handle(cx),
             Missing::Prompt => self.prompt.focus_handle(cx),
             Missing::Cwd => self.cwd.focus_handle(cx),
+            Missing::Session => self.prompt.focus_handle(cx),
+            Missing::MaxRuns => self.max_runs.focus_handle(cx),
             Missing::Command => self.command.focus_handle(cx),
         }
     }
@@ -827,7 +905,10 @@ impl EditorView {
 
     fn choose_agent(&mut self, agent: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| {
-            panel.update_draft(|draft| draft.agent = agent.to_owned(), cx)
+            panel.update_draft(|draft| draft.agent = agent.to_owned(), cx);
+            if agent == "existing" {
+                panel.reload(cx);
+            }
         });
         self.preset.update(cx, |input, cx| {
             input.set_value(preset_command(agent).unwrap_or_default(), window, cx)
@@ -892,6 +973,9 @@ impl Render for EditorView {
         let (_, today) = panel.now();
         let draft = editor.draft.clone();
         let id = panel.editor_id();
+        let existing = draft.agent == "existing";
+        let remaining = panel.remaining_runs();
+        let attempts = panel.editor_run_count();
         let custom = draft.agent == "custom";
         let preview = editor.preview.clone();
         let schedule_error = preview
@@ -908,10 +992,12 @@ impl Render for EditorView {
                 preview
                     .next_runs
                     .iter()
+                    .take(remaining.unwrap_or(3) as usize)
                     .map(|key| describe_minute(key, today))
                     .collect::<Vec<_>>()
                     .join(" · ")
             });
+        let next = next.filter(|text| !text.is_empty());
         let invalid = |field| editor.invalid(field);
         let agent_hint = if custom {
             "Typed exactly as written into an interactive shell, so aliases and functions work. The prompt is added at the end; making the command work is up to you."
@@ -920,7 +1006,7 @@ impl Render for EditorView {
         } else {
             "Default Claude Code command in auto mode: actions are approved automatically after a safety check. The prompt is added at the end."
         };
-        let cwd_hint = if custom {
+        let cwd_hint = if custom || existing {
             format!("On {host_label}. Checked when you save.")
         } else {
             format!(
@@ -934,6 +1020,14 @@ impl Render for EditorView {
             },
             &state_dir,
         );
+        let target = existing.then(|| {
+            let choices = panel
+                .listing()
+                .map(|list| list.chats.clone())
+                .unwrap_or_default();
+            let selection = session_label(&draft, panel);
+            (choices, selection)
+        });
         let segments = AGENTS.iter().map(|(agent, title)| {
             let chosen = draft.agent == *agent;
             let agent = *agent;
@@ -961,25 +1055,49 @@ impl Render for EditorView {
                     .role(Role::RadioGroup)
                     .aria_label("Runs")
                     .gap(ui(4.))
+                    .flex_wrap()
                     .children(segments),
             )
-            .child(label_with_help("Command", invalid(Missing::Command), agent_hint, &palette))
+            .when_some(target, |this, (choices, selection)| {
+                let target = self.panel.clone();
+                this.child(label_with_help("Chat session", invalid(Missing::Session),
+                    "The session must be open in Chat mode when the message is sent.", &palette))
+                    .child(Button::new("automation-session")
+                        .outline().small()
+                        .label(if choices.is_empty() && draft.native_session_id.is_empty() {
+                            "No running chats on this host".to_string()
+                        } else { selection })
+                        .disabled(choices.is_empty())
+                        .dropdown_menu(move |menu, window, cx| {
+                            let entries: Vec<Entry> = choices.iter().map(|chat| {
+                                let (adapter, native, target) = (chat.adapter_id.clone(), chat.native_session_id.clone(), target.clone());
+                                Item::new(chat.label(), move |_,cx| {
+                                    target.update(cx, |panel,cx| panel.update_draft(|draft| {
+                                        draft.adapter_id.clone_from(&adapter);
+                                        draft.native_session_id.clone_from(&native);
+                                    },cx));
+                                }).into()
+                            }).collect();
+                            fill(menu, &entries, window, cx)
+                        }))
+            })
+            .when(!existing, |this| this.child(label_with_help("Command", invalid(Missing::Command), agent_hint, &palette))
             .child(if custom {
                 Input::new(&self.command).aria_label("Command").into_any_element()
             } else {
                 Input::new(&self.preset).aria_label("Command").disabled(true).into_any_element()
-            })
+            }))
             .child(label("Prompt", invalid(Missing::Prompt), &palette))
             .child(Textarea::new(&self.prompt).aria_label("Prompt"))
             .child(label_with_help(
                 "Check (optional)",
                 false,
-                "A one-line shell command run in the tab first. If it exits 0 the run ends there. If it fails or runs past its time limit (10 minutes unless the file sets scriptTimeoutMinutes), the agent starts with the prompt and the end of the check's output. With a check and no prompt, a failed check marks the run failed.",
+                "A one-line shell command run in the tab first. If it exits 0 the run ends there. If it fails or runs past its time limit (10 minutes unless the file sets scriptTimeoutMinutes), the agent receives the prompt and the end of the check's output. With a check and no prompt, a failed check marks the run failed.",
                 &palette,
             ))
             .child(Input::new(&self.script).aria_label("Check"))
-            .child(label_with_help("Working directory", invalid(Missing::Cwd), cwd_hint, &palette))
-            .child(Input::new(&self.cwd).aria_label("Working directory"))
+            .when(!existing || !draft.script.trim().is_empty(), |this| this.child(label_with_help("Working directory", invalid(Missing::Cwd), cwd_hint, &palette))
+            .child(Input::new(&self.cwd).aria_label("Working directory")))
             .when(draft.agent == "claude" && is_home(&draft.cwd), |this| {
                 this.child(
                     div()
@@ -1008,7 +1126,11 @@ impl Render for EditorView {
             .child(
                 h_flex()
                     .gap(ui(10.))
-                    .child(
+                    .child(v_flex().flex_1().gap(ui(4.))
+                        .child(label_with_help("Max runs", invalid(Missing::MaxRuns),
+                            "Leave blank for unlimited runs. Manual runs, failures and passed checks count. Skipped runs don’t.", &palette))
+                        .child(Input::new(&self.max_runs).aria_label("Max runs")))
+                    .when(!existing || !draft.script.trim().is_empty(), |this| this.child(
                         v_flex()
                             .flex_1()
                             .gap(ui(4.))
@@ -1031,8 +1153,12 @@ impl Render for EditorView {
                                 &palette,
                             ))
                             .child(Input::new(&self.overlap).aria_label("Overlap limit (minutes)")),
-                    ),
+                    )),
             )
+            .when(attempts > 0, |this| {
+                let note = if remaining == Some(0) { " · Limit reached" } else { "" };
+                this.child(quiet(format!("Runs so far · {attempts}{note}"), &palette))
+            })
             .child(
                 v_flex()
                     .gap(ui(4.))
@@ -1218,7 +1344,7 @@ impl AutomationsSurface {
                                 .child(
                                     Button::new("automation-save-run")
                                         .label("Save and run now")
-                                        .disabled(busy)
+                                        .disabled(busy || state.remaining_runs() == Some(0))
                                         .on_click(move |_, window, cx| {
                                             save_run
                                                 .update(cx, |view, cx| view.save(true, window, cx))

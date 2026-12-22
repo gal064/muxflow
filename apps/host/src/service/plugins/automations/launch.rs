@@ -55,6 +55,7 @@ pub(super) fn command_line(definition: &Definition, prompt_file: &Path) -> anyho
     let program = match definition.agent {
         Agent::Claude => format!("{CLAUDE_COMMAND} --"),
         Agent::Codex => format!("{CODEX_COMMAND} --"),
+        Agent::Existing => anyhow::bail!("an existing chat has no launch command"),
         Agent::Custom => definition.command.clone(),
     };
     Ok(format!("{program} \"$(cat {path})\""))

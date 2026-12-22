@@ -129,6 +129,7 @@ pub struct AutomationsPanel {
     pub error: Option<String>,
     pub selected: Option<String>,
     starting: HashSet<String>,
+    pub confirming_clear: Vec<String>,
     latest: u64,
     /// The host and client the list was last asked for.
     asked: Option<(String, Option<String>)>,
@@ -151,6 +152,7 @@ impl AutomationsPanel {
             error: None,
             selected: None,
             starting: HashSet::new(),
+            confirming_clear: Vec::new(),
             latest: 0,
             asked: None,
             editor: None,
@@ -249,6 +251,7 @@ impl AutomationsPanel {
             .map(|host| (host.profile_id.clone(), host.client_id.clone()));
         // An editor belongs to the host it was opened on.
         if now.as_ref().map(|(profile, _)| profile) != before.as_ref() {
+            self.confirming_clear.clear();
             self.selected = None;
             self.editor = None;
         }
@@ -331,6 +334,12 @@ impl AutomationsPanel {
             editor.base_generation = listing.generation.clone();
             editor.refused = None;
         }
+        if self
+            .listing()
+            .is_some_and(|old| old.generation != listing.generation)
+        {
+            self.confirming_clear.clear();
+        }
         self.loaded = Some((profile_id, listing));
         self.arm_tick(cx);
     }
@@ -406,6 +415,33 @@ impl AutomationsPanel {
             .cloned()
     }
 
+    pub fn completed_ids(&self) -> Vec<String> {
+        self.listing()
+            .into_iter()
+            .flat_map(|list| &list.automations)
+            .filter(|summary| summary.can_clear)
+            .map(|summary| summary.definition.id.clone())
+            .collect()
+    }
+
+    pub fn clear_completed(&mut self, cx: &mut Context<Self>) {
+        let Some(list) = self.listing().filter(|_| !self.read_only()) else {
+            return;
+        };
+        let ids = self.completed_ids();
+        if ids.is_empty() || self.confirming_clear != ids {
+            self.confirming_clear = ids;
+            cx.notify();
+            return;
+        }
+        let command = AutomationCommand {
+            base_generation: list.generation.clone(),
+            completed_ids: std::mem::take(&mut self.confirming_clear),
+            ..Default::default()
+        };
+        self.act("clearCompleted", command, cx, |_| {});
+    }
+
     pub fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(summary), Some(listing)) = (self.summary(id), self.listing()) else {
             return;
@@ -441,6 +477,7 @@ impl AutomationsPanel {
     }
 
     pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.confirming_clear.clear();
         self.selected = id;
         cx.notify();
     }
@@ -476,11 +513,17 @@ impl AutomationsPanel {
             Some(summary) => summary.definition.clone(),
             None => blank_definition(),
         };
+        if draft.agent == "existing" && draft.cwd.is_empty() {
+            draft.cwd = start.clone().unwrap_or_else(|| "~/".to_owned());
+        }
         // A new automation starts where new workspaces on this host do.
         if summary.is_none()
             && let Some(directory) = start
         {
             draft.cwd = directory;
+        }
+        if draft.agent == "existing" {
+            self.reload(cx);
         }
         self.editor_epoch += 1;
         self.editor = Some(Editor {
@@ -506,6 +549,28 @@ impl AutomationsPanel {
         if self.editor.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub fn editor_run_count(&self) -> u32 {
+        let id = self.editor_id();
+        let Some(listing) = self.listing() else {
+            return 0;
+        };
+        listing
+            .automations
+            .iter()
+            .find(|summary| summary.definition.id == id)
+            .map_or(0, |summary| summary.run_count)
+    }
+
+    pub fn remaining_runs(&self) -> Option<u32> {
+        Some(
+            self.editor
+                .as_ref()?
+                .draft
+                .max_runs?
+                .saturating_sub(self.editor_run_count()),
+        )
     }
 
     /// The id a save writes: fixed once saved, else the name's for a new one.

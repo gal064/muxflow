@@ -18,6 +18,7 @@ enum AutomationAction {
   AUTOMATION_ACTION_RUN_NOW = 4;
   // Reads `schedule`: its error, or its next runs.
   AUTOMATION_ACTION_PREVIEW_SCHEDULE = 5;
+  AUTOMATION_ACTION_CLEAR_COMPLETED = 6;
 }
 
 // One entry of automations.json, as written there.
@@ -27,7 +28,7 @@ message AutomationDefinition {
   bool enabled = 3;
   string schedule = 4;
   string cwd = 5;
-  // "claude", "codex" or "custom".
+  // "claude", "codex", "existing" or "custom".
   string agent = 6;
   string command = 7;
   // Empty only when `script` is set.
@@ -37,6 +38,10 @@ message AutomationDefinition {
   // A one-line check run in the tab first. Exit 0 ends the run as passed; any
   // other status, or its timeout, starts the agent in the same tab.
   string script = 11;
+  optional uint32 max_runs = 12;
+  // Both required for "existing". Resolve the pane at delivery.
+  string adapter_id = 13;
+  string native_session_id = 14;
 }
 
 message AutomationRun {
@@ -45,7 +50,7 @@ message AutomationRun {
   string scheduled_for = 2;
   int64 started_at_unix_millis = 3;
   int64 finished_at_unix_millis = 4;
-  // checking, passed, launched, working, needs_attention, done, closed,
+  // checking, passed, sent, launched, working, needs_attention, done, closed,
   // failed or skipped.
   string status = 5;
   string session_id = 6;
@@ -68,6 +73,8 @@ message AutomationSummary {
   repeated AutomationRun recent_runs = 4;
   // The line typed into a run's tab, with the prompt as `<prompt>`.
   string command_line = 5;
+  uint32 run_count = 6;
+  bool can_clear = 7;
 }
 
 message AutomationRequest {
@@ -81,6 +88,14 @@ message AutomationRequest {
   string base_generation = 4;
   // PREVIEW_SCHEDULE.
   string schedule = 5;
+  // The ids confirmed for CLEAR_COMPLETED.
+  repeated string completed_ids = 6;
+}
+
+message AutomationChat {
+  string adapter_id = 1;
+  string native_session_id = 2;
+  string title = 3;
 }
 
 message AutomationResponse {
@@ -95,6 +110,7 @@ message AutomationResponse {
   // PREVIEW_SCHEDULE: the next three local minutes, or the schedule's error.
   repeated string next_runs = 5;
   string schedule_error = 6;
+  repeated AutomationChat chats = 7;
 }
 
 // Something changed: list again.
