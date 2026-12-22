@@ -119,6 +119,14 @@ fn with_env<R>(body: impl FnOnce(&Env) -> R) -> R {
                     .and_then(|hooks| hooks.managed_adapters())
                     .is_ok_and(|managed| managed.contains(&"codex"))
         },
+        send: &|definition, prompt| {
+            crate::service::chat::ChatRuntime::global().send_to_session(
+                &identity(),
+                &definition.adapter_id,
+                &definition.native_session_id,
+                prompt,
+            )
+        },
         replies: &track::take_replies,
     })
 }

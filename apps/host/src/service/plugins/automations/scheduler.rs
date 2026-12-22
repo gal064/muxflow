@@ -12,7 +12,8 @@ use super::{
     cron::LocalMinute,
     launch::{self, Tmux},
     store::{
-        Definition, Definitions, LAST_MESSAGE_MAX_BYTES, Paths, Reload, Run, RunsFile, Status,
+        Agent, Definition, Definitions, LAST_MESSAGE_MAX_BYTES, Paths, Reload, Run, RunsFile,
+        Status,
     },
     track::{self, CheckStep, Pane, Reply, Tab},
 };
@@ -77,6 +78,7 @@ pub(super) struct Env<'a> {
     /// Whether a session created now should carry the embedded Codex marker:
     /// only when it would be what starts the tmux server.
     pub embedded_codex: &'a dyn Fn() -> bool,
+    pub send: &'a dyn Fn(&Definition, String) -> Result<(), String>,
     pub replies: &'a dyn Fn() -> Vec<Reply>,
 }
 
@@ -84,17 +86,26 @@ pub(super) struct State {
     paths: Paths,
     definitions: Definitions,
     runs: RunsFile,
+    pub(super) history_error: Option<String>,
     cursor: Cursor,
 }
 
 impl State {
     pub(super) fn new(paths: Paths, now_ms: i64) -> Self {
         let runs = RunsFile::load(&paths.runs);
-        remove_orphan_prompts(&paths, &runs);
+        if let Ok(history) = &runs {
+            remove_orphan_prompts(&paths, history);
+        }
         Self {
-            paths,
             definitions: Definitions::default(),
-            runs,
+            history_error: runs.as_ref().err().map(|error| {
+                format!(
+                    "Automations paused. Cannot read {}: {error:#}",
+                    paths.runs.display()
+                )
+            }),
+            paths,
+            runs: runs.unwrap_or_default(),
             cursor: Cursor::new(now_ms.div_euclid(1000)),
         }
     }
@@ -114,9 +125,37 @@ impl State {
             .map_or(&[], |history| history.runs.as_slice())
     }
 
+    pub(super) fn run_count(&self, id: &str) -> u32 {
+        self.runs
+            .automations
+            .get(id)
+            .map_or(0, |history| history.run_count)
+    }
+
+    pub(super) fn exhausted(&self, definition: &Definition) -> bool {
+        definition
+            .max_runs
+            .is_some_and(|max| self.run_count(&definition.id) >= max)
+    }
+
+    pub(super) fn can_clear(&self, definition: &Definition) -> bool {
+        self.exhausted(definition)
+            && self
+                .runs(&definition.id)
+                .iter()
+                .all(|run| run.status.is_final())
+    }
+
     /// Re-reads `automations.json` if it changed. Returns whether anything a
     /// viewer shows changed, and saves history that did.
     pub(super) fn reload(&mut self, this_year: i32) -> bool {
+        if self.history_error.is_some() {
+            let Ok(history) = RunsFile::load(&self.paths.runs) else {
+                return false;
+            };
+            self.runs = history;
+            self.history_error = None;
+        }
         let reload = self
             .definitions
             .reload_if_changed(&self.paths.definitions, this_year);
@@ -138,6 +177,10 @@ impl State {
         let this_year = (env.local)(now_secs).map_or(1970, |minute| minute.year);
         let changed = self.reload(this_year);
 
+        if self.history_error.is_some() {
+            self.cursor = Cursor::new(now_secs);
+            return changed;
+        }
         let mut dirty = self.follow_runs(env, now_ms);
 
         let mut due = Vec::new();
@@ -154,7 +197,11 @@ impl State {
                     .automations
                     .get(&definition.id)
                     .is_some_and(|history| history.runs.iter().any(|run| run.scheduled_for == key));
-                if definition.enabled && definition.schedule.matches(&local) && !already {
+                if definition.enabled
+                    && definition.schedule.matches(&local)
+                    && !already
+                    && !self.exhausted(definition)
+                {
                     due.push((definition.clone(), key.clone()));
                 }
             }
@@ -171,10 +218,18 @@ impl State {
                     .filter_map(|pane| pane.run_number)
                     .max()
                     .unwrap_or(0);
+                // Several minutes may be due in this tick.
+                if self.exhausted(&definition) {
+                    continue;
+                }
                 self.start_run(env, &definition, key, highest_tab, now_ms, true);
-                started.insert(definition.id.clone());
+                if definition.agent != Agent::Existing || !definition.script.is_empty() {
+                    started.insert(definition.id.clone());
+                }
             }
-            self.close_old_tabs(env, &started, now_ms);
+            if !started.is_empty() {
+                self.close_old_tabs(env, &started, now_ms);
+            }
             dirty = true;
         }
 
@@ -193,6 +248,9 @@ impl State {
     /// working. Its `scheduledFor` is empty, so it never stands in for a
     /// scheduled minute.
     pub(super) fn run_now(&mut self, env: &Env, id: &str) -> Result<(), String> {
+        if let Some(error) = &self.history_error {
+            return Err(error.clone());
+        }
         let Some(definition) = self
             .definitions
             .good
@@ -202,6 +260,9 @@ impl State {
         else {
             return Err(format!("no runnable automation {id:?}"));
         };
+        if self.exhausted(&definition) {
+            return Err("This automation has reached its maximum runs.".into());
+        }
         let now_ms = (env.now_ms)();
         let highest_tab = track::observe(env.tmux)
             .unwrap_or_default()
@@ -211,7 +272,9 @@ impl State {
             .max()
             .unwrap_or(0);
         self.start_run(env, &definition, String::new(), highest_tab, now_ms, false);
-        self.close_old_tabs(env, &BTreeSet::from([id.to_owned()]), now_ms);
+        if definition.agent != Agent::Existing || !definition.script.is_empty() {
+            self.close_old_tabs(env, &BTreeSet::from([id.to_owned()]), now_ms);
+        }
         self.runs.prune();
         let _ = self.runs.save(&self.paths.runs);
         match self.runs(id).iter().max_by_key(|run| run.number) {
@@ -330,6 +393,7 @@ impl State {
             error: String::new(),
             check: String::new(),
             interrupted_at: 0,
+            target: definition.target(),
         };
         if let Some(active) = history
             .runs
@@ -350,6 +414,31 @@ impl State {
                 }
                 _ => history.runs.push(run),
             }
+            return;
+        }
+        history.run_count = history.run_count.saturating_add(1);
+        // Reserve limited attempts before launch. If the daemon stops before
+        // the outcome lands, leave a visible record and never replay the run.
+        if definition.max_runs.is_some() {
+            history.runs.push(Run {
+                status: Status::Failed,
+                error: "Interrupted during launch. Outcome unknown.".into(),
+                finished_at: now_ms,
+                ..run.clone()
+            });
+            let saved = self.runs.save(&self.paths.runs);
+            let reserved = &mut self.runs.automations.get_mut(&definition.id).unwrap().runs;
+            if let Err(error) = saved {
+                reserved.last_mut().unwrap().error =
+                    format!("Could not save the run count: {error:#}");
+                return;
+            }
+            reserved.pop();
+        }
+        let history = self.runs.automations.get_mut(&definition.id).unwrap();
+        if definition.agent == Agent::Existing && definition.script.is_empty() {
+            send_message(env, definition, &mut run, definition.prompt.clone());
+            history.runs.push(run);
             return;
         }
         let embedded_codex = (env.embedded_codex)();
@@ -442,7 +531,14 @@ impl State {
                     run_number,
                     busy: false,
                 });
-                tab.busy |= busy(&pane.pane_id);
+                tab.busy |= busy(&pane.pane_id)
+                    || pane.chat.as_ref().is_some_and(|chat| {
+                        self.definitions.good.iter().any(|target| {
+                            target.agent == Agent::Existing
+                                && target.adapter_id == chat.adapter_id
+                                && target.native_session_id == chat.native_session_id
+                        })
+                    });
             }
             let tabs: Vec<Tab> = tabs.into_values().collect();
             for window_id in track::windows_to_close(
@@ -458,6 +554,17 @@ impl State {
             }
         }
     }
+}
+
+fn send_message(env: &Env, definition: &Definition, run: &mut Run, prompt: String) {
+    run.status = match (env.send)(definition, prompt) {
+        Ok(()) => Status::Sent,
+        Err(message) => {
+            run.error = message;
+            Status::Failed
+        }
+    };
+    run.finished_at = (env.now_ms)();
 }
 
 /// Follows a run whose script is running. A check that passes ends the run;
@@ -482,6 +589,14 @@ fn follow_check(
         finish(run, Status::Closed);
         return true;
     };
+    // A checked message consumes its script file before sending. If the
+    // daemon stopped before saving the result, never send the same ping twice.
+    let script_file = paths.check(id, run.number, "cmd");
+    if run.target.is_some() && !script_file.exists() {
+        run.error = "Check state lost. Delivery unknown, message not retried.".into();
+        finish(run, Status::Failed);
+        return true;
+    }
     // The shell first: once it is back the wrapper has exited, so the status
     // and the log read after it are final.
     let shell_back = track::shell_in_foreground(pane.pane_pid);
@@ -534,14 +649,36 @@ fn follow_check(
         finish(run, Status::Failed);
         return true;
     };
-    let prompt_file = paths.prompt(id, run.number);
+    if run.target != definition.target() {
+        run.error = "The target changed while the check was running.".into();
+        finish(run, Status::Failed);
+        return true;
+    }
+    // An existing chat gets the tail inline. Its check log is removed as
+    // soon as the chat accepts the message.
+    let log = if definition.agent == Agent::Existing {
+        String::new()
+    } else {
+        format!(" Its whole output is in {}.", log_path.display())
+    };
     let prompt = format!(
-        "{}\n\n---\nThis run's check, `{}`, {}. Its whole output is in {}. It ended:\n\n```\n{tail}\n```\n",
+        "{}{}`{}`, {}.{log} It ended:\n\n```\n{tail}\n```\n",
         definition.prompt,
+        crate::service::chat::CHECK_CONTEXT,
         definition.script,
         run.check,
-        log_path.display(),
     );
+    if definition.agent == Agent::Existing {
+        if let Err(error) = std::fs::remove_file(script_file) {
+            run.error = format!("Could not record message delivery attempt: {error}");
+            finish(run, Status::Failed);
+            return true;
+        }
+        send_message(env, definition, run, prompt);
+        remove_run_files(paths, id, run.number);
+        return true;
+    }
+    let prompt_file = paths.prompt(id, run.number);
     let woken = write_private(&paths.prompts, &prompt_file, &prompt)
         .and_then(|()| launch::command_line(definition, &prompt_file))
         .and_then(|line| launch::type_line(env.tmux, &pane.pane_id, &line));

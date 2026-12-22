@@ -444,20 +444,79 @@ impl ChatRuntime {
         }
     }
 
-    /// Checks one command against the pane's state and hands it to the
-    /// provider.
+    /// Deliver to a live conversation. Never create or resume a provider for a
+    /// scheduled message, even if the pane disappears during dispatch.
+    pub(crate) fn send_to_session(
+        &self,
+        server: &str,
+        adapter: &str,
+        native: &str,
+        text: String,
+    ) -> Result<(), String> {
+        let closed = || format!("Chat closed or unavailable · {adapter} {native}");
+        let candidates: Vec<_> = self
+            .panes()
+            .0
+            .iter()
+            .filter(|(key, pane)| {
+                key.server_identity == server
+                    && pane.state.adapter_id == adapter
+                    && pane.state.native_session_id == native
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut live = candidates.into_iter().filter(|key| {
+            pane::read(&key.pane_id)
+                .is_some_and(|tag| tag.adapter == adapter && tag.session == native)
+        });
+        let key = live.next().ok_or_else(closed)?;
+        if live.next().is_some() {
+            return Err(format!("Chat open in multiple panes · {adapter} {native}"));
+        }
+        self.checked_command(
+            &key,
+            adapter,
+            Some(native),
+            SessionCommand::Send {
+                text,
+                item_id: String::new(),
+                attachments: Vec::new(),
+            },
+        )
+        .map_err(|error| error.message)
+    }
+
+    /// Checks one command against the pane's state and hands it to the provider.
     pub(crate) fn command(
         &self,
         key: &PaneKey,
         adapter_id: &str,
+        command: SessionCommand,
+    ) -> Result<(), ChatError> {
+        self.checked_command(key, adapter_id, None, command)
+    }
+
+    fn checked_command(
+        &self,
+        key: &PaneKey,
+        adapter_id: &str,
+        expected_session: Option<&str>,
         mut command: SessionCommand,
     ) -> Result<(), ChatError> {
         loop {
-            let session = self
-                .with_pane(key, adapter_id, |pane| Ok(pane.session.clone()))?
-                .ok_or_else(|| {
-                    ChatError::new("chat_not_ready", "The chat is still connecting. Try again.")
-                })?;
+            let session = if expected_session.is_some() {
+                self.panes()
+                    .0
+                    .get(key)
+                    .ok_or_else(unavailable)?
+                    .session
+                    .clone()
+            } else {
+                self.with_pane(key, adapter_id, |pane| Ok(pane.session.clone()))?
+            }
+            .ok_or_else(|| {
+                ChatError::new("chat_not_ready", "The chat is still connecting. Try again.")
+            })?;
             // One command at a time per pane, from its check to its last
             // effect: two connections may have the pane open. The session's
             // lock is taken before the runtime's, the order a session
@@ -470,6 +529,16 @@ impl ChatRuntime {
                         .as_ref()
                         .is_some_and(|its| Arc::ptr_eq(its, &session)) =>
                 {
+                    if let Some(native) = expected_session
+                        && (pane.state.adapter_id != adapter_id
+                            || pane.state.native_session_id != native
+                            || pane.state.connection() != v1::ChatConnection::Ready)
+                    {
+                        return Err(ChatError::new(
+                            "chat_unavailable",
+                            "The target chat changed or is no longer ready.",
+                        ));
+                    }
                     pane.admit(&mut command)?;
                 }
                 // Forgotten while the lock was waited for, and perhaps
@@ -1253,10 +1322,16 @@ fn unavailable() -> ChatError {
     ChatError::new("chat_unavailable", "This pane is not running a chat.")
 }
 
+/// Check output is context, never an explicit request to invoke a skill.
+pub(crate) const CHECK_CONTEXT: &str = "\n\n---\nThis run's check, ";
+
 /// The names `text` gives with a `$`, in order: not one inside a word, as
 /// `a$name` or `$$name`, and not the sentence's own punctuation after one.
 /// Which of them are skills only the agent knows.
 fn dollar_names(text: &str) -> impl Iterator<Item = &str> {
+    let text = text
+        .split_once(CHECK_CONTEXT)
+        .map_or(text, |(prompt, _)| prompt);
     text.match_indices('$').filter_map(move |(at, _)| {
         let inside = text[..at]
             .chars()

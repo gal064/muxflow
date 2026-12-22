@@ -21,6 +21,9 @@ pub struct AutomationDefinition {
     pub keep_tabs: u32,
     pub max_runtime_minutes: u32,
     pub script: String,
+    pub max_runs: Option<u32>,
+    pub adapter_id: String,
+    pub native_session_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -30,6 +33,7 @@ pub struct AutomationCommand {
     pub definition: Option<AutomationDefinition>,
     pub id: String,
     pub base_generation: String,
+    pub completed_ids: Vec<String>,
     pub schedule: String,
 }
 
@@ -58,6 +62,7 @@ fn request_from(command: AutomationCommand) -> Result<v1::Request, String> {
         "list" => Action::List,
         "save" => Action::Save,
         "delete" => Action::Delete,
+        "clearCompleted" => Action::ClearCompleted,
         "runNow" => Action::RunNow,
         "previewSchedule" => Action::PreviewSchedule,
         other => return Err(format!("unknown automation action {other:?}")),
@@ -80,10 +85,14 @@ fn request_from(command: AutomationCommand) -> Result<v1::Request, String> {
                     keep_tabs: definition.keep_tabs,
                     max_runtime_minutes: definition.max_runtime_minutes,
                     script: definition.script,
+                    max_runs: definition.max_runs,
+                    adapter_id: definition.adapter_id,
+                    native_session_id: definition.native_session_id,
                 }),
             id: command.id,
             base_generation: command.base_generation,
             schedule: command.schedule,
+            completed_ids: command.completed_ids,
         }),
         ..Default::default()
     })
@@ -102,6 +111,9 @@ fn definition_json(definition: &v1::AutomationDefinition) -> Value {
         keep_tabs: definition.keep_tabs,
         max_runtime_minutes: definition.max_runtime_minutes,
         script: definition.script.clone(),
+        max_runs: definition.max_runs,
+        adapter_id: definition.adapter_id.clone(),
+        native_session_id: definition.native_session_id.clone(),
     })
 }
 
@@ -130,6 +142,13 @@ fn response_json(response: &v1::AutomationResponse) -> Value {
             "nextRun": summary.next_run,
             "recentRuns": summary.recent_runs.iter().map(run_json).collect::<Vec<_>>(),
             "commandLine": summary.command_line,
+            "runCount": summary.run_count,
+            "canClear": summary.can_clear,
+        })).collect::<Vec<_>>(),
+        "chats": response.chats.iter().map(|chat| json!({
+            "adapterId": chat.adapter_id,
+            "nativeSessionId": chat.native_session_id,
+            "title": chat.title,
         })).collect::<Vec<_>>(),
         "fileError": response.file_error,
         "generation": response.generation,
