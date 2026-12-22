@@ -5,7 +5,7 @@
 #
 # The macOS tests are in ci-full.yml, which runs with a release, and the
 # packages and their launch smokes in release.yml. The iOS simulator flows
-# (ios.yml) run with an iOS release or by hand. Slow or
+# (ios.yml) run only by hand. Slow or
 # environment-shaped suites (Docker SSH targets, the transfer and scale
 # matrices, performance, packaged desktop journeys) are manual release-candidate
 # gates; see docs/release.md.

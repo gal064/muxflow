@@ -27,9 +27,10 @@ on:
         description: What to Test (blank uses release/ios/what-to-test.txt)
         type: string
         default: ''
-  # No push, schedule or pull_request trigger: the simulator UI flows run as part
-  # of a release (release.yml calls this with testflight: false, and both the
-  # draft and the TestFlight upload wait for them) or by hand.
+  # No push, schedule or pull_request trigger. A release that ships iOS calls
+  # this with testflight: true. The simulator UI flows (testflight: false) run
+  # only by hand: on a hosted Mac they passed under half the time and took an
+  # hour or two, so nothing waits for them.
 
 permissions:
   contents: read
@@ -90,37 +91,6 @@ jobs:
         with:
           path: tmp/work/ios/Build/Products/Release-iphonesimulator/Muxflow.app
           key: ios-simulator-app-${{ runner.arch }}-${{ steps.toolchain.outputs.cache-key }}-${{ hashFiles('apps/mobile/**', 'packages/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches/**') }}
-      # The contract only depends on these inputs, so a pass on them stands.
-      - name: Restore native SSH contract pass
-        id: native-contract
-        uses: actions/cache/restore@v4
-        with:
-          path: tmp/ios-native-contract-passed
-          key: ios-native-contract-${{ runner.arch }}-${{ steps.toolchain.outputs.cache-key }}-${{ hashFiles('apps/mobile/modules/muxflow-ssh/**', 'tests/mobile/ios/check-native.sh', 'tests/mobile/ios/native-transport.m', 'tests/mobile/ios/ssh-spike.c', 'tests/mobile/ios/ssh-fixture.py') }}
-      - name: Native SSH contract
-        id: native-ssh
-        if: steps.native-contract.outputs.cache-hit != 'true'
-        run: |
-          set -o pipefail
-          bash tests/mobile/ios/check-native.sh 2>&1 | tee "$RUNNER_TEMP/ios-native.log"
-          touch tmp/ios-native-contract-passed
-      # macOS writes the report shortly after the crash, so give it time to land.
-      - name: Collect native crash reports
-        if: failure() && steps.native-ssh.outcome == 'failure'
-        run: |
-          reports="$HOME/Library/Logs/DiagnosticReports"
-          for _ in $(seq 1 30); do
-            compgen -G "$reports/native-transport*" > /dev/null && break
-            sleep 1
-          done
-          mkdir -p "$RUNNER_TEMP/ios-native-crashes"
-          cp "$reports"/native-transport* "$RUNNER_TEMP/ios-native-crashes/" || echo 'No crash report found'
-      - name: Remember native SSH contract pass
-        if: steps.native-contract.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: tmp/ios-native-contract-passed
-          key: ${{ steps.native-contract.outputs.cache-primary-key }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm mobile:check
       - name: Install simulator UI driver
@@ -148,15 +118,16 @@ jobs:
           key: ${{ steps.simulator-app.outputs.cache-primary-key }}
       - name: Install and launch
         run: bash tests/mobile/ios/launch-simulator.sh
+      # They take 14 to 19 minutes when they pass. A stuck UI driver otherwise
+      # runs into the job limit, which loses the log and the evidence below.
       - name: SSH, terminal and Markdown UI flows
+        timeout-minutes: 30
         run: bash tests/mobile/ios/test-simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ios-simulator-evidence
           path: |
-            ${{ runner.temp }}/ios-native.log
-            ${{ runner.temp }}/ios-native-crashes/
             ${{ runner.temp }}/ios-build.log
             tmp/ios-evidence/
             tmp/work/ios/Build/Products/Release-iphonesimulator/Muxflow.app
@@ -191,9 +162,6 @@ jobs:
               exit 1
             }
           fi
-      - name: Require a fresh run
-        # Retry upload with the retained IPA; a new binary needs a new number.
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -213,6 +181,24 @@ jobs:
           MUXFLOW_APP_STORE_CONNECT_KEY_ID: ${{ secrets.MUXFLOW_APP_STORE_CONNECT_KEY_ID }}
           MUXFLOW_APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.MUXFLOW_APP_STORE_CONNECT_ISSUER_ID }}
         run: uv run --no-project release/ios/testflight.py check
+      # The app's SSH engine against a real SSH server, without a simulator: the
+      # one phone check that holds back the upload.
+      - name: Native SSH contract
+        id: native-ssh
+        run: |
+          set -o pipefail
+          bash tests/mobile/ios/check-native.sh 2>&1 | tee "$RUNNER_TEMP/ios-native.log"
+      # macOS writes the report shortly after the crash, so give it time to land.
+      - name: Collect native crash reports
+        if: failure() && steps.native-ssh.outcome == 'failure'
+        run: |
+          reports="$HOME/Library/Logs/DiagnosticReports"
+          for _ in $(seq 1 30); do
+            compgen -G "$reports/native-transport*" > /dev/null && break
+            sleep 1
+          done
+          mkdir -p "$RUNNER_TEMP/ios-native-crashes"
+          cp "$reports"/native-transport* "$RUNNER_TEMP/ios-native-crashes/" || echo 'No crash report found'
       - run: pnpm install --frozen-lockfile
       - run: pnpm mobile:check
       - name: Archive, export and verify the signed IPA
@@ -262,7 +248,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-testflight-logs-${{ github.run_id }}
-          path: tmp/release/ios/*.log
+          path: |
+            tmp/release/ios/*.log
+            ${{ runner.temp }}/ios-native.log
+            ${{ runner.temp }}/ios-native-crashes/
           if-no-files-found: ignore
       - name: Apple build record
         if: always()
