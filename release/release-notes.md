@@ -1,11 +1,14 @@
 ## Update the desktop, your hosts and your phone together
 
-This release changes the protocol (major 7). A phone app older than 0.1.57
-cannot connect to a 0.1.57 host, and a 0.1.57 phone cannot connect to an
+This release changes the protocol (major 7). A phone app older than 0.1.58
+cannot connect to a 0.1.58 host, and a 0.1.58 phone cannot connect to an
 older host: the phone says the helper is not compatible and offers **Update
 app** and **Update desktop**. Update the desktop, then use Settings → Check helper →
 Upgrade helper for each SSH host. On Android, install the APK below or tap
-**Update app**; on iOS, update from TestFlight.
+**Update app**.
+
+The iOS app for this version is not out yet. Until it is, an iPhone cannot
+connect to a host running 0.1.58.
 
 ## Chats reopen at once, even on a slow connection
 
@@ -21,6 +24,16 @@ Long tool output is loaded when you expand it or copy it.
 - Music and other audio now pause for the whole of voice mode instead of
   getting quieter, and come back when you leave it.
 - Spoken replies are louder, close to music at the same volume.
+- Voice messages upload about a third less data.
+
+## Automations on desktop
+
+- An automation can now message a chat that is already running (Claude Code,
+  Codex or OpenCode) instead of starting a new agent. If the chat is closed,
+  the run fails and says so.
+- Set **Max runs** to stop an automation after that many runs; 1 runs it once.
+- **Clear completed** removes automations that have reached their limit,
+  with their history.
 
 ## Other changes
 
