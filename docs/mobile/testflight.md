@@ -112,10 +112,9 @@ a separate process.
    gh workflow run ios.yml --ref feat/ios-mobile -f testflight=true
    ```
 
-4. The native SSH contract runs first, in a job without signing credentials.
-   The signing runner then checks App Store Connect's processed builds and upload
+4. The runner first checks App Store Connect's processed builds and upload
    history, refusing a build number Apple already has even during processing.
-   It then generates the native project, signs only the app
+   It then runs the native SSH contract, generates the native project, signs only the app
    target, archives and exports an App Store IPA. It verifies signatures,
    recorded versions, team, profile, permission strings and absence of push
    or development entitlements before retaining the IPA and SHA-256 manifest.

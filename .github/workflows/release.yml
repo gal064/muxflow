@@ -68,8 +68,8 @@ jobs:
     needs: [version, macos]
     uses: ./.github/workflows/ci-full.yml
 
-  # The TestFlight build and upload, only when the tag ships iOS. The native SSH
-  # contract runs first, on its own runner. The simulator UI flows are not part of a
+  # The TestFlight build and upload, only when the tag ships iOS. Its job runs
+  # the native SSH contract first. The simulator UI flows are not part of a
   # release: on a hosted Mac they passed under half the time, so they run by
   # hand (the ios workflow with testflight off).
   ios:

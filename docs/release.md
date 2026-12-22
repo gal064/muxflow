@@ -48,8 +48,8 @@ independently through TestFlight. The unsigned simulator workflow proves
 neither signing nor availability to testers. It runs only by hand (the `ios`
 workflow with `testflight` off) and no release waits for it: on a hosted Mac its
 UI flows passed under half the time and took one to two hours. The TestFlight
-upload waits for the native SSH contract, which runs first in a job of its own,
-without the signing secrets.
+upload waits for the native SSH contract, which the TestFlight job runs before it
+builds.
 
 When a host or wire change affects the phone, ship the matching Android and
 iOS apps with the host. Choose a tag that ships iOS and verify its build is
