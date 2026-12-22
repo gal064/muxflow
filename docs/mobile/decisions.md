@@ -952,7 +952,7 @@ decisions stand; what follows is what the app side fixed on top of them.
   modules and the tests use in-memory fakes (`testing.ts`).
 - **Pre-warm** = `voiceStatus(op, warm: true)` on every screen focus and
   after a reconnect while focused. Nothing on press-in.
-- **Recording preset** mono 16 kHz AAC 48 kbps `.m4a` (`RECORDING_PRESET`),
+- **Recording preset** mono 16 kHz AAC-LC 32 kbps `.m4a` (`RECORDING_PRESET`),
   `audioMime: "audio/mp4"`; `prepareToRecordAsync` on focus and again right
   after each stop, so press-in is `record()` alone.
 - **Refusal copy** lives in `voiceErrors.ts`; codes that change readiness
@@ -1518,8 +1518,8 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   phone's "audio pending" state are gone. The Edge-only `VoiceProvider` enum
   and the `provider` / `voice` fields are removed.
 - **Five-minute takes.** The host accepts 300 s (`MAX_AUDIO_MILLIS`); the
-  recognizer takes it in one pass (~6 s, ~320 MB peak), and a 48 kbps take is
-  ~1.8 MB, inside `MAX_AUDIO_BYTES`. The phone sends at 295 s and waits up to
+  recognizer takes it in one pass (~6 s, ~320 MB peak), and a 32 kbps take is
+  ~1.2 MB, inside `MAX_AUDIO_BYTES`. The phone sends at 295 s and waits up to
   120 s for the transcript.
 - **Protocol major 6.** A new phone with a released host would record five
   minutes and have anything past two refused, so the pairing misbehaves and

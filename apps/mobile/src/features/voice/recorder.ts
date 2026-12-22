@@ -14,12 +14,12 @@ import type { VoiceRecorder } from "./audioPorts";
 export type { VoiceRecorder } from "./audioPorts";
 export { RECORDING_MIME } from "./audioPorts";
 
-/** Mono 16 kHz AAC at 48 kbps in an `.m4a` container: ~6 KB/s, what the recognizer wants (§2b). */
+/** Mono 16 kHz AAC-LC at 32 kbps in an `.m4a` container uses ~4 KB/s (§2b). */
 export const RECORDING_PRESET: RecordingOptions = {
   extension: ".m4a",
   sampleRate: 16_000,
   numberOfChannels: 1,
-  bitRate: 48_000,
+  bitRate: 32_000,
   android: { outputFormat: "mpeg4", audioEncoder: "aac" },
   ios: { outputFormat: IOSOutputFormat.MPEG4AAC, audioQuality: AudioQuality.MEDIUM },
   web: {},

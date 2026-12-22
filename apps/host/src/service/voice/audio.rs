@@ -17,8 +17,8 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
-/// Hard cap on one utterance payload; the phone records 48 kbps AAC, so its
-/// longest take (`MAX_AUDIO_MILLIS`) is ~1.8 MB, well inside this.
+/// Hard cap on one utterance payload; the phone records 32 kbps AAC-LC, so its
+/// longest take (`MAX_AUDIO_MILLIS`) is ~1.2 MB, well inside this.
 pub(crate) const MAX_AUDIO_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MIN_AUDIO_MILLIS: u32 = 200;
 /// Five minutes. The recognizer takes it in one pass (~6 s, ~320 MB peak on
