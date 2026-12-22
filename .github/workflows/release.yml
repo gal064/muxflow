@@ -100,6 +100,10 @@ jobs:
     env:
       # Names the release the desktop downloads other hosts' helpers from.
       MUXFLOW_RELEASE_TAG: ${{ github.ref_name }}
+      # Moved out of run: blocks to avoid template injection (zizmor).
+      MATRIX_ARCH: ${{ matrix.arch }}
+      MATRIX_SMOKE: ${{ matrix.smoke }}
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space for the release build
@@ -121,20 +125,20 @@ jobs:
       - name: Build and verify the package
         run: |
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          release/linux/build-package.sh ${{ matrix.arch }}
-          release/linux/verify-package.sh "tmp/release/muxflow-${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}.tar.gz"
+          release/linux/build-package.sh "$MATRIX_ARCH"
+          release/linux/verify-package.sh "tmp/release/muxflow-${RELEASE_VERSION}-linux-${MATRIX_ARCH}.tar.gz"
       # Installed after the build, so the package builds as it always has.
       - name: Install the window smoke's system packages
-        if: matrix.smoke != ''
+        if: env.MATRIX_SMOKE != ''
         timeout-minutes: 14
-        run: .github/scripts/apt-install.sh ${{ matrix.smoke }}
+        run: .github/scripts/apt-install.sh "$MATRIX_SMOKE"
       - name: Install and open the package in a window
-        if: matrix.smoke != ''
+        if: env.MATRIX_SMOKE != ''
         run: |
           MUXFLOW_NATIVE_SMOKE_ARTIFACT_DIR="$PWD/tmp/native-window-smoke" \
-            tests/release/native-window-smoke.sh "tmp/release/muxflow-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz"
+            tests/release/native-window-smoke.sh "tmp/release/muxflow-${RELEASE_VERSION}-linux-x86_64.tar.gz"
       - name: Native window evidence
-        if: always() && matrix.smoke != ''
+        if: always() && env.MATRIX_SMOKE != ''
         uses: actions/upload-artifact@v4
         with:
           name: linux-native-window-smoke
@@ -248,10 +252,12 @@ jobs:
           name: macos-launch
           path: ${{ runner.temp }}/launch
       - name: Collect the DMG and the Mac helper
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/helper"
           bundle=tmp/work/cache/release-target/macos/release/bundle
-          cp "$bundle/dmg/Muxflow_${{ needs.version.outputs.version }}_aarch64.dmg" "$RUNNER_TEMP/out/"
+          cp "$bundle/dmg/Muxflow_${RELEASE_VERSION}_aarch64.dmg" "$RUNNER_TEMP/out/"
           cp "$bundle/macos/Muxflow.app/Contents/MacOS/muxflow-host" "$RUNNER_TEMP/helper/muxflow-host-macos-aarch64"
       - uses: actions/upload-artifact@v4
         with:
@@ -304,6 +310,7 @@ jobs:
           MUXFLOW_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MUXFLOW_ANDROID_KEYSTORE_PASSWORD }}
           MUXFLOW_ANDROID_KEY_ALIAS: ${{ secrets.MUXFLOW_ANDROID_KEY_ALIAS }}
           MUXFLOW_ANDROID_KEY_PASSWORD: ${{ secrets.MUXFLOW_ANDROID_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           export MUXFLOW_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$MUXFLOW_ANDROID_KEYSTORE"
@@ -321,7 +328,7 @@ jobs:
           rm -f "$MUXFLOW_ANDROID_KEYSTORE"
           mkdir -p "$RUNNER_TEMP/out"
           cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
-            "$RUNNER_TEMP/out/muxflow-${{ needs.version.outputs.version }}-android.apk"
+            "$RUNNER_TEMP/out/muxflow-${RELEASE_VERSION}-android.apk"
       - name: Android failure diagnostics
         if: failure()
         run: |
@@ -356,8 +363,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/artifacts
       - name: Assemble the release files
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          version=${{ needs.version.outputs.version }}
+          version="$RELEASE_VERSION"
           out=$RUNNER_TEMP/release
           mkdir -p "$out"
           helpers=$RUNNER_TEMP/helpers
@@ -389,7 +398,9 @@ jobs:
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NAME: ${{ needs.version.outputs.name }}
+          IS_PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          flags=(--draft --verify-tag --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --title "Muxflow ${{ needs.version.outputs.name }}")
-          [[ "${{ needs.version.outputs.prerelease }}" != true ]] || flags+=(--prerelease)
+          flags=(--draft --verify-tag --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --title "Muxflow $RELEASE_NAME")
+          [[ "$IS_PRERELEASE" != true ]] || flags+=(--prerelease)
           gh release create "$GITHUB_REF_NAME" "${flags[@]}" "$RUNNER_TEMP"/release/*
