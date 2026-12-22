@@ -68,21 +68,12 @@ jobs:
     needs: [version, macos]
     uses: ./.github/workflows/ci-full.yml
 
-  # The unsigned simulator UI flows: the phone app against a real host over SSH.
-  # They hold back the TestFlight upload they test, and run only when the tag
-  # ships iOS. The desktop draft does not wait for them: the phone app ships on
-  # its own, these flows test this commit's phone app rather than the released
-  # one a new host meets, and at 50 to 70 minutes they were the longest and
-  # least reliable part of every release.
-  ios-simulator:
-    needs: version
-    if: needs.version.outputs.ios_audience != 'none'
-    uses: ./.github/workflows/ios.yml
-    with:
-      testflight: false
-
+  # The TestFlight build and upload, only when the tag ships iOS. Its job runs
+  # the native SSH contract first. The simulator UI flows are not part of a
+  # release: on a hosted Mac they passed under half the time, so they run by
+  # hand (the ios workflow with testflight off).
   ios:
-    needs: [ci, version, ios-simulator]
+    needs: [ci, version]
     if: needs.version.outputs.ios_audience != 'none'
     uses: ./.github/workflows/ios.yml
     with:
@@ -294,6 +285,17 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # Gradle's downloaded plugins and libraries, and its own distribution.
+      # Only main saves this (ci-full.yml's nightly android-package job, which
+      # says why); a tag reads it. Keep the path and key identical to that job's.
+      - name: Restore the Gradle dependency cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-deps-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/*/android/build.gradle') }}
+          restore-keys: gradle-deps-v1-
       - run: pnpm install --frozen-lockfile
       - name: Build and verify the release APK
         env:

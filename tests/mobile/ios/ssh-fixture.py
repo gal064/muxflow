@@ -98,14 +98,20 @@ class Server(paramiko.ServerInterface):
                 output = threading.Thread(target=output_bytes, args=(process.stdout, channel.sendall, "bridge->phone"), daemon=True)
                 diagnostic = threading.Thread(target=output_bytes, args=(process.stderr, channel.sendall_stderr, "bridge-stderr->phone"), daemon=True)
                 output.start(); diagnostic.start()
+                # The bridge ends when the phone closes the channel. The limit only
+                # stops a leak: a whole run of flows shares one bridge, and a
+                # loaded runner takes far longer than a device.
                 try:
-                    status = process.wait(timeout=300)
+                    status = process.wait(timeout=3600)
                 except subprocess.TimeoutExpired:
                     process.kill(); status = process.wait()
                 output.join(timeout=5); diagnostic.join(timeout=5)
                 trace(f"{lane} exited {status}")
+                # A signal death is negative here; SSH carries 128 + signal, as a
+                # shell reports it. Raising instead would leave the channel open
+                # and the phone waiting on a bridge that is gone.
                 if not channel.closed:
-                    channel.send_exit_status(status)
+                    channel.send_exit_status(128 - status if status < 0 else status)
             elif command in [b"rekey-same", b"rekey-changed"]:
                 time.sleep(0.25)
                 if command == b"rekey-changed":
@@ -128,7 +134,13 @@ class Server(paramiko.ServerInterface):
                 channel.sendall_stderr(process.stderr)
                 channel.send_exit_status(process.returncode)
             channel.close()
-        threading.Thread(target=execute, daemon=True).start()
+        def execute_then_close():
+            # Whatever goes wrong above, the phone must see the channel end.
+            try:
+                execute()
+            finally:
+                channel.close()
+        threading.Thread(target=execute_then_close, daemon=True).start()
         return True
 
 

@@ -114,7 +114,7 @@ a separate process.
 
 4. The runner first checks App Store Connect's processed builds and upload
    history, refusing a build number Apple already has even during processing.
-   It then generates the native project, signs only the app
+   It then runs the native SSH contract, generates the native project, signs only the app
    target, archives and exports an App Store IPA. It verifies signatures,
    recorded versions, team, profile, permission strings and absence of push
    or development entitlements before retaining the IPA and SHA-256 manifest.
@@ -122,8 +122,8 @@ a separate process.
    It waits for Apple’s processing state `VALID`, retains the build record,
    and assigns it to the configured internal group. Device QA remains separate.
 
-Do not rerun a signed build under an uploaded build number. Workflow reruns are
-refused. If only upload failed, download the retained IPA and `manifest.json`
+Do not rerun a signed build under an uploaded build number. A rerun is refused
+once Apple has the number; one that never reached the upload builds again. If only upload failed, download the retained IPA and `manifest.json`
 artifact into `tmp/release/ios` on a Mac, provide the API credentials and
 `RUNNER_TEMP`, and run `uv run --no-project release/ios/testflight.py upload`.
 It verifies the artifact digest. A changed binary needs a new number and run.
