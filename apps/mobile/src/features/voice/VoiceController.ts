@@ -135,7 +135,7 @@ export const TAIL_HOLD_MS = 350;
 export const MAX_SPEAK_CHARS = 32 * 1024;
 /**
  * A warm host answers a short take in ~1 s. The budget covers the longest one:
- * uploading ~1.8 MB over a weak mobile link, a cold sidecar load and ~6 s of
+ * uploading ~1.2 MB over a weak mobile link, a cold sidecar load and ~6 s of
  * recognition.
  */
 export const TRANSCRIBE_TIMEOUT_MS = 120_000;
