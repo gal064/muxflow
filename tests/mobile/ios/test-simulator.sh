@@ -82,9 +82,38 @@ daemon_pid() { sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$ADE_HOST_RUNTIME_DIR/daemo
 watch_pid=$!
 # When a flow fails, sample the daemon's and the bridges' threads before
 # anything else moves on: an idle host clears it of a stall.
+#
+# On a loaded hosted runner Maestro's XCTest driver can stop answering
+# (a screenshot request that never returns); Maestro then waits minutes per
+# command and the job times out with no evidence. A flow normally takes under
+# four minutes, so stop it after FLOW_LIMIT_SECONDS. A driver that stopped
+# answering is recorded in driver-hang.txt, which lets the workflow tell it
+# apart from a failed assertion.
+FLOW_LIMIT_SECONDS=${FLOW_LIMIT_SECONDS:-720}
 flow() {
   local name=$1; shift
-  maestro --device "$device_id" test --format junit --output "$evidence/$name.xml" --test-output-dir "$evidence/$name" "$@" && return 0
+  local status=0 maestro_pid watchdog_pid
+  maestro --device "$device_id" test --format junit --output "$evidence/$name.xml" --test-output-dir "$evidence/$name" "$@" &
+  maestro_pid=$!
+  (
+    # A cancelled watchdog takes its sleep with it.
+    trap 'kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+    sleep "$FLOW_LIMIT_SECONDS" & sleep_pid=$!
+    wait "$sleep_pid"
+    echo "$name: stopped after ${FLOW_LIMIT_SECONDS}s" >> "$evidence/driver-hang.txt"
+    pkill -TERM -P "$maestro_pid" 2>/dev/null; kill -TERM "$maestro_pid" 2>/dev/null
+    sleep 10 & sleep_pid=$!
+    wait "$sleep_pid"
+    pkill -KILL -P "$maestro_pid" 2>/dev/null; kill -KILL "$maestro_pid" 2>/dev/null
+  ) > /dev/null 2>&1 &
+  watchdog_pid=$!
+  wait "$maestro_pid" || status=$?
+  kill "$watchdog_pid" 2>/dev/null || true
+  wait "$watchdog_pid" 2>/dev/null || true
+  [ "$status" -eq 0 ] && return 0
+  if grep -qs 'DeviceUnreachable' "$evidence/$name.xml"; then
+    echo "$name: the XCTest driver became unreachable" >> "$evidence/driver-hang.txt"
+  fi
   local pid
   pid=$(daemon_pid)
   if [ -n "$pid" ]; then sample "$pid" 3 -file "$evidence/$name-daemon-sample.txt" > /dev/null 2>&1 || true; fi

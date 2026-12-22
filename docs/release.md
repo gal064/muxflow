@@ -25,7 +25,9 @@ Every check a release runs holds back what it tests; a check that cannot pass
 reliably is fixed or deleted, not reported and ignored. The gate retries a
 failed Rust test once, and a test that passes only on the retry gets a "Flaky
 test" warning on the run and the pull request: fix it, do not raise the retry
-count. When GitHub cancels a release job because no macOS runner was free,
+count. The iOS simulator flows stop a flow after 12 minutes and run once more
+only when Maestro's XCTest driver stopped answering, with a "Flaky iOS UI
+flows" warning; a failed assertion fails at once. When GitHub cancels a release job because no macOS runner was free,
 `rerun-on-capacity.yml` reruns the failed jobs, at most twice.
 
 The Docker SSH suites, the transfer and scale matrices, performance, and

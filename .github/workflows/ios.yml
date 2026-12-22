@@ -42,7 +42,8 @@ jobs:
   simulator:
     if: ${{ !inputs.testflight }}
     runs-on: xcode-27
-    timeout-minutes: 90
+    # Building the app can take 40 minutes, and the UI flows may run twice.
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       NODE_OPTIONS: --max-old-space-size=6144
@@ -148,8 +149,22 @@ jobs:
           key: ${{ steps.simulator-app.outputs.cache-primary-key }}
       - name: Install and launch
         run: bash tests/mobile/ios/launch-simulator.sh
+      # The flows run once more only when Maestro's XCTest driver stopped
+      # answering (driver-hang.txt), which says nothing about the app. A failed
+      # assertion fails at once. A pass on the second run is flagged as flaky.
       - name: SSH, terminal and Markdown UI flows
-        run: bash tests/mobile/ios/test-simulator.sh
+        timeout-minutes: 60
+        run: |
+          if bash tests/mobile/ios/test-simulator.sh; then exit 0; fi
+          [ -f tmp/ios-evidence/driver-hang.txt ] || exit 1
+          cat tmp/ios-evidence/driver-hang.txt
+          mv tmp/ios-evidence tmp/ios-evidence-first-run
+          mkdir tmp/ios-evidence
+          cp tmp/ios-evidence-first-run/device-id.txt tmp/ios-evidence/
+          # A hung driver would answer the next run no better; Maestro starts a new one.
+          pkill -f maestro-driver-iosUITests-Runner || true
+          bash tests/mobile/ios/test-simulator.sh
+          echo "::warning title=Flaky iOS UI flows::Maestro's XCTest driver stopped answering ($(tr '\n' ' ' < tmp/ios-evidence-first-run/driver-hang.txt)); the flows passed on a second run. Evidence: ios-evidence-first-run in the ios-simulator-evidence artifact."
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -159,6 +174,7 @@ jobs:
             ${{ runner.temp }}/ios-native-crashes/
             ${{ runner.temp }}/ios-build.log
             tmp/ios-evidence/
+            tmp/ios-evidence-first-run/
             tmp/work/ios/Build/Products/Release-iphonesimulator/Muxflow.app
           if-no-files-found: warn
 
