@@ -141,7 +141,7 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-deps-v1-${{ hashFiles('pnpm-lock.yaml') }}
+          key: gradle-deps-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/modules/*/android/build.gradle') }}
           restore-keys: gradle-deps-v1-
       - run: pnpm install --frozen-lockfile
       - name: Build the release APK (throwaway key)
