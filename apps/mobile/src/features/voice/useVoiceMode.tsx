@@ -14,6 +14,10 @@
 // takes the audio session (other apps duck, a headset moves to its call
 // profile) and asks for the permission the first time, which opening a screen
 // must not do.
+//
+// Voice mode's Talk switch starts a talk with the agent (features/talk):
+// hands-free, and the app's rather than this screen's. While one is on, the
+// talk pane shows its surface in the hold surface's place.
 
 import { useFocusEffect, useIsFocused } from "expo-router";
 import { activateKeepAwakeAsync, deactivateKeepAwake, useKeepAwake } from "expo-keep-awake";
@@ -27,8 +31,13 @@ import { getConnection, toast } from "../../session/connectionManager";
 import { log } from "../../session/log";
 import { muxflowSsh } from "../../ssh/MuxflowSsh";
 import { prefsStore } from "../../store/prefsStore";
+import { sessionStore } from "../../store/sessionStore";
+import { agentForPane, agentTitle } from "../agents/agentViews";
 import { ChatReplyRow, ChatVoicePane } from "../chat/ui/ChatVoiceParts";
 import type { ComposerDictation } from "../chat/ui/ComposerMic";
+import { talkNative } from "../talk/native";
+import { talkingWith, talkStore } from "../talk/talkRuntime";
+import { endTalk, startTalk } from "../talk/talkSession";
 import { sharedAudio } from "./sharedAudio";
 import type { VoiceController } from "./VoiceController";
 import { VoiceFullScreen } from "./VoiceFullScreen";
@@ -224,9 +233,19 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
     return () => void deactivateKeepAwake(TAKE_WAKE_TAG).catch(() => undefined);
   }, [taking]);
 
+  // A talk with this agent, or with another one. The other's has the microphone
+  // and the player: here nothing is recorded and no reply starts by itself.
+  const talking = useStore(talkStore, (s) => talkingWith(s.active, serverIdentity, paneId));
+  const talkElsewhere = useStore(talkStore, (s) => (s.active !== undefined && !talkingWith(s.active, serverIdentity, paneId) ? s.active.title : undefined));
+  // Leaving voice mode hangs up, however it was left.
+  useEffect(() => {
+    if (talking && !voiceMode) endTalk();
+  }, [talking, voiceMode]);
+
   useEffect(() => controller?.setPlaybackRate(playbackRate), [controller, playbackRate]);
   // Before the focus below, which plays a reply that waits when autoplay is on.
-  useEffect(() => controller?.setAutoPlay(voiceMode && autoPlay), [autoPlay, controller, voiceMode]);
+  useEffect(() => controller?.setAutoPlay(voiceMode && autoPlay && talkElsewhere === undefined), [autoPlay, controller, talkElsewhere, voiceMode]);
+  useEffect(() => controller?.setTalkElsewhere(talkElsewhere !== undefined), [controller, talkElsewhere]);
 
   // Outside voice mode the host is asked whether voice is set up, without
   // warming it, so a hold can say why it records nothing.
@@ -261,8 +280,18 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
   }, [active, controller, voiceMode]));
 
   if (!controller) return { parts: undefined, controller };
-  const hint = (connected && !gone ? screenHint : "") || voiceHint({ connected, gone, readiness, recorderError });
+  const blocked = (connected && !gone ? screenHint : "") || voiceHint({ connected, gone, readiness, recorderError });
+  const hint = blocked || (talkElsewhere !== undefined ? `Talk is on with ${talkElsewhere}` : "");
   const live = controller;
+  const toggleTalk = (): void => {
+    if (talking) {
+      endTalk();
+      return;
+    }
+    const state = sessionStore.getState();
+    const agent = agentForPane(state, paneId);
+    startTalk({ paneId, sessionId, serverIdentity, title: agent ? agentTitle(state, agent) : state.windows[state.panes[paneId]?.windowId ?? ""]?.name || "the agent", controller: live, inVoiceMode });
+  };
   const replyRow = reply ? <ChatReplyRow controller={controller} message={reply} /> : null;
   const talk = (
     <ChatVoicePane
@@ -276,6 +305,8 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
       phase={phase}
       sendsNow={sendsNow}
       stopping={stopping}
+      // Starting one needs an agent that takes a message; ending one needs nothing.
+      talk={talkNative() === null ? undefined : { on: talking, disabled: !talking && blocked !== "", onToggle: toggleTalk }}
       tip={!tipDone}
       working={working}
     />
@@ -288,7 +319,8 @@ export function useVoiceMode({ paneId, sessionId, serverIdentity, voiceMode, con
       reply: replyRow,
       pane: (
         <>
-          {(keepAwake || fullScreen) && focused ? <VoiceWakeLock /> : null}
+          {/* A talk too, while its agent's screen is in front: it is watched, not held. Locking the phone does not end it. */}
+          {(keepAwake || fullScreen || talking) && focused ? <VoiceWakeLock /> : null}
           {fullScreen ? (
             <>
               <View style={{ height: paneHeight }} />

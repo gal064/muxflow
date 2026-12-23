@@ -1579,3 +1579,76 @@ Mock: `docs/design/mobile-driving-voice-mock.html` (the options it replaced:
   (Send now on a 360 dp phone, a large font) wraps its last buttons to a second
   line instead of cutting them off. On a narrow phone that can make the
   terminal's pane taller while Stop shows; a reachable Keyboard is worth it.
+
+## Talk: hands-free voice with one agent (2026-12-23)
+
+Mock: `docs/design/mobile-talk-mode-mock.html`. Android only; behind the Talk
+switch in voice mode, off until it is tapped. Nothing changes on the host, in
+the protocol or on the desktop.
+
+- **A talk is the app's, not a screen's.** `features/talk/talkSession.ts`
+  holds one talk at a time. It goes on when the agent's screen is left, another
+  app is in front or the phone is locked, until it is hung up: the Talk switch,
+  End in the bar or the notification, leaving voice mode, or the agent's pane
+  or host going. It never ends by itself, a microphone that fails aside.
+  Starting one with another agent ends the first.
+- **It reuses voice mode's way to the agent.** The pane's `VoiceController`
+  transcribes each utterance (VOICE_TRANSCRIBE), sends it by the route a
+  released take has, and reads replies aloud as before. `setTalking` is what
+  changes: while a talk is on the session is in use whatever is in front,
+  replies always play, and the expo recorder and voice mode's whole-session
+  pause on other apps are let go. While a talk is on, no other voice screen
+  takes that pause or plays a reply: both would land on the talk's engine.
+- **Send now, never the queue.** A chat message sent while the agent works is
+  queued by the host. Once it shows as queued the talk asks for the chat's own
+  Send now (`chatClient.sendNow`, what the chat screen's Stop does while a
+  message waits), with the chat screen's guard against asking twice
+  (`talkSendNow.ts`). Like the screen, it cuts short only a turn that is
+  running: one that waits for an answer keeps the message until it goes on.
+  OpenCode chats and terminal agents take the message as they do in voice
+  mode.
+- **Native engine** (`modules/muxflow-talk`). One `AudioRecord` on
+  `VOICE_COMMUNICATION` with the platform echo canceller and noise
+  suppressor; Silero VAD on ONNX Runtime cuts it into utterances (32 ms
+  frames; 250 ms of speech opens one, 1.3 s of silence ends it); AAC-LC clips
+  as the recorder makes; one `MediaPlayer` for replies. Speech over a reply
+  pauses it at once on the phone. Once the host has the transcript the reply
+  resumes (nothing said, a listening noise, or the microphone heard the reply
+  itself) or is dropped and the words are sent. "Stop" and "wait" only silence
+  it.
+- **Standard audio, not a call.** The default path leaves the phone in its
+  normal audio mode with replies on media volume, so Bluetooth stays on its
+  music profile. The test phone (Pixel 9a) cancelled the reply's echo this way
+  as well as in communication mode. Settings → Talk audio → Phone call uses
+  communication mode, for cars that only carry calls. It stays until a car is
+  tested.
+- **Other apps' audio follows the turns.** Music plays while nobody talks,
+  pauses from the user's first word until 3 s after their last, and pauses
+  while a reply plays (transient audio focus, taken and given back per turn).
+  On the phone's own speaker it is asked to play quietly in between
+  (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), because at full volume it hid the
+  user's voice in testing. Not a setting.
+- **Off screen.** A foreground service of the microphone type
+  (`TalkService`) keeps the microphone in the background and shows the
+  ongoing notification: who the talk is with, what it is doing, Mute and End.
+  Its channel is not a silent one, which Android folds away in the shade and
+  leaves off the lock screen; it makes no sound. Mute closes the microphone
+  for real, so Android's own microphone sign goes with it.
+  The merge window and Send now's waits run on the background timer, because
+  JavaScript timers are frozen there.
+- **The bar is under the screens.** While a talk is on and its agent's screen
+  is not in front, a bar at the bottom of every screen names the agent and has
+  End. It is not at the top, as first drawn: a screen with the system's app bar
+  takes the status bar's inset wherever it is drawn, so nothing can sit above
+  it.
+- **False triggers.** The detector's dips between syllables no longer restart
+  the run that opens an utterance; the threshold while a reply plays is capped
+  at 0.9; a lone "um" is dropped; a clip with under 0.8 s of speech is sent
+  only if the detector was sure of it at some point (0.85), which a clear
+  "yes" is and a bump is not; the echo check takes misheard pieces of the
+  reply ("healing test" for "failing test"), and looks only at what the reply
+  said in the seconds before it was interrupted, so the user can answer with
+  words from earlier in it. Speech from other people nearby,
+  a TV, or sung words through a car's speakers can still be sent: telling the
+  user's voice from others is the next step ("Only listen to me").
+- **Size.** ONNX Runtime adds about 30 MB to the installed app.

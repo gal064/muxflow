@@ -5,6 +5,9 @@
 import { AppState } from "react-native";
 
 import { log } from "../../session/log";
+import { talkNative } from "../talk/native";
+import { switchingPlayer, switchingRecorder, switchingTones } from "../talk/talkPorts";
+import { talkActive, talkDriver, talkStore } from "../talk/talkRuntime";
 import { createAudioHold, type AudioHoldDriver } from "./audioHold";
 import { createExpoFiles } from "./files";
 import { createExpoHaptics } from "./haptics";
@@ -29,7 +32,10 @@ export function sharedAudio() {
 }
 
 function createAudio() {
-  const audioHold = createAudioHold(nativeAudioFocus(), {
+  const focus = nativeAudioFocus();
+  // Not during a talk, for any voice screen: its engine pauses other apps turn by turn, and a
+  // whole-screen pause on top of that would keep music off and pause the talk's own replies.
+  const audioHold = createAudioHold({ activate: () => (talkActive() ? undefined : focus.activate()), deactivate: () => focus.deactivate() }, {
     graceMs: () => (AppState.currentState === "active" ? RELEASE_GRACE_MS : 0),
     log,
   });
@@ -57,7 +63,33 @@ function createAudio() {
       if (audioHold.held) tones.failed();
     },
   };
-  return { recorder: createExpoRecorder(log), player: heldPlayer, files: createExpoFiles(), haptics: createExpoHaptics(), tones: heldTones, audioHold };
+  const recorder = createExpoRecorder(log);
+  // A talk (features/talk) has the microphone and plays the replies on its own engine. Starting or
+  // ending one hands both over: the side being left lets go at once, and the ports below follow.
+  let talking = talkActive();
+  talkStore.subscribe(() => {
+    const next = talkActive();
+    if (next === talking) return;
+    talking = next;
+    if (next) {
+      recorder.release();
+      player.release();
+      // Given back before the engine asks for its own, so the music's app hears that it may play.
+      void focus.deactivate();
+    } else {
+      talkDriver.player.release();
+      // A voice screen in front pauses other audio for itself again.
+      audioHold.refresh();
+    }
+  });
+  return {
+    recorder: switchingRecorder(recorder, talkActive),
+    player: switchingPlayer(heldPlayer, talkDriver.player, talkActive),
+    files: createExpoFiles(),
+    haptics: createExpoHaptics(),
+    tones: switchingTones(heldTones, (name) => talkNative()?.playTone(name), talkActive),
+    audioHold,
+  };
 }
 
 interface NativeVoiceAudioFocus {

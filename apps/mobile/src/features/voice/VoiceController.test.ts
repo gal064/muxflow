@@ -2017,3 +2017,150 @@ describe("VoiceController pausing other audio", () => {
     expect(h.audioHold.calls).toEqual(["acquire", "release"]);
   });
 });
+
+describe("VoiceController in a talk", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A session whose screen opened voice mode, then a talk began on it. */
+  async function talking() {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+    h.controller.setTalking(true);
+    await settle();
+    return h;
+  }
+
+  it("gives the microphone and the pause on other apps to talk mode", async () => {
+    const h = await talking();
+    // The recorder that voice mode had prepared is let go, and not prepared again while the talk is on.
+    expect(h.recorder.released).toBe(1);
+    expect(h.audioHold.held).toBe(false);
+    h.controller.onAppActive();
+    h.controller.blur();
+    h.controller.focus();
+    await settle();
+    expect(h.recorder.prepared).toBe(0);
+    expect(h.audioHold.held).toBe(false);
+  });
+
+  it("plays a reply with the screen left, the app in the background and autoplay off", async () => {
+    const h = await talking();
+    h.setAutoPlay(false);
+    h.controller.blur();
+    h.setBackground(true);
+    h.controller.onAppInactive();
+    h.controller.onAppBackground();
+    h.controller.onVoiceReply(reply("agent-a", "Still here."));
+    expect(h.player.playing).toBe(true);
+    expect(latestReply(h.store.getState().sessions["agent-a"])!.played).toBe(true);
+  });
+
+  it("does not stop a reply when its screen or the app is left", async () => {
+    const h = await talking();
+    h.controller.onVoiceReply(reply("agent-a", "A long answer."));
+    expect(h.player.playing).toBe(true);
+    h.controller.blur();
+    h.setBackground(true);
+    h.controller.onAppBackground();
+    expect(h.player.playing).toBe(true);
+    expect(h.player.calls).not.toContain("release");
+  });
+
+  it("forgets the reply loaded in the player it leaves, at both ends of the talk", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+    h.controller.onVoiceReply(reply("agent-a", "Before the talk."));
+    expect(h.player.playing).toBe(true);
+    h.controller.setTalking(true);
+    expect(h.player.calls.at(-1)).toBe("release");
+    expect(h.store.getState().playback).toBeUndefined();
+    h.controller.onVoiceReply(reply("agent-a", "During the talk.", MP3, 1n));
+    expect(h.player.playing).toBe(true);
+    h.controller.setTalking(false);
+    expect(h.player.playing).toBe(false);
+    expect(h.store.getState().playback).toBeUndefined();
+  });
+
+  it("keeps the host pushing replies when voice mode's screen goes, and lets go when the talk ends", async () => {
+    const h = await talking();
+    h.controller.blur();
+    // The screen's own release (voice mode left, or the screen unmounted) waits for the talk.
+    expect(await h.controller.release()).toBe(false);
+    expect(h.connection.of(Operation.VOICE_SESSION).map((r) => r.voice?.paneId)).toEqual(["%3"]);
+    h.controller.setTalking(false);
+    expect(await h.controller.release()).toBe(true);
+    expect(h.connection.of(Operation.VOICE_SESSION).map((r) => r.voice?.paneId)).toEqual(["%3", ""]);
+  });
+
+  it("registers a session that was only dictated into before", async () => {
+    const h = harness();
+    h.controller.focus(false);
+    await settle();
+    expect(h.connection.of(Operation.VOICE_SESSION)).toHaveLength(0);
+    h.controller.setTalking(true);
+    await settle();
+    expect(h.connection.of(Operation.VOICE_SESSION).map((r) => r.voice?.paneId)).toEqual(["%3"]);
+  });
+
+  it("readies the recorder again for the screen in front when the talk ends", async () => {
+    const h = await talking();
+    h.controller.setTalking(false);
+    h.controller.onAppActive();
+    await settle();
+    expect(h.recorder.prepared).toBe(1);
+    expect(h.audioHold.held).toBe(true);
+  });
+
+  it("lets everything go when a talk that outlived its screen ends", async () => {
+    const h = await talking();
+    h.controller.blur();
+    h.controller.onVoiceReply(reply("agent-a", "Cut short."));
+    h.controller.setTalking(false);
+    await settle();
+    expect(h.player.playing).toBe(false);
+    expect(h.recorder.prepared).toBe(0);
+    expect(h.audioHold.held).toBe(false);
+  });
+
+  it("transcribes a clip talk mode cut, as one line", async () => {
+    const h = await talking();
+    h.connection.answer(Operation.VOICE_TRANSCRIBE, () => transcriptResponse("run the tests\nthen push"));
+    expect(await h.controller.transcribeClip(new Uint8Array([1, 2, 3]), 1_500)).toBe("run the tests then push");
+    expect(h.connection.of(Operation.VOICE_TRANSCRIBE)[0]!.voice?.audioMime).toBe("audio/mp4");
+  });
+
+  it("sends what was said as a released take is sent, and says whether it went", async () => {
+    const h = await talking();
+    expect(await h.controller.submitTalkText("run the tests")).toBe(true);
+    const input = h.connection.of(Operation.TERMINAL_INPUT);
+    expect(new TextDecoder().decode(input[0]!.data)).toBe("run the tests");
+    expect(Array.from(input[1]!.data)).toEqual([0x0d]);
+    expect(h.tones.calls).toEqual(["sent"]);
+    expect(h.keepAlive).toEqual({ begun: 1, ended: 1 });
+    expect(h.controller.pendingSubmission).toBeUndefined();
+
+    h.setCanSubmit(false);
+    expect(await h.controller.submitTalkText("and push")).toBe(false);
+    expect(h.toasts.at(-1)).toBe("The agent has left. Your voice message wasn't sent.");
+  });
+
+  it("gives up on a message that cannot reach the host in time", async () => {
+    const h = await talking();
+    h.connection.state = "reconnecting";
+    const sent = h.controller.submitTalkText("run the tests");
+    await vi.advanceTimersByTimeAsync(TAKE_DEADLINE_MS);
+    expect(await sent).toBe(false);
+    expect(h.toasts.at(-1)).toBe("Your voice message wasn't sent.");
+    expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+  });
+
+  it("says what the newest reply says, to tell its echo from the user", async () => {
+    const h = await talking();
+    expect(h.controller.latestReplySpeech).toBe("");
+    h.controller.onVoiceReply(reply("agent-a", "## Done", MP3, 0n, "Done."));
+    expect(h.controller.latestReplySpeech).toBe("Done.");
+  });
+});

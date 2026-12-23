@@ -1,0 +1,882 @@
+package dev.muxflow.talk
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.os.SystemClock
+import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlin.math.max
+
+/** How the phone's audio is set up for a talk. Changing it restarts the microphone. */
+internal data class AudioPath(
+  /**
+   * False (standard): the echo-cancelled microphone, with replies on media volume and Bluetooth on
+   * its music profile. True (phone call): communication mode as well, so call volume, call routing
+   * and Bluetooth's call profile, for cars that only carry calls.
+   */
+  val call: Boolean = false,
+)
+
+/** What other apps' audio is asked to do. */
+private enum class Music { PLAYING, QUIET, PAUSED }
+
+/**
+ * Talk mode's audio engine: one microphone stream cut into utterances on the phone, and one reply
+ * player that an utterance can interrupt. Everything it learns goes to JavaScript through [emit].
+ *
+ * Other apps' audio (music, podcasts) plays while nobody talks and pauses for each turn: from the
+ * user's first word until a few seconds after their last, and for as long as a reply plays. On the
+ * phone's own speaker it plays quietly in between, because at full volume it hides the user's voice
+ * from the microphone.
+ */
+internal class TalkEngine(private val context: Context, private val emit: (Map<String, Any?>) -> Unit) : Segmenter.Listener {
+  private companion object {
+    const val SAMPLE_RATE = SileroVad.SAMPLE_RATE
+    const val FRAME = SileroVad.FRAME_SAMPLES
+    const val LEVEL_EVERY_FRAMES = 8
+    const val WATCHDOG_EVERY_FRAMES = 31
+    const val MUTED_POLL_MS = 50L
+    const val PLAYBACK_TICK_MS = 250L
+    /** Android 11 and older: with one of these plugged in, call audio goes to it unless the speaker is forced. */
+    val LEGACY_HEADSETS = setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
+    /** With none of these connected, replies and music come out of the phone's own speaker. */
+    val EXTERNAL_OUTPUTS =
+      setOf(
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_LINE_ANALOG,
+        AudioDeviceInfo.TYPE_AUX_LINE,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE,
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        AudioDeviceInfo.TYPE_HEARING_AID,
+      )
+    /** Other apps stay paused this long after the user's last word: a second sentence usually follows within it. */
+    const val MUSIC_BACK_AFTER_SPEECH_MS = 3_000L
+    /** And this long after a reply ends, or after a sound that turned out not to be speech. */
+    const val MUSIC_BACK_AFTER_REPLY_MS = 700L
+  }
+
+  private val audioManager = context.getSystemService(AudioManager::class.java)
+  private val lock = Any()
+
+  @Volatile private var path = AudioPath()
+  @Volatile private var detection = Detection()
+  @Volatile private var running = false
+  @Volatile private var muted = false
+  /** The screen is in front: the microphone level is worth reporting. */
+  @Volatile var levels = true
+  private var capture: Thread? = null
+  /** The capture thread that may run: each has its own, so one that outlived its stop can never pick up again. */
+  @Volatile private var captureToken: Any? = null
+  private val segmenter = Segmenter(this)
+  private var vad: SileroVad? = null
+  /** Counts utterances, so their events can be told apart when they reach JavaScript out of order. */
+  private var utterance = 0
+  /** Bumped by [stop]: a clip still being encoded then was said to a listener that has gone. */
+  @Volatile private var epoch = 0
+
+  // Reply player. Touched on `playerThread` only; the three @Volatile fields are what the capture thread reads.
+  private val playerThread = HandlerThread("talk-player").apply { start() }
+  private val playerHandler = Handler(playerThread.looper)
+  private var player: MediaPlayer? = null
+  private var playerSource: String? = null
+  private var sourceSetter: ((MediaPlayer) -> Unit)? = null
+  /** Where a player that was let go mid-reply goes on from when it is made again. */
+  private var resumeAt = 0
+  /** Paused because something else took the phone's audio for a moment: it goes on when the audio comes back. */
+  private var pausedForFocus = false
+  /** Paused because the user spoke over it. JavaScript resumes or drops it once it knows what was said. */
+  private var pausedForSpeech = false
+  private var rate = 1f
+  @Volatile private var playing = false
+  @Volatile private var playStartedAt = 0L
+  @Volatile private var playEndedAt = 0L
+
+  private val encoder: ExecutorService = Executors.newSingleThreadExecutor()
+
+  // What the session did to the phone, for the status event and for putting it back.
+  @Volatile private var sessionApplied = false
+  // Other apps' audio. The requests and `music` are written under `lock`. The capture thread and the
+  // status event read `music` and move `musicBackAt` without it: they must never wait for a stop that
+  // is itself waiting for the capture thread to end.
+  private var pauseFocus: AudioFocusRequest? = null
+  private var quietFocus: AudioFocusRequest? = null
+  @Volatile private var music = Music.PLAYING
+  @Volatile private var musicBackAt = 0L
+  @Volatile private var hearing = false
+  @Volatile private var phoneSpeaker = true
+  /** Another app was playing when last looked, while this one was not holding it paused. */
+  @Volatile private var otherAudio = false
+  @Volatile private var focusState = "none"
+  @Volatile private var modeReasserted = 0
+  @Volatile private var error: String? = null
+  private var echoCanceler: AcousticEchoCanceler? = null
+  private var noiseSuppressor: NoiseSuppressor? = null
+  private var autoGain: AutomaticGainControl? = null
+  @Volatile private var effects: Map<String, Any?> = emptyMap()
+  @Volatile private var inputDevice = ""
+
+  private val deviceCallback =
+    object : AudioDeviceCallback() {
+      override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = devicesChanged()
+
+      override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = devicesChanged()
+    }
+
+  // ---- session -----------------------------------------------------------------
+
+  fun start(path: AudioPath, detection: Detection) {
+    synchronized(lock) {
+      stopLocked()
+      this.path = path
+      this.detection = detection
+      error = null
+      modeReasserted = 0
+      applySession()
+      running = true
+      val token = Any()
+      captureToken = token
+      capture = Thread({ captureLoop(token) }, "talk-capture").also { it.start() }
+    }
+    // A reply already loaded or playing moves to the session's audio path and goes on.
+    playerHandler.post {
+      reopenPlayer()
+      syncMusic()
+    }
+  }
+
+  /** Detection settings apply to the next frame. A changed audio path restarts the session. */
+  fun update(path: AudioPath, detection: Detection) {
+    synchronized(lock) {
+      this.detection = detection
+      if (!running) {
+        this.path = path
+        return
+      }
+      if (path == this.path) return
+    }
+    start(path, detection)
+  }
+
+  /**
+   * Closes the microphone and gives the phone's audio back. A reply is paused and keeps its place:
+   * played again, it goes on from there, on whatever audio path the phone is on then.
+   */
+  fun stop() {
+    epoch += 1
+    synchronized(lock) { stopLocked() }
+    playerHandler.post { suspendPlayer(report = true) }
+    emitStatus()
+  }
+
+  /** The microphone closes until it is unmuted; the talk, and a reply being read, go on. */
+  fun setMuted(muted: Boolean) {
+    this.muted = muted
+    // Nothing is listening: music on the phone's speaker need not stay quiet.
+    playerHandler.post(musicSync)
+  }
+
+  fun destroy() {
+    stop()
+    playerHandler.post { releasePlayer() }
+    playerThread.quitSafely()
+    encoder.shutdown()
+    vad?.close()
+    vad = null
+  }
+
+  private fun stopLocked() {
+    running = false
+    captureToken = null
+    capture?.let { thread ->
+      thread.join(1_500)
+      if (thread.isAlive) thread.interrupt()
+    }
+    capture = null
+    if (sessionApplied) restoreSession()
+  }
+
+  private fun applySession() {
+    sessionApplied = true
+    audioManager.mode = if (path.call) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+    runCatching { applyRoute() }
+    audioManager.registerAudioDeviceCallback(deviceCallback, playerHandler)
+    phoneSpeaker = onPhoneSpeaker()
+    otherAudio = audioManager.isMusicActive && !playing
+    pauseFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, ::onPauseFocusChange)
+    quietFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, ::onQuietFocusChange)
+    music = Music.PLAYING
+    musicBackAt = 0
+    hearing = false
+    focusState = "none"
+  }
+
+  private fun restoreSession() {
+    sessionApplied = false
+    audioManager.unregisterAudioDeviceCallback(deviceCallback)
+    playerHandler.removeCallbacks(musicSync)
+    pauseFocus?.let(audioManager::abandonAudioFocusRequest)
+    pauseFocus = null
+    quietFocus?.let(audioManager::abandonAudioFocusRequest)
+    quietFocus = null
+    music = Music.PLAYING
+    hearing = false
+    focusState = "none"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice() else legacySpeakerphone(false)
+    // Normal withdraws this app's request and nothing else: a phone call that began meanwhile keeps its own mode.
+    audioManager.mode = AudioManager.MODE_NORMAL
+  }
+
+  /** Phone-call audio only: a headset when there is one, else the speaker. Standard audio follows the media route. */
+  private fun applyRoute() {
+    if (!path.call) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+      return
+    }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      // The speaker is forced unless a wired headset is in. Bluetooth call audio is not set up on these versions.
+      legacySpeakerphone(audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in LEGACY_HEADSETS })
+      return
+    }
+    val devices = audioManager.availableCommunicationDevices
+    fun first(vararg types: Int) = devices.firstOrNull { it.type in types }
+    val pick =
+      first(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+        ?: first(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        ?: first(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+    if (pick != null && audioManager.communicationDevice?.id != pick.id) audioManager.setCommunicationDevice(pick)
+  }
+
+  /** Android 11 and older have no communication-device API; the speakerphone switch is all there is. */
+  @Suppress("DEPRECATION")
+  private fun legacySpeakerphone(on: Boolean) {
+    audioManager.isSpeakerphoneOn = on
+  }
+
+  private fun devicesChanged() {
+    // Under the lock: a session being put back must not have its route applied again behind it.
+    synchronized(lock) {
+      if (!sessionApplied) return
+      runCatching { applyRoute() }
+      phoneSpeaker = onPhoneSpeaker()
+    }
+    // Headphones went in or came out: music is quiet between turns only on the phone's own speaker.
+    syncMusic()
+    emitStatus()
+  }
+
+  private fun onPhoneSpeaker(): Boolean = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in EXTERNAL_OUTPUTS }
+
+  private fun playbackAttributes(): AudioAttributes {
+    // Outside a session the phone is in its normal mode, where call-usage audio would go to the earpiece.
+    val usage = if (sessionApplied && path.call) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+    return AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+  }
+
+  private fun focusRequest(gain: Int, onChange: (Int) -> Unit): AudioFocusRequest =
+    AudioFocusRequest.Builder(gain).setAudioAttributes(playbackAttributes()).setOnAudioFocusChangeListener(onChange, playerHandler).build()
+
+  // ---- other apps' audio (player thread) ---------------------------------------------
+
+  private val musicSync = Runnable { syncMusic() }
+
+  /**
+   * Asks other apps for what this moment needs: paused while either side talks (and a little after),
+   * quiet between turns on the phone's own speaker, left alone otherwise. `aboutToPlay`: a reply
+   * starts right after this returns.
+   */
+  private fun syncMusic(aboutToPlay: Boolean = false) {
+    var changed = false
+    synchronized(lock) {
+      playerHandler.removeCallbacks(musicSync)
+      if (!sessionApplied) return
+      val now = SystemClock.elapsedRealtime()
+      val talking = hearing || playing || aboutToPlay || pausedForSpeech || pausedForFocus
+      val want =
+        when {
+          talking || now < musicBackAt -> Music.PAUSED
+          phoneSpeaker && !muted -> Music.QUIET
+          else -> Music.PLAYING
+        }
+      if (want == Music.PAUSED && !talking) playerHandler.postDelayed(musicSync, musicBackAt - now)
+      if (want == music) return
+      // Looked at before it is paused: afterwards nothing says whether anything was playing.
+      if (music != Music.PAUSED) otherAudio = audioManager.isMusicActive && !playing
+      val pause = pauseFocus ?: return
+      val quiet = quietFocus ?: return
+      when (want) {
+        Music.PAUSED -> {
+          // Taken before the quiet request goes, so the music never comes up to full volume between the two.
+          focusState = if (audioManager.requestAudioFocus(pause) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) "held" else "refused"
+          audioManager.abandonAudioFocusRequest(quiet)
+        }
+        Music.QUIET -> {
+          // Given back first: Android tells a paused app to come back only when the request above it goes.
+          audioManager.abandonAudioFocusRequest(pause)
+          focusState = if (audioManager.requestAudioFocus(quiet) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) "quiet" else "refused"
+        }
+        Music.PLAYING -> {
+          audioManager.abandonAudioFocusRequest(pause)
+          audioManager.abandonAudioFocusRequest(quiet)
+          focusState = "none"
+        }
+      }
+      music = want
+      changed = true
+    }
+    if (changed) emitStatus()
+  }
+
+  /** Other apps come back this long from now, unless someone is talking then. */
+  private fun musicBackIn(delayMs: Long) {
+    musicBackAt = max(musicBackAt, SystemClock.elapsedRealtime() + delayMs)
+    playerHandler.post(musicSync)
+  }
+
+  private fun onPauseFocusChange(change: Int) {
+    if (change == AudioManager.AUDIOFOCUS_GAIN) {
+      focusState = "held"
+      // The call or the navigation prompt is over. Not over the user, if they began to speak meanwhile.
+      if (pausedForFocus && !segmenter.inSpeech) startNow()
+      pausedForFocus = false
+    } else {
+      val comesBack = change != AudioManager.AUDIOFOCUS_LOSS
+      focusState = if (comesBack) "lost for a moment" else "lost"
+      // Something else has the phone's audio (a call, a navigation prompt): a reply does not talk over it.
+      if (playing) {
+        pauseNow("paused")
+        pausedForFocus = comesBack
+      }
+      // Gone for good (the user started something else): the request is no longer held. It is not
+      // taken straight back for the moments after a reply; the next turn asks again.
+      if (!comesBack) {
+        synchronized(lock) {
+          if (music == Music.PAUSED) music = Music.PLAYING
+          musicBackAt = 0
+        }
+      }
+    }
+    syncMusic()
+    emitStatus()
+  }
+
+  private fun onQuietFocusChange(change: Int) {
+    // Its own pause request taking over is not a loss. Another app taking it for good is: the next turn asks again.
+    if (change == AudioManager.AUDIOFOCUS_LOSS) synchronized(lock) { if (music == Music.QUIET) music = Music.PLAYING }
+  }
+
+  // ---- microphone ----------------------------------------------------------------
+
+  private fun captureLoop(token: Any) {
+    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+    fun live() = captureToken === token
+    var record: AudioRecord? = null
+    try {
+      // The source Android cancels the phone's own output from, in a call or out of one.
+      val source = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+      val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+      @Suppress("MissingPermission")
+      record = AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minimum, FRAME * 2 * 8))
+      if (record.state != AudioRecord.STATE_INITIALIZED) {
+        throw IllegalStateException("The microphone could not be opened. Is the microphone permission granted, or is another app using it?")
+      }
+      attachEffects(record.audioSessionId)
+      record.startRecording()
+      if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("The microphone did not start.")
+      val detector = vad ?: SileroVad(context).also { vad = it }
+      detector.reset()
+      segmenter.reset()
+      inputDevice = deviceLabel(record.routedDevice)
+      emitStatus()
+
+      val frame = ShortArray(FRAME)
+      var frames = 0L
+      var closed = false
+      while (live()) {
+        if (muted) {
+          // Muted is off for real: Android's microphone sign goes too.
+          if (!closed) {
+            record.stop()
+            segmenter.reset()
+            closed = true
+          }
+          Thread.sleep(MUTED_POLL_MS)
+          frames += 1
+          if (frames % (1000 / MUTED_POLL_MS) == 0L) watchdog(record)
+          continue
+        }
+        if (closed) {
+          record.startRecording()
+          if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("The microphone did not start.")
+          detector.reset()
+          closed = false
+        }
+        var filled = 0
+        while (filled < FRAME && live()) {
+          val read = record.read(frame, filled, FRAME - filled)
+          if (read < 0) throw IllegalStateException("The microphone stopped (error $read).")
+          filled += read
+        }
+        if (!live()) break
+        frames += 1
+        val probability = detector.process(frame)
+        segmenter.process(frame, probability, playbackView(), detection)
+        if (levels && frames % LEVEL_EVERY_FRAMES == 0L) emit(mapOf("type" to "level", "probability" to probability.toDouble()))
+        if (frames % WATCHDOG_EVERY_FRAMES == 0L) watchdog(record)
+      }
+    } catch (failure: Throwable) {
+      if (live()) {
+        error = failure.message ?: failure.javaClass.simpleName
+        captureToken = null
+        running = false
+        // A microphone that failed must not leave the phone in call mode or other apps paused.
+        // A reply goes on, on the phone's ordinary audio path.
+        playerHandler.post {
+          var resume = false
+          synchronized(lock) {
+            if (captureToken == null && sessionApplied) {
+              resume = suspendPlayer(report = false)
+              restoreSession()
+            }
+          }
+          if (resume) startNow()
+          emitStatus()
+        }
+      }
+    } finally {
+      releaseEffects()
+      record?.let {
+        runCatching { it.stop() }
+        it.release()
+      }
+      // Not when a later session has started: the detector and the segmenter are its by now.
+      val current = captureToken
+      if (current == null || current === token) {
+        segmenter.reset()
+        emitStatus()
+      }
+    }
+  }
+
+  /** Something else (another audio library, the system after a quiet spell) may put the phone back in normal mode. */
+  private fun watchdog(record: AudioRecord) {
+    var changed = false
+    val mode = audioManager.mode
+    // MODE_CALL_SCREENING is 4, from Android 11.
+    if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE || mode == 4) {
+      // A phone call has the phone. It is not fought for the audio mode, and a reply does not talk over it.
+      if (playing) playerHandler.post { pauseNow("paused") }
+    } else if (path.call && mode != AudioManager.MODE_IN_COMMUNICATION) {
+      audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+      runCatching { applyRoute() }
+      modeReasserted += 1
+      changed = true
+    }
+    val device = deviceLabel(record.routedDevice)
+    if (device != inputDevice) {
+      inputDevice = device
+      changed = true
+    }
+    // While this app holds other audio paused, or plays itself, nothing says whether another app would be playing.
+    if (!playing && music != Music.PAUSED) {
+      val others = audioManager.isMusicActive
+      if (others != otherAudio) {
+        otherAudio = others
+        changed = true
+      }
+    }
+    if (changed) emitStatus()
+  }
+
+  private fun attachEffects(session: Int) {
+    val report = HashMap<String, Any?>()
+    fun describe(name: String, available: Boolean, enabled: Boolean?) {
+      report[name] = mapOf("available" to available, "enabled" to (enabled ?: false), "attached" to (enabled != null))
+    }
+    val echoAvailable = AcousticEchoCanceler.isAvailable()
+    echoCanceler = if (echoAvailable) runCatching { AcousticEchoCanceler.create(session) }.getOrNull() else null
+    echoCanceler?.let { runCatching { it.enabled = true } }
+    describe("echoCanceler", echoAvailable, echoCanceler?.enabled)
+    val noiseAvailable = NoiseSuppressor.isAvailable()
+    noiseSuppressor = if (noiseAvailable) runCatching { NoiseSuppressor.create(session) }.getOrNull() else null
+    noiseSuppressor?.let { runCatching { it.enabled = true } }
+    describe("noiseSuppressor", noiseAvailable, noiseSuppressor?.enabled)
+    val gainAvailable = AutomaticGainControl.isAvailable()
+    autoGain = if (gainAvailable) runCatching { AutomaticGainControl.create(session) }.getOrNull() else null
+    // Automatic gain raises the room's noise, and the reply's echo with it, between words.
+    autoGain?.let { runCatching { it.enabled = false } }
+    describe("autoGain", gainAvailable, autoGain?.enabled)
+    effects = report
+  }
+
+  private fun releaseEffects() {
+    echoCanceler?.release()
+    noiseSuppressor?.release()
+    autoGain?.release()
+    echoCanceler = null
+    noiseSuppressor = null
+    autoGain = null
+  }
+
+  private fun playbackView(): PlaybackView {
+    val now = SystemClock.elapsedRealtime()
+    val isPlaying = playing
+    return PlaybackView(isPlaying, if (isPlaying) now - playStartedAt else 0, if (isPlaying) 0 else now - playEndedAt)
+  }
+
+  // ---- utterances (capture thread) ------------------------------------------------
+
+  override fun onSpeechStart(duringPlayback: Boolean) {
+    utterance += 1
+    hearing = true
+    playerHandler.post(musicSync)
+    emit(mapOf("type" to "speechStart", "id" to utterance, "duringPlayback" to duringPlayback))
+  }
+
+  override fun onBargeIn() {
+    // Marked here, on the capture thread, so the very next frame is judged as "not playing".
+    val position = SystemClock.elapsedRealtime() - playStartedAt
+    playing = false
+    playEndedAt = SystemClock.elapsedRealtime()
+    playerHandler.post { pauseNow("bargeIn") }
+    emit(mapOf("type" to "bargeIn", "afterMs" to position.toDouble()))
+  }
+
+  override fun onSpeechEnd(pcm: ShortArray, samples: Int, speechMs: Int, duringPlayback: Boolean, peak: Float) {
+    val durationMs = samples * 1000L / SAMPLE_RATE
+    val id = utterance
+    val said = epoch
+    hearing = false
+    musicBackIn(MUSIC_BACK_AFTER_SPEECH_MS)
+    encoder.execute {
+      val file = File(context.cacheDir, "talk-${SystemClock.elapsedRealtimeNanos()}.m4a")
+      try {
+        // The session it was said to was stopped while it waited or was encoded: nobody is to hear it.
+        if (said == epoch) ClipWriter.writeM4a(pcm, samples, SAMPLE_RATE, file)
+        if (said != epoch) {
+          file.delete()
+          emit(mapOf("type" to "speechDiscarded", "id" to id, "speechMs" to speechMs, "duringPlayback" to duringPlayback, "dropped" to true))
+          return@execute
+        }
+        emit(
+          mapOf(
+            "type" to "speechEnd",
+            "id" to id,
+            "uri" to Uri.fromFile(file).toString(),
+            "durationMs" to durationMs.toDouble(),
+            "speechMs" to speechMs,
+            "duringPlayback" to duringPlayback,
+            "peak" to peak.toDouble(),
+          ),
+        )
+      } catch (failure: Throwable) {
+        file.delete()
+        emit(mapOf("type" to "speechFailed", "id" to id, "duringPlayback" to duringPlayback, "message" to (failure.message ?: failure.javaClass.simpleName)))
+      }
+    }
+  }
+
+  override fun onSpeechDiscarded(speechMs: Int, duringPlayback: Boolean, dropped: Boolean) {
+    hearing = false
+    musicBackIn(MUSIC_BACK_AFTER_REPLY_MS)
+    emit(mapOf("type" to "speechDiscarded", "id" to utterance, "speechMs" to speechMs, "duringPlayback" to duringPlayback, "dropped" to dropped))
+  }
+
+  override fun onIgnoredSpeech(duringPlayback: Boolean) = Unit
+
+  // ---- reply player ---------------------------------------------------------------
+
+  /** Sets `uri` (a file URI or path) as what plays next, without playing it. */
+  fun load(uri: String) = playerHandler.post { setSource(uri) { it.setDataSource(context, Uri.parse(if (uri.startsWith("/")) "file://$uri" else uri)) } }
+
+  fun play() = playerHandler.post { startNow() }
+
+  fun pause() = playerHandler.post { pauseNow("paused") }
+
+  /** Pauses and rewinds. */
+  fun stopPlayback() =
+    playerHandler.post {
+      pauseNow("stopped")
+      runCatching { player?.seekTo(0) }
+    }
+
+  fun seek(positionMs: Int) =
+    playerHandler.post {
+      val current = player
+      // No player yet, or it was let go: the one made next starts there.
+      if (current == null) resumeAt = max(0, positionMs) else runCatching { current.seekTo(positionMs) }
+    }
+
+  fun setRate(next: Float) =
+    playerHandler.post {
+      rate = next
+      if (playing) applyRate()
+    }
+
+  fun release() = playerHandler.post { releasePlayer() }
+
+  /** One of the three short acknowledgement tones, on the session's own audio path. */
+  fun playTone(name: String) =
+    playerHandler.post {
+      val resource =
+        when (name) {
+          "sent" -> R.raw.talk_tone_sent
+          "working" -> R.raw.talk_tone_working
+          else -> R.raw.talk_tone_failed
+        }
+      val tone = MediaPlayer()
+      runCatching {
+        tone.setAudioAttributes(playbackAttributes())
+        context.resources.openRawResourceFd(resource).use { tone.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+        tone.setOnCompletionListener { it.release() }
+        tone.setOnErrorListener { failed, _, _ ->
+          failed.release()
+          true
+        }
+        tone.prepare()
+        tone.start()
+      }.onFailure { tone.release() }
+    }
+
+  /** Remembers what to play. The player itself is made when it first plays, on the audio path of that moment. */
+  private fun setSource(source: String, setter: (MediaPlayer) -> Unit) {
+    releasePlayer()
+    playerSource = source
+    sourceSetter = setter
+  }
+
+  /** The player for the current source, made on first use. Null when there is no source or it cannot be played. */
+  private fun open(): MediaPlayer? {
+    player?.let { return it }
+    val setter = sourceSetter ?: return null
+    val next = MediaPlayer()
+    return try {
+      next.setAudioAttributes(playbackAttributes())
+      setter(next)
+      next.setOnCompletionListener {
+        markStopped()
+        emitPlayback("finished")
+      }
+      next.setOnErrorListener { failed, what, extra ->
+        // Let go before anything is asked of it: a player in its error state answers each question
+        // with another error. The source is kept, so playing again makes a new one.
+        if (player === failed) player = null
+        markStopped()
+        runCatching { failed.release() }
+        emitPlayback("failed", "player error $what/$extra")
+        true
+      }
+      next.prepare()
+      if (resumeAt > 0) next.seekTo(resumeAt)
+      resumeAt = 0
+      player = next
+      next
+    } catch (failure: Throwable) {
+      runCatching { next.release() }
+      emitPlayback("failed", failure.message ?: failure.javaClass.simpleName)
+      null
+    }
+  }
+
+  /**
+   * Lets the player go but keeps what it was playing and where: a player keeps the audio path it
+   * was made on, so it is made again, on the path of that moment, when it next plays. True when it
+   * was playing. `report` says so to JavaScript, as a pause.
+   */
+  private fun suspendPlayer(report: Boolean): Boolean {
+    pausedForFocus = false
+    pausedForSpeech = false
+    val current = player ?: return false
+    val wasPlaying = playing
+    val position = runCatching { current.currentPosition }.getOrDefault(0)
+    if (wasPlaying) runCatching { current.pause() }
+    markStopped()
+    if (wasPlaying && report) emitPlayback("paused")
+    player = null
+    runCatching { current.release() }
+    resumeAt = position
+    return wasPlaying
+  }
+
+  /** The session started, or its audio path changed, under a reply: it moves to the new path and goes on. */
+  private fun reopenPlayer() {
+    if (suspendPlayer(report = false)) startNow()
+  }
+
+  private fun startNow() {
+    if (playing) return
+    pausedForFocus = false
+    pausedForSpeech = false
+    if (sourceSetter == null) {
+      emitPlayback("failed", "nothing is loaded")
+      return
+    }
+    val current = open()
+    if (current == null) {
+      syncMusic()
+      return
+    }
+    try {
+      // Other apps pause before the first word, not after it.
+      syncMusic(aboutToPlay = true)
+      current.start()
+      playStartedAt = SystemClock.elapsedRealtime()
+      playing = true
+      applyRate()
+      emitPlayback("playing")
+      playerHandler.removeCallbacks(tick)
+      playerHandler.postDelayed(tick, PLAYBACK_TICK_MS)
+    } catch (failure: Throwable) {
+      markStopped()
+      emitPlayback("failed", failure.message ?: failure.javaClass.simpleName)
+    }
+  }
+
+  private fun applyRate() {
+    val current = player ?: return
+    // Setting a speed on a paused player would start it, so this runs only while it plays.
+    runCatching { current.playbackParams = current.playbackParams.setSpeed(rate) }
+  }
+
+  private fun pauseNow(state: String) {
+    pausedForFocus = false
+    // JavaScript records an interruption's pause with a pause of its own: that one keeps the hold on other apps.
+    val heldForSpeech = pausedForSpeech && state == "paused"
+    pausedForSpeech = false
+    val current = player
+    if (current == null) {
+      // Let go mid-reply and not made again yet: stopping still rewinds it.
+      if (state == "stopped") resumeAt = 0
+      syncMusic()
+      return
+    }
+    val wasPlaying = runCatching { current.isPlaying }.getOrDefault(false)
+    if (wasPlaying) runCatching { current.pause() }
+    // Other apps stay paused until JavaScript has resumed or dropped the reply.
+    pausedForSpeech = (state == "bargeIn" && wasPlaying) || heldForSpeech
+    markStopped()
+    if (wasPlaying || state == "stopped") emitPlayback(if (state == "bargeIn") "paused" else state)
+  }
+
+  private fun markStopped() {
+    if (playing) {
+      playing = false
+      playEndedAt = SystemClock.elapsedRealtime()
+    }
+    playerHandler.removeCallbacks(tick)
+    musicBackIn(MUSIC_BACK_AFTER_REPLY_MS)
+  }
+
+  /** Lets the player go and forgets what it was playing. */
+  private fun releasePlayer() {
+    pausedForFocus = false
+    pausedForSpeech = false
+    val current = player
+    val wasPlaying = playing
+    markStopped()
+    player = null
+    runCatching { current?.release() }
+    // Said before the source is forgotten, so the event still names whose playback stopped.
+    if (wasPlaying) emitPlayback("stopped")
+    playerSource = null
+    sourceSetter = null
+    resumeAt = 0
+  }
+
+  private val tick =
+    object : Runnable {
+      override fun run() {
+        if (!playing) return
+        emitPlayback("playing")
+        playerHandler.postDelayed(this, PLAYBACK_TICK_MS)
+      }
+    }
+
+  private fun emitPlayback(state: String, message: String? = null) {
+    val current = player
+    val position = current?.let { runCatching { it.currentPosition }.getOrDefault(0) } ?: 0
+    val duration = current?.let { runCatching { it.duration }.getOrDefault(0) } ?: 0
+    emit(
+      mapOf(
+        "type" to "playback",
+        "state" to state,
+        "source" to (playerSource ?: ""),
+        "positionMs" to (if (state == "finished") duration else position).toDouble(),
+        "durationMs" to max(0, duration).toDouble(),
+        "outputDevice" to (current?.let { runCatching { deviceLabel(it.routedDevice) }.getOrDefault("") } ?: ""),
+        "message" to message,
+      ),
+    )
+  }
+
+  // ---- status ---------------------------------------------------------------------
+
+  private fun emitStatus() {
+    val mode =
+      when (val current = audioManager.mode) {
+        AudioManager.MODE_NORMAL -> "normal"
+        AudioManager.MODE_IN_COMMUNICATION -> "communication"
+        AudioManager.MODE_IN_CALL -> "phone call"
+        AudioManager.MODE_RINGTONE -> "ringing"
+        else -> "mode $current"
+      }
+    emit(
+      mapOf(
+        "type" to "status",
+        "running" to running,
+        "error" to error,
+        "mode" to mode,
+        "modeReasserted" to modeReasserted,
+        "music" to music.name.lowercase(),
+        "focus" to focusState,
+        "effects" to effects,
+        "inputDevice" to inputDevice,
+        "phoneSpeaker" to phoneSpeaker,
+        "otherAudio" to otherAudio,
+      ),
+    )
+  }
+
+  private fun deviceLabel(device: AudioDeviceInfo?): String {
+    if (device == null) return ""
+    val kind =
+      when (device.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "phone speaker"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "phone mic"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired headset"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired headphones"
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB audio"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth call"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth music"
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE headset"
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE speaker"
+        AudioDeviceInfo.TYPE_TELEPHONY -> "telephony"
+        else -> "device ${device.type}"
+      }
+    val name = device.productName?.toString().orEmpty()
+    return if (name.isNotEmpty() && name != Build.MODEL && kind.startsWith("Bluetooth")) "$kind ($name)" else kind
+  }
+
+}

@@ -327,6 +327,11 @@ export function canStop(pane: ChatPane | undefined, connected: boolean): boolean
 /** Why an edit cannot be sent now: it rewinds first, which waits for a ready agent (desktop pane.rs `agent_refusal`). */
 export const EDIT_STARTING = "The agent is still starting.";
 
+/** A Stop the host has not answered, with the turn still working, is Stop again after this long. */
+export const STOP_WAIT_MS = 10_000;
+/** After Send now, Stop stays off this long once the message is read: a double tap does not stop the turn. */
+export const SEND_NOW_SETTLE_MS = 1_000;
+
 /**
  * What Stop does, as the desktop's Escape: nothing more once Stop was
  * pressed; while a message waits behind the turn, has it answered now,

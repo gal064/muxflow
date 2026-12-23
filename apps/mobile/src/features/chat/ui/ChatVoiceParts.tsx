@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, fixedChromeText, radii, typeScale } from "../../../ui/tokens";
+import { TalkSurface } from "../../talk/TalkSurface";
 import { MicButton } from "../../voice/MicButton";
 import { ReplyPlayer } from "../../voice/ReplyPlayer";
 import type { VoiceController } from "../../voice/VoiceController";
@@ -37,6 +38,8 @@ export interface ChatVoicePaneProps {
   fullScreen: boolean;
   /** Turns full screen on or off. */
   onFullScreen: () => void;
+  /** The Talk switch (mobile-talk-mode-mock.html). Absent where talk mode is not built in. */
+  talk?: { on: boolean; disabled: boolean; onToggle: () => void } | undefined;
 }
 
 /** Under the hold label, always: the reply field's mic dictates one message without voice mode. */
@@ -50,17 +53,40 @@ export const DICTATION_NOTE = "Just one message? Hold the mic in the reply field
  * gesture, a hold to dictate, is taught (mic-tip-mock.html): a card until
  * Got it or a first dictation, and a line under the hold label always.
  * Full screen grows the hold surface to the rest of the screen and changes
- * nothing else.
+ * nothing else. With Talk on there is nothing to hold: the talk's surface is
+ * in the hold surface's place, and Autoplay goes, because a talk's replies
+ * always play.
  */
-export function ChatVoicePane({ controller, phase, hint, working, stopping, sendsNow = false, onStop, onKeyboard, tip, onTipDone, fullScreen, onFullScreen }: ChatVoicePaneProps) {
+export function ChatVoicePane({ controller, phase, hint, working, stopping, sendsNow = false, onStop, onKeyboard, tip, onTipDone, fullScreen, onFullScreen, talk }: ChatVoicePaneProps) {
   const locked = phase === "recordingLocked";
+  const talking = talk?.on === true;
+  // Not mid-take: the take is hold-to-talk's, and a talk takes its microphone.
+  const talkDisabled = talk !== undefined && (talk.disabled || (!talking && phase !== "idle"));
   return (
     <View style={[styles.pane, fullScreen && styles.fill]}>
       <View accessibilityElementsHidden={locked} importantForAccessibility={locked ? "no-hide-descendants" : "auto"} style={styles.controls}>
-        {/* Stop takes the word's room. */}
-        <VoiceSettingsControls caption={!working} />
-        <View style={styles.spacer} />
-        {working ? (
+        {/* Stop and Talk take the word's room. */}
+        {/* The room left over goes after them, in a margin: a spacer would cost the row a gap it cannot spare with Talk in it. */}
+        <View style={styles.settings}>
+          <VoiceSettingsControls autoPlay={!talking} caption={!working && talk === undefined} />
+        </View>
+        {talk ? (
+          <Pressable
+            accessibilityHint="Hands-free: just talk, and talk over a reply to interrupt it"
+            accessibilityLabel="Talk mode"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: talking, disabled: talkDisabled }}
+            disabled={talkDisabled}
+            hitSlop={{ top: 6, bottom: 6 }}
+            onPress={talk.onToggle}
+            style={({ pressed }) => [styles.talk, talking && styles.talkOn, talkDisabled && styles.disabled, pressed && styles.pressed]}
+          >
+            {talking ? <View style={styles.talkDot} /> : null}
+            <Text {...fixedChromeText} numberOfLines={1} style={[styles.talkLabel, talking && styles.talkOnLabel]}>Talk</Text>
+          </Pressable>
+        ) : null}
+        {/* A talk asks for Send now itself the moment its message waits. */}
+        {working && !(talking && sendsNow) ? (
           <Pressable
             accessibilityLabel={sendsNow ? "Send now" : "Stop the agent"}
             accessibilityRole="button"
@@ -68,7 +94,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
             disabled={stopping}
             hitSlop={{ top: 6, bottom: 6 }}
             onPress={onStop}
-            style={({ pressed }) => [styles.stop, sendsNow && styles.sendNow, stopping && styles.disabled, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.stop, talk !== undefined && styles.stopBesideTalk, sendsNow && styles.sendNow, stopping && styles.disabled, pressed && styles.pressed]}
           >
             <Text {...fixedChromeText} numberOfLines={1} style={[styles.stopLabel, sendsNow && styles.sendNowLabel]}>{sendsNow ? "Send now" : "Stop"}</Text>
           </Pressable>
@@ -100,7 +126,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
         </Pressable>
       </View>
       {/* Kept while a take is locked, as the row above is: a pane that changed height would resize the terminal over it. */}
-      {tip && hint === "" ? (
+      {tip && hint === "" && !talking ? (
         <View accessibilityElementsHidden={locked} importantForAccessibility={locked ? "no-hide-descendants" : "auto"} style={styles.tip}>
           <Text style={styles.tipTitle}>Tip: dictate without voice mode</Text>
           <Text style={styles.tipText}>Hold the mic in the reply field to dictate one message. It's sent when you let go.</Text>
@@ -110,6 +136,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
         </View>
       ) : null}
       <View style={fullScreen && styles.fill}>
+        {talking ? <TalkSurface fill={fullScreen} hint={hint} working={working} /> : (
         <MicButton
           disabled={hint !== ""}
           hint={hint}
@@ -120,6 +147,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
           onSubmit={() => void controller.endUtterance()}
           phase={phase}
         />
+        )}
         {locked ? (
           <Pressable
             accessibilityHint="Stops recording and sends it"
@@ -141,13 +169,20 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   // A row too wide for the phone (Send now on a narrow one, a large font) wraps its last buttons to the right of a second line rather than cutting them off.
   controls: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "flex-end", paddingBottom: 8, paddingHorizontal: 12, paddingTop: 8 },
-  spacer: { flex: 1 },
+  settings: { alignItems: "center", flexDirection: "row", gap: 8, marginRight: "auto" },
+  // With the Talk switch in the row, Stop and it are narrower, so six controls fit one line on a 411dp phone.
+  stopBesideTalk: { paddingHorizontal: 10 },
   stop: { alignItems: "center", borderColor: colors.danger, borderRadius: radii.card, borderWidth: 1, height: 40, justifyContent: "center", paddingHorizontal: 14 },
   stopLabel: { color: colors.dangerInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },
   // Send now ends nothing: it is not the danger colour.
   sendNow: { borderColor: colors.accent },
   sendNowLabel: { color: colors.accent },
   keyboard: { alignItems: "center", backgroundColor: colors.chromeRaised, borderRadius: radii.card, height: 40, justifyContent: "center", width: 44 },
+  talk: { alignItems: "center", backgroundColor: colors.chromeRaised, borderColor: colors.chromeRaised, borderRadius: radii.card, borderWidth: 1, flexDirection: "row", gap: 6, height: 40, justifyContent: "center", paddingHorizontal: 10 },
+  talkOn: { backgroundColor: colors.accentWash, borderColor: colors.accent },
+  talkDot: { backgroundColor: colors.accent, borderRadius: 4, height: 7, width: 7 },
+  talkLabel: { color: colors.chromeInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },
+  talkOnLabel: { color: colors.accent },
   tip: { backgroundColor: colors.chromeHairline, borderColor: colors.chromeBorder, borderRadius: radii.card, borderWidth: 1, gap: 2, marginBottom: 10, marginHorizontal: 12, paddingBottom: 8, paddingHorizontal: 12, paddingTop: 10 },
   tipTitle: { color: colors.chromeInkStrong, fontSize: typeScale.rowSecondary, fontWeight: "600" },
   tipText: { color: colors.chromeInk, fontSize: typeScale.meta },

@@ -210,6 +210,14 @@ export class VoiceController {
   private workingAckedFor: string | undefined;
   /** This controller holds `audioHold`. */
   private holdingAudio = false;
+  /**
+   * A talk is on with this pane (features/talk): the session is in use whatever
+   * screen or app is in front, its replies always play, and the microphone is
+   * talk mode's, not the recorder's.
+   */
+  private talking = false;
+  /** A talk is on with another agent: this one's replies wait (`setTalkElsewhere`). */
+  private talkElsewhere = false;
 
   constructor(private readonly options: VoiceControllerOptions) {
     this.sessionKey = options.sessionKey ?? `${options.serverIdentity}:${options.paneId}`;
@@ -242,6 +250,11 @@ export class VoiceController {
 
   get pendingSubmission(): Promise<void> | undefined {
     return this.submission;
+  }
+
+  /** What the newest reply says aloud: talk mode tells its echo in the microphone from the user. */
+  get latestReplySpeech(): string {
+    return latestReply(this.options.store.getState().sessions[this.sessionKey])?.speechText ?? "";
   }
 
   get target(): { paneId: string; sessionId: string } {
@@ -278,6 +291,35 @@ export class VoiceController {
     this.playUnplayedIfListening();
   }
 
+  /**
+   * A talk with this pane began or ended. While it is on, leaving the screen
+   * or the app stops nothing, and the recorder is let go: talk mode's engine
+   * has the microphone and plays the replies (`sharedAudio` switches both
+   * before this is called, so a reply loaded in the player being left is
+   * forgotten here rather than played on the other).
+   */
+  setTalking(on: boolean): void {
+    if (this.disposed || this.talking === on) return;
+    this.stopForExit(on ? "talk" : "talk.end");
+    this.talking = on;
+    this.log(`talk ${on ? "on" : "off"}`);
+    if (on) {
+      if (this.recordingPhase() !== undefined) void this.cancelUtterance();
+      else this.disarm();
+      // A terminal's replies are pushed for as long as the talk is on, with or without voice mode's screen.
+      if (this.options.registerWithHost !== false && !this.wantRegistered) {
+        this.wantRegistered = true;
+        void this.registerSession();
+      }
+    } else if (!this.focused) {
+      // The talk outlived its screen: what leaving it would have done.
+      this.endScreenOff();
+      this.disarm();
+    }
+    this.syncAudioHold();
+    this.playUnplayedIfListening();
+  }
+
   /** The screen left (Back, Files); the session and its registration stay. */
   blur(): void {
     this.focused = false;
@@ -285,6 +327,8 @@ export class VoiceController {
     // The next mount re-baselines the lifecycle: an edge that happened while
     // another screen was up is not acknowledged late, or for the wrong turn.
     this.lastLifecycle = undefined;
+    // A talk goes on without its screen.
+    if (this.talking) return;
     this.endScreenOff();
     this.stopForExit("blur");
     // React Native can unmount the pressed control without delivering
@@ -318,6 +362,8 @@ export class VoiceController {
    */
   onAppBackground(): void {
     this.endScreenOff();
+    // A talk goes on with the app off screen, as a call does.
+    if (this.talking) return;
     if (this.focused && this.options.canPlayScreenOff?.() === true) this.watchScreenOff();
     else this.stopForExit("background");
     this.syncAudioHold();
@@ -344,7 +390,8 @@ export class VoiceController {
    * through `voiceRegistry.release`, which registers the others again.
    */
   async release(): Promise<boolean> {
-    if (this.disposed || !this.wantRegistered) return false;
+    // Not under a talk, which may be going on without voice mode's screen: ending the talk releases.
+    if (this.disposed || !this.wantRegistered || this.talking) return false;
     this.wantRegistered = false;
     this.registerAgain = false;
     this.stopRefreshTimer();
@@ -670,16 +717,63 @@ export class VoiceController {
       this.setPhaseIfAlive("idle");
       return;
     }
+    await this.deliver(take, text, startedAt);
+  }
+
+  /**
+   * The transcript of a clip talk mode cut by itself, as a released take's
+   * audio is transcribed. Empty when nothing was heard. A lost connection is
+   * waited for as long as a take's is (`TAKE_DEADLINE_MS`).
+   */
+  async transcribeClip(audio: Uint8Array, durationMs: number): Promise<string> {
+    const startedAt = this.now();
+    const response = await this.transcribe(audio, durationMs, () => this.disposed || this.now() - startedAt > TAKE_DEADLINE_MS);
+    const transcript = response.voice?.transcript;
+    const text = (transcript?.text ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim();
+    this.log(`transcribe ${audio.byteLength} bytes durationMs=${durationMs} → ${text.length} chars in ${this.now() - startedAt} ms (audio ${transcript?.audioMillis ?? 0} ms, decode ${transcript?.decodeMillis ?? 0} ms)`);
+    return text;
+  }
+
+  /**
+   * Sends what was said in a talk, by the route and with the deadline a
+   * released take has. True when it was sent. Talk mode sends one at a time.
+   */
+  async submitTalkText(text: string): Promise<boolean> {
+    if (this.disposed || !text) return false;
+    const endKeepAlive = this.options.keepAlive?.();
+    const take: Take = { route: this.options.route?.(), expired: false, text: undefined, sending: false };
+    let deadline: BackgroundTimerHandle | undefined;
+    const expired = new Promise<boolean>((resolve) => {
+      deadline = this.backgroundTimer.set(TAKE_DEADLINE_MS, () => {
+        take.expired = true;
+        this.wakeConnectionWaiters();
+        this.expire(take);
+        resolve(false);
+      });
+    });
+    const sent = Promise.race([this.deliver(take, text, this.now()), expired]).finally(() => {
+      if (deadline !== undefined) this.backgroundTimer.clear(deadline);
+      this.submission = undefined;
+      take.route?.end?.();
+      endKeepAlive?.();
+    });
+    this.submission = sent.then(() => undefined);
+    return sent;
+  }
+
+  /** A transcript on its way to the pane: waits for a connection, sends it by the take's route, and says how it went. True when it was sent. */
+  private async deliver(take: Take, text: string, startedAt: number): Promise<boolean> {
+    const over = () => this.disposed || take.expired;
     take.text = text;
     // A connection lost after the transcript is waited for, until the deadline.
     if (!this.liveConnection()) this.log("submission.waiting-for-connection");
     while (!this.liveConnection() && !over()) await this.waitForConnection();
-    if (over()) return;
+    if (over()) return false;
     if (this.options.canSubmit?.(this.paneId) === false) {
       this.log("utterance.discarded pane-agent-departed");
       this.setPhaseIfAlive("idle");
       this.undelivered("The agent has left. Your voice message wasn't sent.");
-      return;
+      return false;
     }
     const live = this.options.store.getState();
     live.setPhase(this.sessionKey, "sending");
@@ -693,13 +787,13 @@ export class VoiceController {
         ? await take.route.submit(text, (typed) => this.typeIntoPane(typed))
         : await this.typeIntoPane(text);
     } catch (error) {
-      if (over()) return;
+      if (over()) return false;
       this.fail("input", error);
       take.route?.park?.(text);
       this.setPhaseIfAlive("idle");
-      return;
+      return false;
     }
-    if (over()) return;
+    if (over()) return false;
     if (sent !== false) {
       this.log(`submission.ack message=${outgoing.id} chars=${text.length} elapsedMs=${this.now() - startedAt}`);
       this.options.haptics?.sent();
@@ -712,6 +806,7 @@ export class VoiceController {
         : "Couldn't confirm your voice message was sent.");
     }
     this.setPhaseIfAlive("idle");
+    return sent !== false;
   }
 
   /**
@@ -968,6 +1063,11 @@ export class VoiceController {
     if (this.loadedMessageId !== undefined) this.options.player.setRate(rate);
   }
 
+  /** A talk with another agent has the player and the microphone: nothing of this agent's plays into it. */
+  setTalkElsewhere(on: boolean): void {
+    this.talkElsewhere = on;
+  }
+
   /** The preference changed; enabling it also plays the newest reply that arrived while it was off. */
   setAutoPlay(autoPlay: boolean): void {
     if (this.autoPlay === autoPlay) return;
@@ -1018,9 +1118,11 @@ export class VoiceController {
     store.setPlayback({ ...playback, state, positionMs, durationMs: status.durationMs || playback.durationMs });
   }
 
-  /** Replies are heard only on their own focused screen, and never into a live microphone. */
+  /** Replies are heard only on their own focused screen, and never into a live microphone. A talk's are heard anywhere. */
   private playbackAllowed(): boolean {
-    if (this.disposed || !this.focused || this.options.recorderCoordinator.isListening) return false;
+    if (this.disposed || this.talkElsewhere || this.options.recorderCoordinator.isListening) return false;
+    if (this.talking) return true;
+    if (!this.focused) return false;
     return this.options.appInForeground() || (this.screenOffTimer !== undefined && this.options.canPlayScreenOff?.() === true);
   }
 
@@ -1062,7 +1164,8 @@ export class VoiceController {
 
   /** §1: the newest unplayed reply plays when this screen is focused, in the foreground, with auto-play on. */
   private playUnplayedIfListening(): void {
-    if (!this.playbackAllowed() || !this.autoPlay) return;
+    // A talk's replies always play: nobody is there to tap one.
+    if (!this.playbackAllowed() || !(this.autoPlay || this.talking)) return;
     const store = this.options.store.getState();
     const reply = latestReply(store.sessions[this.sessionKey]);
     if (reply && !reply.played && reply.fileUri && reply.id !== this.autoPlaySuppressedMessageId) this.play(reply.id);
@@ -1094,7 +1197,7 @@ export class VoiceController {
       return;
     }
     void this.options.recorderCoordinator.release(this.recorderOwner, () => {
-      if (this.focused && this.options.appInForeground()) return false;
+      if (!this.talking && this.focused && this.options.appInForeground()) return false;
       return !this.options.recorderCoordinator.isListeningFor(this.recorderOwner);
     }, () => recorder.release());
   }
@@ -1107,7 +1210,8 @@ export class VoiceController {
 
   /** Prepares the recorder once per release so press-in is `record()` alone (§2b). */
   private arm(): void {
-    if (this.arming || this.canceling) return;
+    // The microphone is talk mode's for as long as a talk is on.
+    if (this.arming || this.canceling || this.talking) return;
     const store = this.options.store.getState();
     if (store.recorderError) return;
     this.log(`recorder.prepare.requested actual=${this.recorderState()}`);
@@ -1116,7 +1220,7 @@ export class VoiceController {
       // A claim may wait behind another voice session. Re-check foreground
       // state when it is eventually retried so a canceled background session
       // cannot acquire and retain the shared recorder later.
-      () => !this.disposed && this.focused && this.options.appInForeground(),
+      () => !this.disposed && !this.talking && this.focused && this.options.appInForeground(),
       () => this.options.recorder.prepare(),
     )
       .then((claimed) => {
@@ -1139,6 +1243,8 @@ export class VoiceController {
       })
       .finally(() => {
         this.arming = undefined;
+        // A talk began while this was on its way: the microphone is not the recorder's to keep.
+        if (this.talking) this.disarm();
         this.syncAudioHold();
       });
   }
@@ -1282,7 +1388,8 @@ export class VoiceController {
    */
   private syncAudioHold(): void {
     const inBackground = this.options.appInBackground?.() === true;
-    const inUse = !this.disposed && this.focused && (!inBackground || this.screenOffTimer !== undefined);
+    // Not during a talk: its engine pauses other apps for each turn, not for the whole of it.
+    const inUse = !this.disposed && !this.talking && this.focused && (!inBackground || this.screenOffTimer !== undefined);
     // A prepare still running activates the iOS session when it lands, so the hold waits for it.
     const want = inUse || this.arming !== undefined || this.options.recorderCoordinator.isListeningFor(this.recorderOwner);
     if (want === this.holdingAudio) return;

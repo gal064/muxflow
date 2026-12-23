@@ -6,6 +6,7 @@ import { useStore } from "zustand";
 import { TERMINAL_FONT_SIZES } from "../src/features/terminal/sizing";
 import { refreshAgents } from "../src/features/agents/refresh";
 import { agentModeLabel } from "../src/features/chat/chatModel";
+import { talkNative } from "../src/features/talk/native";
 import { useSession } from "../src/ui/hooks";
 import { findHost, hostsStore, isStartDirectory, type SavedHost } from "../src/store/hostsStore";
 import { prefsStore } from "../src/store/prefsStore";
@@ -17,6 +18,7 @@ export default function SettingsScreen() {
   const terminalFontSize = useStore(prefsStore, (state) => state.terminalFontSize);
   const voiceKeepAwake = useStore(prefsStore, (state) => state.voiceKeepAwake);
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
+  const talkCallAudio = useStore(prefsStore, (state) => state.talkCallAudio);
   const connected = useSession((state) => state.connection.state === "connected");
   const agentMode = useSession((state) => state.agentMode);
   const connectedHostId = useSession((state) => (state.connection.state === "connected" ? state.connection.host?.id : undefined));
@@ -102,6 +104,28 @@ export default function SettingsScreen() {
           />
         </View>
       ) : null}
+      {talkNative() !== null ? (
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text {...fixedChromeText} style={styles.label}>Talk audio</Text>
+            <Text style={styles.help}>Phone call is for cars that only carry calls. Music may stop for the whole talk.</Text>
+          </View>
+          <View style={styles.sizeOptions}>
+            {([[false, "Standard"], [true, "Phone call"]] as const).map(([call, name]) => (
+              <Pressable
+                accessibilityLabel={`Talk audio: ${name}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: call === talkCallAudio }}
+                key={name}
+                onPress={() => prefsStore.getState().setTalkCallAudio(call)}
+                style={[styles.sizeOption, styles.audioOption, call === talkCallAudio && styles.sizeOptionSelected]}
+              >
+                <Text {...fixedChromeText} style={styles.audioLabel}>{name}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ) : null}
       <Link href="/about" asChild>
         <Pressable accessibilityRole="link" style={styles.settingRow}>
           <Text {...fixedChromeText} style={[styles.label, styles.settingCopy]}>About</Text>
@@ -180,6 +204,8 @@ const styles = StyleSheet.create({
   sizeOption: { alignItems: "center", borderColor: colors.chromeBorder, borderRadius: radii.pill, borderWidth: StyleSheet.hairlineWidth, justifyContent: "center", minHeight: 44, minWidth: 40 },
   sizeOptionSelected: { backgroundColor: colors.accentWash, borderColor: colors.accent },
   sizeLabel: { color: colors.chromeInkStrong, fontSize: typeScale.body },
+  audioOption: { paddingHorizontal: 10 },
+  audioLabel: { color: colors.chromeInkStrong, fontSize: typeScale.rowSecondary },
   readOnlyValue: { color: colors.chromeDim, fontSize: typeScale.body },
   chevron: { color: colors.chromeDim, fontSize: 22, lineHeight: 22 },
 });

@@ -40,6 +40,12 @@ The xterm patch under `patches/` modifies `@xterm/xterm`, which uses the MIT
 license; its copyright notice and license text are
 retained under `patches/licenses/`.
 
+The Android app's Talk bundles the [Silero VAD](https://github.com/snakers4/silero-vad)
+speech detection model (`silero_vad.onnx`, 2.2 MB, MIT), which it runs on the
+phone with [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). The
+model's license and copyright notice are in
+`apps/mobile/modules/muxflow-talk/LICENSE-silero-vad.txt`.
+
 Voice setup downloads the `cohere-transcribe-2.0-nano-Q8_0.gguf` model from the
 [Handy conversion](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf).
 Model weights are not included in this repository. The conversion card and the

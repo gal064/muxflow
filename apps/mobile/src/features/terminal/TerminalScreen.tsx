@@ -49,6 +49,7 @@ import { KeyChips } from "./KeyChips";
 import { TerminalController, type TerminalSnapshot } from "./TerminalController";
 import { terminalRegistry } from "./terminalRegistry";
 import { paneTerminalScheme } from "./paneTerminalScheme";
+import { talkingWith, talkStore } from "../talk/talkRuntime";
 import { TerminalWebView, type TerminalWebViewHandle } from "./TerminalWebView";
 import { withFilePaths } from "./terminalText";
 import { useTerminalCommands } from "./useTerminalCommands";
@@ -278,7 +279,8 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
     return sent;
   }, [draft, files]);
 
-  const [voiceMode, setVoiceMode] = useState(startInVoice === true);
+  // A talk with this agent is voice mode's: coming back to the screen finds it on.
+  const [voiceMode, setVoiceMode] = useState(() => startInVoice === true || talkingWith(talkStore.getState().active, state.serverIdentity, paneId));
   useEffect(() => {
     if (!voiceMode) return undefined;
     voiceModes.add(paneId);

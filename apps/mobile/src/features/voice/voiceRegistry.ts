@@ -79,6 +79,11 @@ export class VoiceRegistry {
     }
   }
 
+  /** A talk gave the microphone back: the session whose screen is in front readies its recorder again. */
+  rearm(): void {
+    for (const controller of this.controllers.values()) if (controller.isFocused) controller.onAppActive();
+  }
+
   /** Settles when every utterance now on its way to a pane has landed or failed; undefined when none is. */
   pendingSubmissions(): Promise<void> | undefined {
     const pending = [...this.controllers.values()].flatMap((controller) => controller.pendingSubmission ?? []);

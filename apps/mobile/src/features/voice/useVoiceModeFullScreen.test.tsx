@@ -43,6 +43,7 @@ vi.mock("./voiceRegistry", () => ({
       forChat: true,
       setPlaybackRate: () => undefined,
       setAutoPlay: () => undefined,
+      setTalkElsewhere: () => undefined,
       refreshStatus: async () => undefined,
       focus: () => undefined,
       blur: () => undefined,
