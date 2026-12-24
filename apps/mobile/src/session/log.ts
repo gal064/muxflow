@@ -4,7 +4,8 @@
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-export const LOG_EVENT_CAPACITY = 1_000;
+// DIAGNOSTIC BUILD: 1_000 in production. The audio diagnostics write a line a second while a reply plays.
+export const LOG_EVENT_CAPACITY = 3_000;
 export const LOG_BYTE_CAPACITY = 256 * 1024;
 /** Bounds accidental native/host error dumps before they enter the recorder. */
 export const LOG_EVENT_CHAR_CAPACITY = 4_096;

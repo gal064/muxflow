@@ -65,8 +65,14 @@ export function isEchoOf(text: string, reply: string): boolean {
   const source = words(reply);
   if (said.length === 0 || source.length === 0) return false;
   if (said.length === 1) return said[0]!.length >= 3 && source.includes(said[0]!);
-  // The fewest wrong words when `said` is laid over any stretch of `source`
-  // (approximate matching: the stretch may begin and end anywhere).
+  return fewestWrong(said, source) * 3 <= said.length;
+}
+
+/**
+ * The fewest wrong words when `said` is laid over any stretch of `source`
+ * (approximate matching: the stretch may begin and end anywhere).
+ */
+function fewestWrong(said: readonly string[], source: readonly string[]): number {
   let row = new Array<number>(source.length + 1).fill(0);
   for (let i = 1; i <= said.length; i += 1) {
     const next = new Array<number>(source.length + 1);
@@ -77,7 +83,18 @@ export function isEchoOf(text: string, reply: string): boolean {
     }
     row = next;
   }
-  return Math.min(...row) * 3 <= said.length;
+  return Math.min(...row);
+}
+
+/**
+ * DIAGNOSTIC BUILD. How much of `text` is `reply`'s own words, as numbers for
+ * the log: how many words were heard, and how many of them are not in the
+ * reply (0 of 6 is the reply heard back; 6 of 6 is somebody else talking).
+ */
+export function echoNumbers(text: string, reply: string): { words: number; wrong: number; replyWords: number } {
+  const said = words(text);
+  const source = words(reply);
+  return { words: said.length, wrong: said.length === 0 || source.length === 0 ? said.length : fewestWrong(said, source), replyWords: source.length };
 }
 
 /** How far back from where a reply was paused its words can still be in the clip, and how far ahead the place may be off. */

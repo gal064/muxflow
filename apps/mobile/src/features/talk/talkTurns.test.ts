@@ -107,3 +107,12 @@ describe("replyAround", () => {
     expect(classifyTranscript("The old helper module.", { overReply: true, replyText: heard })).toBe("echo");
   });
 });
+
+describe("echoNumbers (diagnostic build)", () => {
+  it("counts the heard words that are not the reply's, without keeping any", async () => {
+    const { echoNumbers } = await import("./talkTurns");
+    expect(echoNumbers("the failing test is fixed", "I fixed it: the failing test is fixed now")).toEqual({ words: 5, wrong: 0, replyWords: 9 });
+    expect(echoNumbers("open the garage door", "the failing test is fixed now").wrong).toBeGreaterThanOrEqual(3);
+    expect(echoNumbers("", "anything")).toEqual({ words: 0, wrong: 0, replyWords: 1 });
+  });
+});

@@ -55,6 +55,11 @@ export interface TalkStatus {
   focus: string;
   effects: Partial<Record<"echoCanceler" | "noiseSuppressor" | "autoGain", { available: boolean; enabled: boolean; attached: boolean }>>;
   inputDevice: string;
+  // DIAGNOSTIC BUILD: the open microphone stream as Android reports it, and where sound goes.
+  recording?: string;
+  outputs?: string;
+  route?: string;
+  communicationDevice?: string;
   /** Replies come out of the phone's own speaker. */
   phoneSpeaker: boolean;
   /** Another app was playing when the engine last looked, while it was not holding it paused. */
@@ -66,13 +71,17 @@ export type TalkEvent =
   /** The detector's answer for the newest frame, a few times a second while the app is in front. */
   | { type: "level"; probability: number }
   // `id` counts utterances: an utterance's end can arrive after the next one's start (its clip is encoded first).
-  | { type: "speechStart"; id: number; duringPlayback: boolean }
+  | { type: "speechStart"; id: number; duringPlayback: boolean; replyForMs?: number; sinceReplyMs?: number }
   | { type: "bargeIn"; afterMs: number }
-  | { type: "speechEnd"; id: number; uri: string; durationMs: number; speechMs: number; duringPlayback: boolean; peak: number }
+  | { type: "speechEnd"; id: number; uri: string; durationMs: number; speechMs: number; duringPlayback: boolean; peak: number; levelDb?: number }
   /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop. */
   | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean }
   | { type: "speechFailed"; id: number; duringPlayback: boolean; message: string }
   | { type: "playback"; state: "playing" | "paused" | "stopped" | "finished" | "failed"; source: string; positionMs: number; durationMs: number; outputDevice: string; message: string | null }
+  // DIAGNOSTIC BUILD. The detector and the microphone level over `windowMs`; `-1` means "not now" or "never".
+  | { type: "meter"; windowMs: number; playingMs: number; replyForMs: number; sinceReplyMs: number; peak: number; overMs: number; levelDb: number; loudestDb: number }
+  /** Speech long enough to open an utterance, held back by the guard after a reply starts or stops. */
+  | { type: "ignored"; duringPlayback: boolean; replyForMs: number; sinceReplyMs: number }
   /** A button of the talk's notification. "mute" is a toggle. */
   | { type: "action"; action: "mute" | "end" };
 

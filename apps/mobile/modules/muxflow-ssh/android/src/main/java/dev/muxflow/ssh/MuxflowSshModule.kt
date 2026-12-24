@@ -45,6 +45,8 @@ class MuxflowSshModule : Module() {
     const val EVENT_NAME = "onSshEvent"
     const val WAKE_EVENT_NAME = "onWake"
     const val DISCONNECT_EVENT_NAME = "onDisconnectRequested"
+    /** DIAGNOSTIC BUILD: what Android did to voice mode's hold on other apps' audio. */
+    const val VOICE_FOCUS_EVENT_NAME = "onVoiceAudioFocus"
 
     /** Exit status of a shell that could not find the command — §12 maps this to "helper missing". */
     const val EXIT_COMMAND_NOT_FOUND = 127
@@ -87,10 +89,16 @@ class MuxflowSshModule : Module() {
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
+  private fun voiceFocus(): VoiceAudioFocus =
+    voiceAudioFocus
+      ?: VoiceAudioFocus(context.getSystemService(AudioManager::class.java)) { state ->
+        runCatching { sendEvent(VOICE_FOCUS_EVENT_NAME, mapOf("state" to state)) }
+      }.also { voiceAudioFocus = it }
+
   override fun definition() = ModuleDefinition {
     Name("MuxflowSsh")
 
-    Events(EVENT_NAME, WAKE_EVENT_NAME, DISCONNECT_EVENT_NAME)
+    Events(EVENT_NAME, WAKE_EVENT_NAME, DISCONNECT_EVENT_NAME, VOICE_FOCUS_EVENT_NAME)
 
     OnCreate {
       SshSecurity.ensureBouncyCastle()
@@ -221,10 +229,10 @@ class MuxflowSshModule : Module() {
     }
 
     // Synchronous, so the pause is taken before a reply that starts playing right after it.
-    Function("holdVoiceAudioFocus") {
-      val focus = voiceAudioFocus ?: VoiceAudioFocus(context.getSystemService(AudioManager::class.java)).also { voiceAudioFocus = it }
-      focus.hold()
-    }
+    Function("holdVoiceAudioFocus") { voiceFocus().hold() }
+
+    // DIAGNOSTIC BUILD: where the phone's audio is going, in one line for the log.
+    Function("voiceAudioSnapshot") { voiceFocus().snapshot() }
 
     Function("releaseVoiceAudioFocus") { voiceAudioFocus?.release() ?: Unit }
 

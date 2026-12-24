@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.audiofx.AudioEffect
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -22,7 +23,9 @@ import android.os.SystemClock
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /** How the phone's audio is set up for a talk. Changing it restarts the microphone. */
 internal data class AudioPath(
@@ -75,6 +78,11 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     const val MUSIC_BACK_AFTER_SPEECH_MS = 3_000L
     /** And this long after a reply ends, or after a sound that turned out not to be speech. */
     const val MUSIC_BACK_AFTER_REPLY_MS = 700L
+    // DIAGNOSTIC BUILD: the microphone meter. One line a second while a reply plays and for a few
+    // seconds after it, and one every ten seconds otherwise, as the baseline.
+    const val METER_WINDOW_FRAMES = 31
+    const val METER_AFTER_REPLY_MS = 3_000L
+    const val METER_IDLE_WINDOWS = 10
   }
 
   private val audioManager = context.getSystemService(AudioManager::class.java)
@@ -136,6 +144,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   private var autoGain: AutomaticGainControl? = null
   @Volatile private var effects: Map<String, Any?> = emptyMap()
   @Volatile private var inputDevice = ""
+  // DIAGNOSTIC BUILD: what Android says the open microphone stream really is.
+  @Volatile private var recordSession = 0
+  @Volatile private var recording = ""
 
   private val deviceCallback =
     object : AudioDeviceCallback() {
@@ -408,11 +419,14 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       detector.reset()
       segmenter.reset()
       inputDevice = deviceLabel(record.routedDevice)
+      recordSession = record.audioSessionId
+      recording = recordingLabel()
       emitStatus()
 
       val frame = ShortArray(FRAME)
       var frames = 0L
       var closed = false
+      val meter = Meter()
       while (live()) {
         if (muted) {
           // Muted is off for real: Android's microphone sign goes too.
@@ -430,6 +444,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
           record.startRecording()
           if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("The microphone did not start.")
           detector.reset()
+          meter.clear()
           closed = false
         }
         var filled = 0
@@ -441,7 +456,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         if (!live()) break
         frames += 1
         val probability = detector.process(frame)
-        segmenter.process(frame, probability, playbackView(), detection)
+        val view = playbackView()
+        segmenter.process(frame, probability, view, detection)
+        meter.add(frame, probability, view)
         if (levels && frames % LEVEL_EVERY_FRAMES == 0L) emit(mapOf("type" to "level", "probability" to probability.toDouble()))
         if (frames % WATCHDOG_EVERY_FRAMES == 0L) watchdog(record)
       }
@@ -498,6 +515,11 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       inputDevice = device
       changed = true
     }
+    val stream = recordingLabel()
+    if (stream != recording) {
+      recording = stream
+      changed = true
+    }
     // While this app holds other audio paused, or plays itself, nothing says whether another app would be playing.
     if (!playing && music != Music.PAUSED) {
       val others = audioManager.isMusicActive
@@ -545,13 +567,114 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     return PlaybackView(isPlaying, if (isPlaying) now - playStartedAt else 0, if (isPlaying) 0 else now - playEndedAt)
   }
 
+  // ---- DIAGNOSTIC BUILD: measurements, never audio or words ---------------------------
+
+  /** Milliseconds since the reply stopped, or -1 when none has played in this process. */
+  private fun sinceReply(view: PlaybackView): Double = if (view.playing || playEndedAt == 0L) -1.0 else view.sinceEndMs.toDouble()
+
+  private fun decibels(meanSquare: Double): Double = if (meanSquare <= 0.0) -99.0 else max(-99.0, 10 * log10(meanSquare / (32768.0 * 32768.0)))
+
+  /** What the detector and the microphone level did over about a second. Capture thread only. */
+  private inner class Meter {
+    private var frames = 0
+    private var idleWindows = 0
+    private var playingFrames = 0
+    private var overFrames = 0
+    private var highest = 0f
+    private var sum = 0.0
+    private var loudest = 0.0
+    private var wasPlaying = false
+
+    fun clear() {
+      frames = 0
+      idleWindows = 0
+      playingFrames = 0
+      overFrames = 0
+      highest = 0f
+      sum = 0.0
+      loudest = 0.0
+    }
+
+    fun add(frame: ShortArray, probability: Float, view: PlaybackView) {
+      // A reply began: the baseline gathered so far is not mixed into its first second.
+      if (view.playing && !wasPlaying) clear()
+      wasPlaying = view.playing
+      var squares = 0.0
+      for (sample in frame) squares += sample.toDouble() * sample
+      val meanSquare = squares / frame.size
+      frames += 1
+      sum += meanSquare
+      loudest = max(loudest, meanSquare)
+      highest = max(highest, probability)
+      if (view.playing) playingFrames += 1
+      val config = detection
+      if (probability >= config.threshold + (if (view.playing) config.playbackThresholdBoost else 0f)) overFrames += 1
+      if (frames % METER_WINDOW_FRAMES != 0) return
+      val nearReply = playingFrames > 0 || (playEndedAt != 0L && !view.playing && view.sinceEndMs < METER_AFTER_REPLY_MS)
+      if (!nearReply) {
+        idleWindows += 1
+        if (idleWindows < METER_IDLE_WINDOWS) return
+      }
+      emit(
+        mapOf(
+          "type" to "meter",
+          "windowMs" to frames * Segmenter.FRAME_MS,
+          "playingMs" to playingFrames * Segmenter.FRAME_MS,
+          "replyForMs" to (if (view.playing) view.playingForMs.toDouble() else -1.0),
+          "sinceReplyMs" to sinceReply(view),
+          "peak" to highest.toDouble(),
+          "overMs" to overFrames * Segmenter.FRAME_MS,
+          "levelDb" to decibels(sum / frames),
+          "loudestDb" to decibels(loudest),
+        ),
+      )
+      clear()
+    }
+  }
+
+  /** The open microphone stream as Android reports it: the device, and the effects really applied to it. */
+  private fun recordingLabel(): String {
+    val session = recordSession
+    val config = runCatching { audioManager.activeRecordingConfigurations.firstOrNull { it.clientAudioSessionId == session } }.getOrNull() ?: return "not listed"
+    val device = deviceLabel(config.audioDevice).ifEmpty { "?" }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return device
+    fun names(effects: List<AudioEffect.Descriptor>): String =
+      effects.joinToString("+") {
+        when (it.type) {
+          AudioEffect.EFFECT_TYPE_AEC -> "echo-cancel"
+          AudioEffect.EFFECT_TYPE_NS -> "noise-suppress"
+          AudioEffect.EFFECT_TYPE_AGC -> "auto-gain"
+          else -> "other"
+        }
+      }.ifEmpty { "none" }
+    return "$device source=${config.audioSource} applied=${names(config.effects)} asked=${names(config.clientEffects)}${if (config.isClientSilenced) " SILENCED" else ""}"
+  }
+
+  private fun outputsLabel(): String =
+    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { deviceLabel(it) }.filter { it != "earpiece" && it != "telephony" }.distinct().joinToString("+")
+
+  /** Where a reply would come out now. */
+  private fun routeLabel(): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return "?"
+    return runCatching { audioManager.getAudioDevicesForAttributes(playbackAttributes()).joinToString("+") { deviceLabel(it) } }.getOrDefault("?")
+  }
+
   // ---- utterances (capture thread) ------------------------------------------------
 
   override fun onSpeechStart(duringPlayback: Boolean) {
     utterance += 1
     hearing = true
     playerHandler.post(musicSync)
-    emit(mapOf("type" to "speechStart", "id" to utterance, "duringPlayback" to duringPlayback))
+    val view = playbackView()
+    emit(
+      mapOf(
+        "type" to "speechStart",
+        "id" to utterance,
+        "duringPlayback" to duringPlayback,
+        "replyForMs" to (if (view.playing) view.playingForMs.toDouble() else -1.0),
+        "sinceReplyMs" to sinceReply(view),
+      ),
+    )
   }
 
   override fun onBargeIn() {
@@ -565,6 +688,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   override fun onSpeechEnd(pcm: ShortArray, samples: Int, speechMs: Int, duringPlayback: Boolean, peak: Float) {
     val durationMs = samples * 1000L / SAMPLE_RATE
+    var squares = 0.0
+    for (index in 0 until samples) squares += pcm[index].toDouble() * pcm[index]
+    val levelDb = decibels(if (samples > 0) squares / samples else 0.0)
     val id = utterance
     val said = epoch
     hearing = false
@@ -588,6 +714,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
             "speechMs" to speechMs,
             "duringPlayback" to duringPlayback,
             "peak" to peak.toDouble(),
+            "levelDb" to levelDb,
           ),
         )
       } catch (failure: Throwable) {
@@ -603,7 +730,17 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     emit(mapOf("type" to "speechDiscarded", "id" to utterance, "speechMs" to speechMs, "duringPlayback" to duringPlayback, "dropped" to dropped))
   }
 
-  override fun onIgnoredSpeech(duringPlayback: Boolean) = Unit
+  override fun onIgnoredSpeech(duringPlayback: Boolean) {
+    val view = playbackView()
+    emit(
+      mapOf(
+        "type" to "ignored",
+        "duringPlayback" to duringPlayback,
+        "replyForMs" to (if (view.playing) view.playingForMs.toDouble() else -1.0),
+        "sinceReplyMs" to sinceReply(view),
+      ),
+    )
+  }
 
   // ---- reply player ---------------------------------------------------------------
 
@@ -852,6 +989,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         "focus" to focusState,
         "effects" to effects,
         "inputDevice" to inputDevice,
+        "recording" to recording,
+        "outputs" to runCatching { outputsLabel() }.getOrDefault("?"),
+        "route" to routeLabel(),
+        "communicationDevice" to (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) deviceLabel(audioManager.communicationDevice) else ""),
         "phoneSpeaker" to phoneSpeaker,
         "otherAudio" to otherAudio,
       ),

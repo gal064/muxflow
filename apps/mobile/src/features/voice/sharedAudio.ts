@@ -2,12 +2,13 @@
 // the first voice surface renders (§2c: nothing audio-related loads before
 // that). The Voice screen and a chat in voice mode share it.
 
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { log } from "../../session/log";
 import { talkNative } from "../talk/native";
 import { switchingPlayer, switchingRecorder, switchingTones } from "../talk/talkPorts";
 import { talkActive, talkDriver, talkStore } from "../talk/talkRuntime";
+import { watchPlayer } from "./audioDiag";
 import { createAudioHold, type AudioHoldDriver } from "./audioHold";
 import { createExpoFiles } from "./files";
 import { createExpoHaptics } from "./haptics";
@@ -33,6 +34,7 @@ export function sharedAudio() {
 
 function createAudio() {
   const focus = nativeAudioFocus();
+  log(`diag build=${DIAGNOSTIC_BUILD} platform=${Platform.OS} | ${audioSnapshot()}`);
   // Not during a talk, for any voice screen: its engine pauses other apps turn by turn, and a
   // whole-screen pause on top of that would keep music off and pause the talk's own replies.
   const audioHold = createAudioHold({ activate: () => (talkActive() ? undefined : focus.activate()), deactivate: () => focus.deactivate() }, {
@@ -42,12 +44,17 @@ function createAudio() {
   AppState.addEventListener("change", (next) => {
     if (next !== "active") audioHold.flush();
   });
-  const player = createExpoPlayer();
+  const player = watchPlayer(createExpoPlayer(), { log, snapshot: audioSnapshot });
   const heldPlayer: typeof player = {
     ...player,
     release: () => {
       player.release();
-      if (audioHold.held) setTimeout(() => audioHold.refresh(), REFRESH_AFTER_PLAYER_RELEASE_MS);
+      if (!audioHold.held) return;
+      // EXPERIMENT (diagnostic build): iOS only. On Android the hold never goes when a player
+      // does, and asking for it again takes the audio from a reply that has already started:
+      // Android pauses that reply and it never resumes, while the screen still shows it playing.
+      if (Platform.OS === "ios") setTimeout(() => audioHold.refresh(), REFRESH_AFTER_PLAYER_RELEASE_MS);
+      else log("diag hold not re-requested after the player was released (experiment)");
     },
   };
   const tones = createExpoTones();
@@ -96,6 +103,26 @@ interface NativeVoiceAudioFocus {
   /** Synchronous on Android, so the pause is taken before a reply that starts right after it. */
   holdVoiceAudioFocus(): boolean | Promise<boolean>;
   releaseVoiceAudioFocus(): void | Promise<void>;
+  // DIAGNOSTIC BUILD, Android only.
+  voiceAudioSnapshot?(): string;
+  addListener?(event: "onVoiceAudioFocus", listener: (event: { state: string }) => void): { remove(): void };
+}
+
+/** Says which build a pasted log came from. */
+const DIAGNOSTIC_BUILD = "0.1.59-rc.2 talk-audio diagnostics";
+
+function nativeVoiceAudio(): NativeVoiceAudioFocus {
+  return require("../../../modules/muxflow-ssh").default as NativeVoiceAudioFocus;
+}
+
+/** DIAGNOSTIC BUILD: where the phone's audio is going, in one line. Empty on iOS. */
+function audioSnapshot(): string {
+  if (Platform.OS !== "android") return "";
+  try {
+    return nativeVoiceAudio().voiceAudioSnapshot?.() ?? "";
+  } catch {
+    return "snapshot failed";
+  }
 }
 
 /**
@@ -104,15 +131,23 @@ interface NativeVoiceAudioFocus {
  * pause back after every reply and takes none for the recorder on Android.
  */
 function nativeAudioFocus(): AudioHoldDriver {
-  const native = require("../../../modules/muxflow-ssh").default as NativeVoiceAudioFocus;
+  const native = nativeVoiceAudio();
   const granted = (held: boolean): void => {
     if (!held) throw new Error("refused by the OS");
   };
+  if (Platform.OS === "android") {
+    // DIAGNOSTIC BUILD: Android took the hold away, or gave it back.
+    native.addListener?.("onVoiceAudioFocus", (event) => log(`diag hold ${event.state} | ${audioSnapshot()}`));
+  }
   return {
     activate: () => {
+      if (Platform.OS === "android") log(`diag hold requested | before: ${audioSnapshot()}`);
       const held = native.holdVoiceAudioFocus();
       return typeof held === "boolean" ? granted(held) : held.then(granted);
     },
-    deactivate: () => native.releaseVoiceAudioFocus(),
+    deactivate: () => {
+      if (Platform.OS === "android") log(`diag hold given back | before: ${audioSnapshot()}`);
+      return native.releaseVoiceAudioFocus();
+    },
   };
 }

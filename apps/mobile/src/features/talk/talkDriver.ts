@@ -12,7 +12,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { BackgroundTimer, BackgroundTimerHandle } from "../../protocol/backgroundTimer";
 import type { PlayerStatus, VoicePlayer } from "../voice/audioPorts";
 import type { NativeTalkModule, TalkConfig, TalkEvent, TalkStatus } from "./native";
-import { classifyTranscript, joinUtterances, replyAround, type TranscriptVerdict } from "./talkTurns";
+import { classifyTranscript, echoNumbers, joinUtterances, replyAround, type TranscriptVerdict } from "./talkTurns";
 
 export interface TalkTarget {
   /** The clip's transcript; empty when nothing was heard. */
@@ -112,6 +112,10 @@ export class TalkDriver {
   /** Where the reply is, for telling its echo: only what it said just before an interruption can be heard back. */
   private replyAt = { positionMs: 0, durationMs: 0 };
   private rate = 1;
+  // DIAGNOSTIC BUILD: what is counted and last logged, so the log says what changed and a talk ends with its totals.
+  private stats = newStats();
+  private lastAudioLine = "";
+  private lastPlayback = "";
   private readonly playerListeners = new Set<(status: PlayerStatus) => void>();
 
   constructor(private readonly deps: TalkDriverDeps) {}
@@ -122,6 +126,9 @@ export class TalkDriver {
     this.target = target;
     this.generation += 1;
     this.resetTurn();
+    this.stats = newStats();
+    this.lastAudioLine = "";
+    this.lastPlayback = "";
     this.listen();
     this.deps.live.setState({ ...IDLE, attached: true });
     void this.startEngine(this.generation);
@@ -136,6 +143,7 @@ export class TalkDriver {
     this.resetTurn();
     this.deps.engine()?.stop();
     this.deps.live.setState({ ...IDLE });
+    this.note(`summary ${summary(this.stats)}`);
     this.note("stopped");
   }
 
@@ -266,6 +274,7 @@ export class TalkDriver {
         if (this.owner === undefined) return;
         live.setState({ status: event, running: event.running, error: event.error ?? live.getState().error });
         if (event.error) this.note("microphone failed");
+        this.noteAudio(event);
         // Running: a reply held for the start waits no longer.
         this.playHeld();
         return;
@@ -278,6 +287,16 @@ export class TalkDriver {
         return;
       case "action":
         this.deps.onAction?.(event.action);
+        return;
+      case "meter":
+        this.note(
+          `meter ${event.playingMs > 0 ? `reply playing${event.replyForMs >= 0 ? ` ${ms(event.replyForMs)} in` : ""}` : event.sinceReplyMs >= 0 && event.sinceReplyMs < 60_000 ? `${ms(event.sinceReplyMs)} after reply` : "no reply"}` +
+            ` window=${ms(event.windowMs)} detector=${event.peak.toFixed(2)} overThreshold=${ms(event.overMs)} mic=${Math.round(event.levelDb)}dB loudest=${Math.round(event.loudestDb)}dB`,
+        );
+        return;
+      case "ignored":
+        this.stats.guarded += 1;
+        this.note(`speech-like sound held back by the guard ${when(event)}`);
         return;
       default:
         break;
@@ -293,8 +312,11 @@ export class TalkDriver {
         this.hearingId = event.id;
         this.clearFlush();
         live.setState({ hearing: true });
+        this.stats.utterances += 1;
+        this.note(`utterance #${event.id} began ${when(event)}`);
         return;
       case "bargeIn":
+        this.stats.interruptions += 1;
         this.replyPaused = true;
         this.target?.pauseReply();
         this.note(`reply paused: speech ${Math.round(event.afterMs)} ms into it`);
@@ -302,6 +324,7 @@ export class TalkDriver {
       case "speechDiscarded":
       case "speechFailed": {
         this.heardEnd(event.id);
+        if (event.type === "speechDiscarded" && !event.dropped) this.stats.tooShort += 1;
         this.note(event.type === "speechFailed" ? "clip failed" : event.dropped ? "utterance dropped" : `too short to be speech (${event.speechMs} ms)`);
         // Through the chain, so it is settled after the clips said before it.
         this.enqueue(async () => this.afterUtterance());
@@ -309,9 +332,11 @@ export class TalkDriver {
       }
       case "speechEnd": {
         this.heardEnd(event.id);
+        this.note(`utterance #${event.id} ended speech=${ms(event.speechMs)} clip=${ms(event.durationMs)} detector=${event.peak.toFixed(2)} mic=${event.levelDb === undefined ? "?" : Math.round(event.levelDb)}dB overReply=${event.duringPlayback}`);
         // A short sound the detector was never sure of is a noise, and hosts make phrases nobody said out of those.
         if (event.speechMs < SHORT_CLIP_MS && event.peak < SHORT_CLIP_SURE) {
           this.deps.deleteClip(event.uri);
+          this.stats.tooFaint += 1;
           this.note(`too faint to be speech (${Math.round(event.speechMs)} ms)`);
           this.enqueue(async () => this.afterUtterance());
           return;
@@ -336,6 +361,11 @@ export class TalkDriver {
     // Not on "playing": the player's last progress report can cross the interruption that paused it.
     if (event.state === "stopped" || event.state === "finished" || event.state === "failed") this.replyPaused = false;
     if (event.state === "failed") this.note("playback failed");
+    const playback = `${event.state} out=${event.outputDevice || "?"}`;
+    if (playback !== this.lastPlayback) {
+      this.lastPlayback = playback;
+      this.note(`reply ${event.state} at ${ms(event.positionMs)} of ${ms(event.durationMs)} out=${event.outputDevice || "?"}`);
+    }
     this.replyAt = { positionMs: event.positionMs, durationMs: event.durationMs };
     const status: PlayerStatus = {
       positionMs: Math.round(event.positionMs),
@@ -373,11 +403,20 @@ export class TalkDriver {
         this.deps.engine()?.playTone("failed");
         return;
       }
-      const verdict = classifyTranscript(text, {
-        overReply: this.replyPaused,
-        replyText: replyAround(target.replyText(), this.replyAt.positionMs, this.replyAt.durationMs),
-      });
-      this.note(`heard ${Math.round(durationMs / 100) / 10} s: ${verdict}`);
+      const overReply = this.replyPaused;
+      const reply = target.replyText();
+      const nearby = replyAround(reply, this.replyAt.positionMs, this.replyAt.durationMs);
+      const verdict = classifyTranscript(text, { overReply, replyText: nearby });
+      // Numbers only: how many words were heard and how many of them are not the reply's own.
+      const near = echoNumbers(text, nearby);
+      const whole = echoNumbers(text, reply);
+      const tally = overReply ? this.stats.overReply : this.stats.clear;
+      tally[verdict] = (tally[verdict] ?? 0) + 1;
+      if (!overReply && verdict === "message" && whole.words >= 2 && whole.wrong * 3 <= whole.words) this.stats.sentLooksLikeReply += 1;
+      this.note(
+        `heard ${Math.round(durationMs / 100) / 10} s: ${verdict} overReply=${overReply} words=${near.words}` +
+          ` notInReplyNearby=${near.wrong}/${near.words} (of ${near.replyWords} reply words) notInWholeReply=${whole.wrong}/${whole.words} (of ${whole.replyWords}) replyAt=${ms(this.replyAt.positionMs)}/${ms(this.replyAt.durationMs)}`,
+      );
       this.settle(verdict, text);
     } finally {
       this.deps.deleteClip(uri);
@@ -475,6 +514,60 @@ export class TalkDriver {
   private note(line: string): void {
     this.deps.log?.(`talk ${line}`);
   }
+
+  /** DIAGNOSTIC BUILD: the audio set-up, logged when any of it changes. */
+  private noteAudio(status: TalkStatus): void {
+    const effect = (name: "echoCanceler" | "noiseSuppressor" | "autoGain"): string => {
+      const one = status.effects[name];
+      return !one ? "?" : !one.available ? "absent" : !one.attached ? "not attached" : one.enabled ? "on" : "off";
+    };
+    const line =
+      `audio running=${status.running} setting=${this.deps.config().call ? "phone call" : "standard"} mode=${status.mode} mic=${status.inputDevice || "?"}` +
+      ` stream=[${status.recording ?? "?"}] echoCanceler=${effect("echoCanceler")} noiseSuppressor=${effect("noiseSuppressor")} autoGain=${effect("autoGain")}` +
+      ` replyTo=${status.route ?? "?"} connected=${status.outputs ?? "?"} callDevice=${status.communicationDevice || "none"} phoneSpeaker=${status.phoneSpeaker}` +
+      ` music=${status.music} focus=${status.focus} otherAudio=${status.otherAudio}`;
+    if (line === this.lastAudioLine) return;
+    this.lastAudioLine = line;
+    this.note(line);
+  }
+}
+
+interface TalkStats {
+  utterances: number;
+  /** Utterances that paused a reply. */
+  interruptions: number;
+  guarded: number;
+  tooShort: number;
+  tooFaint: number;
+  /** Verdicts of the utterances that paused a reply, and of the others. */
+  overReply: Partial<Record<TranscriptVerdict, number>>;
+  clear: Partial<Record<TranscriptVerdict, number>>;
+  /** Sent as a message, away from a reply, yet mostly the last reply's own words. */
+  sentLooksLikeReply: number;
+}
+
+function newStats(): TalkStats {
+  return { utterances: 0, interruptions: 0, guarded: 0, tooShort: 0, tooFaint: 0, overReply: {}, clear: {}, sentLooksLikeReply: 0 };
+}
+
+function summary(stats: TalkStats): string {
+  const verdicts = (tally: Partial<Record<TranscriptVerdict, number>>): string =>
+    Object.entries(tally).map(([verdict, count]) => `${verdict}=${count}`).join(",") || "none";
+  return (
+    `utterances=${stats.utterances} pausedAReply=${stats.interruptions} verdictsOverReply=[${verdicts(stats.overReply)}] verdictsOtherwise=[${verdicts(stats.clear)}]` +
+    ` sentThatLooksLikeTheReply=${stats.sentLooksLikeReply} heldBackByGuard=${stats.guarded} tooShort=${stats.tooShort} tooFaint=${stats.tooFaint}`
+  );
+}
+
+function ms(value: number): string {
+  return `${Math.round(value)}ms`;
+}
+
+/** Where an engine event fell relative to the reply. */
+function when(event: { duringPlayback: boolean; replyForMs?: number; sinceReplyMs?: number }): string {
+  if (event.replyForMs !== undefined && event.replyForMs >= 0) return `${ms(event.replyForMs)} into the reply`;
+  if (event.sinceReplyMs !== undefined && event.sinceReplyMs >= 0) return `${ms(event.sinceReplyMs)} after the reply stopped`;
+  return event.duringPlayback ? "during the reply" : "with no reply played yet";
 }
 
 /** Errors carry what the host or the file system said, which can quote what was heard: only their kind is logged. */

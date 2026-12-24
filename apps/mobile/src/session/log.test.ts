@@ -9,7 +9,7 @@ describe("the memory-only diagnostic flight recorder", () => {
   });
 
   it("uses the agreed process-memory bounds", () => {
-    expect(LOG_EVENT_CAPACITY).toBe(1_000);
+    expect(LOG_EVENT_CAPACITY).toBe(3_000);
     expect(LOG_BYTE_CAPACITY).toBe(256 * 1024);
   });
 
