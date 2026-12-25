@@ -82,6 +82,8 @@ export type TalkEvent =
   | { type: "meter"; windowMs: number; playingMs: number; replyForMs: number; sinceReplyMs: number; peak: number; overMs: number; levelDb: number; loudestDb: number }
   /** Speech long enough to open an utterance, held back by the guard after a reply starts or stops. */
   | { type: "ignored"; duringPlayback: boolean; replyForMs: number; sinceReplyMs: number }
+  // DIAGNOSTIC BUILD: the audio lab's results, one line at a time, and what the tester should do now.
+  | { type: "lab"; line?: string; status?: string; done?: boolean }
   /** A button of the talk's notification. "mute" is a toggle. */
   | { type: "action"; action: "mute" | "end" };
 
@@ -102,6 +104,9 @@ export interface NativeTalkModule {
   setRate(rate: number): void;
   release(): void;
   playTone(name: "sent" | "working" | "failed"): void;
+  // DIAGNOSTIC BUILD: the audio lab (hidden panel).
+  labRun?(name: string): void;
+  labStop?(): void;
   addListener(event: "onTalkEvent", listener: (event: TalkEvent) => void): { remove(): void };
 }
 

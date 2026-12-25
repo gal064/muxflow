@@ -42,6 +42,9 @@ class MuxflowTalkModule : Module() {
 
   private var engine: TalkEngine? = null
 
+  /** DIAGNOSTIC BUILD: the audio lab behind the hidden panel. It never runs during a talk. */
+  private var lab: AudioLab? = null
+
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
@@ -123,6 +126,14 @@ class MuxflowTalkModule : Module() {
       Unit
     }
 
+    // DIAGNOSTIC BUILD: runs one of the audio lab's tests. Its results come back as `lab` events.
+    Function("labRun") { name: String ->
+      if (engine?.isRunning == true) throw IllegalStateException("End the talk first.")
+      (lab ?: AudioLab(context.applicationContext, ::emit).also { lab = it }).run(name)
+    }
+
+    Function("labStop") { lab?.stop() ?: Unit }
+
     // The microphone level is for the screen: off it, it would only wake JavaScript eight times a second.
     OnActivityEntersForeground { engine?.levels = true }
 
@@ -131,6 +142,8 @@ class MuxflowTalkModule : Module() {
     OnDestroy {
       TalkService.onAction = null
       TalkService.stop()
+      lab?.stop()
+      lab = null
       engine?.destroy()
       engine = null
     }

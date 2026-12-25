@@ -91,6 +91,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   @Volatile private var path = AudioPath()
   @Volatile private var detection = Detection()
   @Volatile private var running = false
+
+  /** DIAGNOSTIC BUILD: the audio lab does not run while the microphone is Talk's. */
+  val isRunning: Boolean
+    get() = running
   @Volatile private var muted = false
   /** The screen is in front: the microphone level is worth reporting. */
   @Volatile var levels = true

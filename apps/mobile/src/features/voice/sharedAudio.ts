@@ -49,12 +49,7 @@ function createAudio() {
     ...player,
     release: () => {
       player.release();
-      if (!audioHold.held) return;
-      // EXPERIMENT (diagnostic build): iOS only. On Android the hold never goes when a player
-      // does, and asking for it again takes the audio from a reply that has already started:
-      // Android pauses that reply and it never resumes, while the screen still shows it playing.
-      if (Platform.OS === "ios") setTimeout(() => audioHold.refresh(), REFRESH_AFTER_PLAYER_RELEASE_MS);
-      else log("diag hold not re-requested after the player was released (experiment)");
+      if (audioHold.held) setTimeout(() => audioHold.refresh(), REFRESH_AFTER_PLAYER_RELEASE_MS);
     },
   };
   const tones = createExpoTones();
@@ -109,7 +104,7 @@ interface NativeVoiceAudioFocus {
 }
 
 /** Says which build a pasted log came from. */
-const DIAGNOSTIC_BUILD = "0.1.59-rc.2 talk-audio diagnostics";
+const DIAGNOSTIC_BUILD = "0.1.59-rc.3 audio lab";
 
 function nativeVoiceAudio(): NativeVoiceAudioFocus {
   return require("../../../modules/muxflow-ssh").default as NativeVoiceAudioFocus;

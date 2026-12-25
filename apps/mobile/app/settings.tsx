@@ -132,6 +132,15 @@ export default function SettingsScreen() {
           <Text aria-hidden style={styles.chevron}>›</Text>
         </Pressable>
       </Link>
+      {/* DIAGNOSTIC BUILD ONLY (branch diag/talk-exchange): the way into the audio lab. */}
+      {talkNative() !== null ? (
+        <Link href="/debug/audio" asChild>
+          <Pressable accessibilityLabel="Audio lab" accessibilityRole="link" style={styles.settingRow}>
+            <Text {...fixedChromeText} style={[styles.label, styles.settingCopy]}>Audio lab (diagnostic build)</Text>
+            <Text aria-hidden style={styles.chevron}>›</Text>
+          </Pressable>
+        </Link>
+      ) : null}
     </ScrollView>
   );
 }
