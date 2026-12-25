@@ -17,11 +17,13 @@ const TESTS: readonly { id: string; title: string; music: string; time: string }
   { id: "timing", title: "2  Timing", music: "PLAYING", time: "2 min" },
   { id: "routing", title: "3  Routing", music: "PLAYING", time: "2 min" },
   { id: "call", title: "4  Call link", music: "PLAYING", time: "2 min" },
-  { id: "echo", title: "5a Echo (silent)", music: "PAUSED", time: "15 s" },
-  { id: "interrupt", title: "5b Interrupt x5", music: "PAUSED", time: "1 min" },
   { id: "musicSilent", title: "6a Music, silent", music: "PLAYING", time: "3 min" },
   { id: "musicSpeak", title: "6b Music, speak", music: "PLAYING", time: "2 min" },
   { id: "check", title: "7  Quick check", music: "PLAYING", time: "25 s" },
+  { id: "screen", title: "8  Screening NEW", music: "PLAYING", time: "2.5 min" },
+  { id: "echoAssistant", title: "9  Echo: assistant NEW", music: "PAUSED", time: "1 min" },
+  { id: "echoCall", title: "10 Echo: call link NEW", music: "PAUSED", time: "1 min" },
+  { id: "echoMedia", title: "11 Echo: music channel NEW", music: "PAUSED 10 s", time: "1 min" },
 ];
 
 /**

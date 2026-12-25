@@ -29,7 +29,9 @@ export function TalkSurface({ hint, working, fill }: {
   const lastSent = useStore(talkLiveStore, (s) => s.lastSent);
   // Only when another app was playing: "Music paused" over silence would be a lie.
   const music = useStore(talkLiveStore, (s) => (s.status?.otherAudio ? (s.status.music === "paused" ? "Music paused" : "Music is playing") : ""));
-  const { title, detail } = hint !== "" && phase !== "muted" ? { title: hint, detail: hint === "Not connected" ? "What you say is sent when the connection is back." : "" } : copy(phase, working);
+  // TEMPORARY RC 4: on a car's speakers, heard by the phone's own microphone, a voice cannot interrupt a reply.
+  const voiceInterrupt = useStore(talkLiveStore, (s) => s.status?.voiceInterrupt !== false);
+  const { title, detail } = hint !== "" && phase !== "muted" ? { title: hint, detail: hint === "Not connected" ? "What you say is sent when the connection is back." : "" } : copy(phase, working, voiceInterrupt);
   const tap = phase === "speaking" ? "Stops the reply" : phase === "muted" ? "Turns the microphone on" : "Turns the microphone off";
   // A tap meant to stop a reply that lands just after it ended must not mute instead.
   const spokeAt = useRef(0);
@@ -88,7 +90,7 @@ function TalkMeter({ phase }: { phase: TalkPhase }) {
   );
 }
 
-function copy(phase: TalkPhase, working: boolean): { title: string; detail: string } {
+function copy(phase: TalkPhase, working: boolean, voiceInterrupt: boolean): { title: string; detail: string } {
   switch (phase) {
     case "off":
     case "starting":
@@ -101,7 +103,7 @@ function copy(phase: TalkPhase, working: boolean): { title: string; detail: stri
     case "sending":
       return { title: "Sending…", detail: "" };
     case "speaking":
-      return { title: "Agent is talking", detail: "Talk over it to interrupt, or tap to stop it." };
+      return { title: "Agent is talking", detail: voiceInterrupt ? "Talk over it to interrupt, or tap to stop it." : "Tap to stop it. On car speakers a voice cannot interrupt." };
     case "listening":
       return { title: "Listening", detail: working ? "Say more and the agent gets it at once." : "Just talk. Tap here to mute." };
   }

@@ -64,6 +64,12 @@ export interface TalkStatus {
   phoneSpeaker: boolean;
   /** Another app was playing when the engine last looked, while it was not holding it paused. */
   otherAudio: boolean;
+  // TEMPORARY RC 4: a car is connected; what replies play as ("media", "assistant", "call"); the
+  // per-reply call link ("off", "closed", "opening", "up"); and whether a voice can interrupt a reply.
+  car?: boolean;
+  replyAs?: string;
+  link?: string;
+  voiceInterrupt?: boolean;
 }
 
 export type TalkEvent =
@@ -71,17 +77,17 @@ export type TalkEvent =
   /** The detector's answer for the newest frame, a few times a second while the app is in front. */
   | { type: "level"; probability: number }
   // `id` counts utterances: an utterance's end can arrive after the next one's start (its clip is encoded first).
-  | { type: "speechStart"; id: number; duringPlayback: boolean; replyForMs?: number; sinceReplyMs?: number }
+  | { type: "speechStart"; id: number; duringPlayback: boolean; replyForMs?: number; sinceReplyMs?: number; overMusic?: boolean; openDb?: number }
   | { type: "bargeIn"; afterMs: number }
   | { type: "speechEnd"; id: number; uri: string; durationMs: number; speechMs: number; duringPlayback: boolean; peak: number; levelDb?: number }
-  /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop. */
-  | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean }
+  /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop, or (`music`) it stopped when the car's music did. */
+  | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean; music?: boolean; afterPauseMs?: number }
   | { type: "speechFailed"; id: number; duringPlayback: boolean; message: string }
   | { type: "playback"; state: "playing" | "paused" | "stopped" | "finished" | "failed"; source: string; positionMs: number; durationMs: number; outputDevice: string; message: string | null }
   // DIAGNOSTIC BUILD. The detector and the microphone level over `windowMs`; `-1` means "not now" or "never".
   | { type: "meter"; windowMs: number; playingMs: number; replyForMs: number; sinceReplyMs: number; peak: number; overMs: number; levelDb: number; loudestDb: number }
   /** Speech long enough to open an utterance, held back by the guard after a reply starts or stops. */
-  | { type: "ignored"; duringPlayback: boolean; replyForMs: number; sinceReplyMs: number }
+  | { type: "ignored"; duringPlayback: boolean; replyForMs: number; sinceReplyMs: number; screened?: boolean; levelDb?: number }
   // DIAGNOSTIC BUILD: the audio lab's results, one line at a time, and what the tester should do now.
   | { type: "lab"; line?: string; status?: string; done?: boolean }
   /** A button of the talk's notification. "mute" is a toggle. */

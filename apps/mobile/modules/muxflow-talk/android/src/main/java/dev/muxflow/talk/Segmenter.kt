@@ -27,8 +27,11 @@ internal data class Detection(
   val postPlaybackGuardMs: Int = 300,
 )
 
-/** What the reply player is doing, as the detector needs it. */
-internal data class PlaybackView(val playing: Boolean, val playingForMs: Long, val sinceEndMs: Long)
+/**
+ * What the reply player is doing, as the detector needs it. [screened] (TEMPORARY RC 4): the sound
+ * is too quiet to be the user over the car's music, so it opens nothing for now.
+ */
+internal data class PlaybackView(val playing: Boolean, val playingForMs: Long, val sinceEndMs: Long, val screened: Boolean = false)
 
 /**
  * Cuts the microphone stream into utterances, one 32 ms frame at a time. No Android in it.
@@ -145,7 +148,8 @@ internal class Segmenter(private val listener: Listener) {
     if (run * FRAME_MS < needMs) return
     val ignored =
       (playback.playing && playback.playingForMs < config.bargeGuardMs) ||
-        (!playback.playing && playback.sinceEndMs < config.postPlaybackGuardMs)
+        (!playback.playing && playback.sinceEndMs < config.postPlaybackGuardMs) ||
+        (!playback.playing && playback.screened)
     if (ignored) {
       // Once per run. The run is kept, so speech that outlasts the guard still opens.
       if (!ignoredReported) listener.onIgnoredSpeech(playback.playing)

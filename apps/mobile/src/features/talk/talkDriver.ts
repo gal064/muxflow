@@ -295,8 +295,13 @@ export class TalkDriver {
         );
         return;
       case "ignored":
+        if (event.screened) {
+          this.stats.screened += 1;
+          this.note(`speech-like sound under the music screen, music not touched (mic=${event.levelDb === undefined ? "?" : Math.round(event.levelDb)}dB)`);
+          return;
+        }
         this.stats.guarded += 1;
-        this.note(`speech-like sound held back by the guard ${when(event)}`);
+        this.note(`speech-like sound held back by the guard ${when(event)}${event.duringPlayback && live.getState().status?.voiceInterrupt === false ? " (car speakers: a voice cannot interrupt)" : ""}`);
         return;
       default:
         break;
@@ -313,7 +318,7 @@ export class TalkDriver {
         this.clearFlush();
         live.setState({ hearing: true });
         this.stats.utterances += 1;
-        this.note(`utterance #${event.id} began ${when(event)}`);
+        this.note(`utterance #${event.id} began ${when(event)}${event.openDb === undefined ? "" : ` mic=${Math.round(event.openDb)}dB`}${event.overMusic ? " over the car's music: checked once it stops" : ""}`);
         return;
       case "bargeIn":
         this.stats.interruptions += 1;
@@ -324,8 +329,18 @@ export class TalkDriver {
       case "speechDiscarded":
       case "speechFailed": {
         this.heardEnd(event.id);
-        if (event.type === "speechDiscarded" && !event.dropped) this.stats.tooShort += 1;
-        this.note(event.type === "speechFailed" ? "clip failed" : event.dropped ? "utterance dropped" : `too short to be speech (${event.speechMs} ms)`);
+        const withMusic = event.type === "speechDiscarded" && event.music === true;
+        if (withMusic) this.stats.stoppedWithMusic += 1;
+        else if (event.type === "speechDiscarded" && !event.dropped) this.stats.tooShort += 1;
+        this.note(
+          event.type === "speechFailed"
+            ? "clip failed"
+            : withMusic
+              ? `dropped: it stopped when the music did (${event.speechMs} ms of speech, ${Math.round(event.afterPauseMs ?? 0)} ms after the pause)`
+              : event.dropped
+                ? "utterance dropped"
+                : `too short to be speech (${event.speechMs} ms)`,
+        );
         // Through the chain, so it is settled after the clips said before it.
         this.enqueue(async () => this.afterUtterance());
         return;
@@ -525,7 +540,8 @@ export class TalkDriver {
       `audio running=${status.running} setting=${this.deps.config().call ? "phone call" : "standard"} mode=${status.mode} mic=${status.inputDevice || "?"}` +
       ` stream=[${status.recording ?? "?"}] echoCanceler=${effect("echoCanceler")} noiseSuppressor=${effect("noiseSuppressor")} autoGain=${effect("autoGain")}` +
       ` replyTo=${status.route ?? "?"} connected=${status.outputs ?? "?"} callDevice=${status.communicationDevice || "none"} phoneSpeaker=${status.phoneSpeaker}` +
-      ` music=${status.music} focus=${status.focus} otherAudio=${status.otherAudio}`;
+      ` music=${status.music} focus=${status.focus} otherAudio=${status.otherAudio}` +
+      ` car=${status.car ?? "?"} replyAs=${status.replyAs ?? "?"} callLink=${status.link ?? "?"} voiceInterrupt=${status.voiceInterrupt ?? "?"}`;
     if (line === this.lastAudioLine) return;
     this.lastAudioLine = line;
     this.note(line);
@@ -537,6 +553,10 @@ interface TalkStats {
   /** Utterances that paused a reply. */
   interruptions: number;
   guarded: number;
+  /** Too quiet to be the user over the car's music: nothing was paused for them. */
+  screened: number;
+  /** Opened over the car's music and stopped when it did. */
+  stoppedWithMusic: number;
   tooShort: number;
   tooFaint: number;
   /** Verdicts of the utterances that paused a reply, and of the others. */
@@ -547,7 +567,7 @@ interface TalkStats {
 }
 
 function newStats(): TalkStats {
-  return { utterances: 0, interruptions: 0, guarded: 0, tooShort: 0, tooFaint: 0, overReply: {}, clear: {}, sentLooksLikeReply: 0 };
+  return { utterances: 0, interruptions: 0, guarded: 0, screened: 0, stoppedWithMusic: 0, tooShort: 0, tooFaint: 0, overReply: {}, clear: {}, sentLooksLikeReply: 0 };
 }
 
 function summary(stats: TalkStats): string {
@@ -555,7 +575,7 @@ function summary(stats: TalkStats): string {
     Object.entries(tally).map(([verdict, count]) => `${verdict}=${count}`).join(",") || "none";
   return (
     `utterances=${stats.utterances} pausedAReply=${stats.interruptions} verdictsOverReply=[${verdicts(stats.overReply)}] verdictsOtherwise=[${verdicts(stats.clear)}]` +
-    ` sentThatLooksLikeTheReply=${stats.sentLooksLikeReply} heldBackByGuard=${stats.guarded} tooShort=${stats.tooShort} tooFaint=${stats.tooFaint}`
+    ` sentThatLooksLikeTheReply=${stats.sentLooksLikeReply} heldBackByGuard=${stats.guarded} underMusicScreen=${stats.screened} stoppedWithMusic=${stats.stoppedWithMusic} tooShort=${stats.tooShort} tooFaint=${stats.tooFaint}`
   );
 }
 
