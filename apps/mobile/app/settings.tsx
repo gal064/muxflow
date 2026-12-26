@@ -105,8 +105,8 @@ export default function SettingsScreen() {
         </View>
       ) : null}
       {talkNative() !== null ? (
-        <View style={styles.settingRow}>
-          <View style={styles.settingCopy}>
+        <View style={[styles.settingRow, styles.settingStack]}>
+          <View style={styles.stackCopy}>
             <Text {...fixedChromeText} style={styles.label}>Talk audio</Text>
             <Text style={styles.help}>Auto: in a car, each reply uses the car's call link, so you can interrupt by voice. Standard never uses the link. Phone call is for cars and headsets that only carry calls.</Text>
           </View>
@@ -187,6 +187,9 @@ const styles = StyleSheet.create({
   sectionHeading: { color: colors.chromeDim, fontSize: typeScale.meta, fontWeight: "600", letterSpacing: 0.5, paddingHorizontal: 16, paddingTop: 16, textTransform: "uppercase" },
   settingRow: { alignItems: "center", borderTopColor: colors.chromeBorder, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: "row", gap: 16, marginHorizontal: 16, paddingVertical: 16 },
   settingCopy: { flex: 1, gap: 4 },
+  // Three choices and three sentences do not fit side by side: the choices go under the copy.
+  settingStack: { alignItems: "flex-start", flexDirection: "column", gap: 12 },
+  stackCopy: { gap: 4 },
   label: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle, fontWeight: "600" },
   input: {
     backgroundColor: colors.chromeRaised,
