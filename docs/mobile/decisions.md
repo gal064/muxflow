@@ -1620,9 +1620,9 @@ the protocol or on the desktop.
   normal audio mode with replies on media volume, so Bluetooth stays on its
   music profile. The test phone (Pixel 9a) cancelled the reply's echo this way
   as well as in communication mode. Settings → Talk audio → Phone call uses
-  communication mode, for cars and headsets that only carry calls; with a
-  Bluetooth call device its link is opened for each reply and closed after it,
-  so music plays in between.
+  communication mode for the whole talk, for cars and headsets that only carry
+  calls, so a headset's microphone is the one that listens. In a car with a
+  call link it uses the link for each reply instead, as Auto does (below).
 - **In a car (Android Auto), 2026-12-26.** Measured on one car and one phone
   (Pixel 9a), over five test builds:
   - The car's music channel stays silent for 2 to 4 s after music stops, and a
@@ -1641,9 +1641,13 @@ the protocol or on the desktop.
   the link: in a car replies and tones play as assistant audio, a voice cannot
   interrupt a reply (a tap does, and the screen says so), and speech is
   ignored for 0.9 s after a reply for its echo. Auto falls back to this when
-  the car has no call link or it does not come up in 3 s. **Phone call**
-  always uses call audio. A car is known by media going to Android Auto's
-  capture path (`TYPE_REMOTE_SUBMIX`).
+  the car has no call link or it does not come up in 3 s. A car is known by
+  media going to Android Auto's capture path (`TYPE_REMOTE_SUBMIX`), which
+  Android 13 and later can be asked about: on older phones none of this
+  applies. A screen recording with sound looks the same and is treated as a
+  car. Not handled yet: when the user speaks while a reply waits for the link,
+  the reply still plays once they finish, although their message supersedes
+  it; a voice or a tap stops it.
 - **Music in a car is screened by loudness** (`MusicScreen.kt`). The detector
   takes sung words for speech; each would pause the music and could be sent.
   While music plays and the phone's own microphone listens in a car, a sound

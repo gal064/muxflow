@@ -1958,6 +1958,25 @@ describe("VoiceController pausing other audio", () => {
     expect(h.audioHold.calls).toHaveLength(2);
   });
 
+  it("per take (Android): a take still on its way does not keep it once the screen is left", async () => {
+    const h = harness("agent-a", "%3", 0, 0, undefined, true);
+    let answer: (() => void) | undefined;
+    h.connection.answer(Operation.VOICE_TRANSCRIBE, () => new Promise((resolve) => { answer = () => resolve(transcriptResponse("list the files")); }));
+    h.controller.focus();
+    await settle();
+    h.controller.beginUtterance();
+    await settle();
+    const landing = h.controller.endUtterance();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.controller.blur();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+    answer?.();
+    await landing;
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
   it("per take (Android): a canceled take gives it back", async () => {
     const h = harness("agent-a", "%3", 0, 0, undefined, true);
     h.controller.focus();

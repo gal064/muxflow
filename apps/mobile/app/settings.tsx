@@ -108,7 +108,7 @@ export default function SettingsScreen() {
         <View style={styles.settingRow}>
           <View style={styles.settingCopy}>
             <Text {...fixedChromeText} style={styles.label}>Talk audio</Text>
-            <Text style={styles.help}>Auto: in a car, each reply uses the car's call link, so you can interrupt by voice. Standard never uses it. Phone call always does.</Text>
+            <Text style={styles.help}>Auto: in a car, each reply uses the car's call link, so you can interrupt by voice. Standard never uses the link. Phone call is for cars and headsets that only carry calls.</Text>
           </View>
           <View style={styles.sizeOptions}>
             {([["auto", "Auto"], ["standard", "Standard"], ["call", "Phone call"]] as const).map(([audio, name]) => (

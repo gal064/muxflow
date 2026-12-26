@@ -111,7 +111,7 @@ function heldTones(tones: VoiceTones, audioHold: { readonly held: boolean }): Vo
 }
 
 interface NativeVoiceAudioFocus {
-  /** Synchronous on Android, so the pause is taken before a reply that starts right after it. */
+  /** Synchronous on Android, so the pause is taken before the microphone opens for the take. */
   holdVoiceAudioFocus(): boolean | Promise<boolean>;
   releaseVoiceAudioFocus(): void | Promise<void>;
 }

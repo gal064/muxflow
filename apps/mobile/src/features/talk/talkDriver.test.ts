@@ -510,7 +510,40 @@ describe("TalkDriver", () => {
   });
 });
 
+describe("talkConfig", () => {
+  it("maps the Talk audio setting to the engine's audio path", () => {
+    expect(talkConfig("auto")).toMatchObject({ call: false, carLink: true });
+    expect(talkConfig("standard")).toMatchObject({ call: false, carLink: false });
+    expect(talkConfig("call")).toMatchObject({ call: true, carLink: false });
+  });
+});
+
+describe("TalkDriver's log of the audio path", () => {
+  it("says the path when it changes, without a Bluetooth device's name", () => {
+    const made = fakeEngine();
+    const lines: string[] = [];
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true, log: (line) => lines.push(line) });
+    driver.attach(Symbol("owner"), fakeTarget([]).target);
+    const car = { ...status(true), car: true, replyAs: "call", link: "up", voiceInterrupt: true, inputDevice: "Bluetooth call (Somebody's Car)" } as TalkEvent;
+    made.emit(car);
+    made.emit(car);
+    const audio = lines.filter((line) => line.startsWith("talk audio "));
+    expect(audio).toEqual(["talk audio car=true replyAs=call link=up voiceInterrupt=true mic=Bluetooth call mode=normal"]);
+  });
+});
+
 describe("TalkDriver's player with no talk on", () => {
+  it("reports a reply that could not play as over, not as still playing", () => {
+    const made = fakeEngine();
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true });
+    const heard: Array<[boolean, boolean]> = [];
+    driver.player.onStatus((state) => heard.push([state.playing, state.finished]));
+    driver.player.load("file:///reply.mp3");
+    driver.player.play();
+    made.emit({ type: "playback", state: "failed", source: "file:///reply.mp3", positionMs: 0, durationMs: 0, outputDevice: "", message: "the phone's audio is in use" });
+    expect(heard).toEqual([[false, true]]);
+  });
+
   it("reports a reply's progress, so voice mode can play a car's replies on the engine", () => {
     const made = fakeEngine();
     const live = createTalkLiveStore();

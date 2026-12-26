@@ -52,8 +52,9 @@ private enum class Music { PLAYING, QUIET, PAUSED }
  * phone's own speaker it plays quietly in between, because at full volume it hides the user's voice
  * from the microphone.
  *
- * In a car (Android Auto) the phone's own microphone hears the car's speakers as loud as the user,
- * and the car's music channel stays silent for a few seconds after music stops. So there:
+ * In a car (Android Auto, Android 13 and later) the phone's own microphone hears the car's speakers
+ * as loud as the user, and the car's music channel stays silent for a few seconds after music
+ * stops. So there:
  *  - With a Bluetooth call link ([AudioPath.carLink], or phone-call audio), each reply plays over
  *    the link, which is opened for it and closed after it. The microphone is the car's while it
  *    plays, and a voice can interrupt it.
@@ -149,7 +150,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   @Volatile private var carRoute = false
   /** The open microphone is a Bluetooth call link's, not the phone's own. */
   @Volatile private var micOnCall = false
-  /** Phone-call audio with a Bluetooth call device: the link is opened for each reply. */
+  /** In a car with a Bluetooth call device: the link is opened for each reply. */
   @Volatile private var perExchange = false
   /** The link was asked for; [linkUp] once Android says it is the call device. */
   @Volatile private var linkRaised = false
@@ -247,7 +248,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   fun stop() {
     epoch += 1
     synchronized(lock) { stopLocked() }
-    playerHandler.post { suspendPlayer(report = true) }
+    playerHandler.post {
+      suspendPlayer(report = true)
+      // A reply that was being started as the session stopped may have raised the link behind it.
+      lowerLink(report = false)
+      syncMusic()
+    }
     emitStatus()
   }
 
@@ -405,8 +411,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     return devices.firstOrNull { it.type in CALL_LINK_TYPES }
   }
 
-  /** Replies go over a Bluetooth call link, one reply at a time, when there is one: on phone-call audio, and in a car unless standard audio was chosen for it. */
-  private fun wantsLink(car: Boolean): Boolean = path.call || (path.carLink && car)
+  /**
+   * In a car, replies go over its Bluetooth call link, one reply at a time, when there is one,
+   * unless standard audio was chosen. Away from a car phone-call audio is a call for the whole
+   * talk, so a headset's microphone is the one that listens.
+   */
+  private fun wantsLink(car: Boolean): Boolean = car && (path.call || path.carLink)
 
   private fun replyUsage(): Int =
     when {
@@ -477,18 +487,22 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
             playerHandler.postDelayed(this, 100)
             return
           }
-          linkUp = true
-          // The microphone moves to the link before the reply starts.
-          reopenMic = true
+          synchronized(lock) {
+            // A session stopped or started again meanwhile has let the link go.
+            if (!startPending || !linkRaised) return
+            linkUp = true
+            // The microphone moves to the link before the reply starts.
+            reopenMic = true
+          }
           emitStatus()
           playerHandler.postDelayed(linkStart, LINK_MIC_SETTLE_MS)
           return
         }
         if (SystemClock.elapsedRealtime() >= linkDeadline) {
-          startPending = false
           linkGaveUp = true
           lowerLink(report = true)
-          startNow()
+          // Without the link, and still never over the user.
+          playerHandler.post(linkStart)
           return
         }
         playerHandler.postDelayed(this, LINK_POLL_MS)
@@ -527,7 +541,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       playerHandler.postDelayed(linkSync, LINK_LINGER_MS)
       return
     }
-    if (now - linkIdleSince < LINK_LINGER_MS) return
+    val idleMs = now - linkIdleSince
+    if (idleMs < LINK_LINGER_MS) {
+      playerHandler.removeCallbacks(linkSync)
+      playerHandler.postDelayed(linkSync, LINK_LINGER_MS - idleMs)
+      return
+    }
     lowerLink(report = true)
   }
 
@@ -652,6 +671,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       // Gone for good (the user started something else): the request is no longer held. It is not
       // taken straight back for the moments after a reply; the next turn asks again.
       if (!comesBack) {
+        // A reply that was waiting for a moment's loss to end waits no longer.
+        pausedForFocus = false
         synchronized(lock) {
           if (music == Music.PAUSED) music = Music.PLAYING
           musicBackAt = 0
@@ -729,8 +750,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
           record.release()
           opened = null
           record = openRecord()
-          // A sound that began on the other microphone does not carry over: it may be the music's tail.
-          if (!segmenter.inSpeech) {
+          // Onto the link, a sound that began on the phone's microphone does not carry over: it may
+          // be the music's tail. Back from it, one does: it is the user answering the reply, held
+          // back so far by the guard after it, and its first words are theirs.
+          if (linkUp && !segmenter.inSpeech) {
             segmenter.reset()
             detector.reset()
           }
@@ -1079,7 +1102,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       emitPlayback("failed", "nothing is loaded")
       return
     }
-    // Phone-call audio with a Bluetooth call device: the link comes up first, and this runs again.
+    // In a car with a Bluetooth call device: the link comes up first, and this runs again.
     if (sessionApplied && perExchange && !linkUp && !linkGaveUp) {
       raiseLink()
       return

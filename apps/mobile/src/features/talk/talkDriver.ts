@@ -348,7 +348,8 @@ export class TalkDriver {
       positionMs: Math.round(event.positionMs),
       durationMs: Math.round(event.durationMs),
       playing: event.state === "playing",
-      finished: event.state === "finished",
+      // One that could not play is over too: its owner must not go on showing it as playing.
+      finished: event.state === "finished" || event.state === "failed",
     };
     for (const listener of this.playerListeners) listener(status);
   }
@@ -481,7 +482,9 @@ export class TalkDriver {
 
   /** Where the talk's audio goes, logged when it changes: a pasted log then says which path a reply took. */
   private noteAudio(status: TalkStatus): void {
-    const line = `audio car=${status.car} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${status.inputDevice || "?"} mode=${status.mode}`;
+    // The kind of microphone only: a Bluetooth device's name stays out of a log that can leave the phone.
+    const mic = status.inputDevice.replace(/ \(.*\)$/, "") || "?";
+    const line = `audio car=${status.car} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${mic} mode=${status.mode}`;
     if (!status.running || line === this.audioLine) return;
     this.audioLine = line;
     this.note(line);

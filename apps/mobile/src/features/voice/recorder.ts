@@ -190,7 +190,8 @@ function restorePlaybackRoute(recorder: AudioRecorder | undefined, bluetoothSele
  * Voice mode pauses other apps' audio (music, podcasts) instead of ducking it
  * under the voice: iOS interrupts them when the session activates, Android
  * asks for transient focus. The audio hold (`audioHold.ts`) keeps the pause
- * between turns and gives it back when voice mode is left.
+ * between turns on iOS, and for each take on Android, where expo-audio asks
+ * for none while it records.
  */
 const INTERRUPTION_MODE = "doNotMix";
 

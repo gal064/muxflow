@@ -9,7 +9,8 @@
  * - `standard`: the media path everywhere. In a car replies play as assistant
  *   audio and only a tap interrupts them.
  * - `call`: phone-call audio (call volume, Bluetooth's call profile), for cars
- *   and headsets that only carry calls.
+ *   and headsets that only carry calls. In a car it uses the link per reply,
+ *   as `auto` does; elsewhere the whole talk is a call.
  */
 export type TalkAudio = "auto" | "standard" | "call";
 

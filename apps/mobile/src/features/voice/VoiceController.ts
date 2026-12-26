@@ -53,9 +53,9 @@ export interface VoiceControllerOptions {
   audioHold?: VoiceAudioHold;
   /**
    * Android: other apps are paused only for each take, from the press until
-   * the take has landed or failed, and play in between; a reply pauses them
-   * itself while it plays. Otherwise (iOS) they stay paused for as long as the
-   * session is in use.
+   * the take has landed or failed (or its screen is left), and play in
+   * between; a reply pauses them itself while it plays. Otherwise (iOS) they
+   * stay paused for as long as the session is in use.
    */
   audioHoldPerTake?: boolean;
   /** Initial reply playback speed; `setPlaybackRate` follows the preference afterwards. */
@@ -1401,6 +1401,7 @@ export class VoiceController {
    * With `audioHoldPerTake` it is paused for each take instead: from the press,
    * so music never plays into the recording (or over a headset in call mode),
    * until the take has landed or failed, so its tone is not said over music.
+   * A take still on its way when the session stops being in use does not keep it.
    */
   private syncAudioHold(): void {
     const listening = this.options.recorderCoordinator.isListeningFor(this.recorderOwner);
@@ -1408,7 +1409,7 @@ export class VoiceController {
     // Not during a talk: its engine pauses other apps for each turn, not for the whole of it.
     const inUse = !this.disposed && !this.talking && this.focused && (!inBackground || this.screenOffTimer !== undefined);
     const want = this.options.audioHoldPerTake === true
-      ? listening || this.takeLanding
+      ? listening || (this.takeLanding && inUse)
       // A prepare still running activates the iOS session when it lands, so the hold waits for it.
       : inUse || this.arming !== undefined || listening;
     if (want === this.holdingAudio) return;
