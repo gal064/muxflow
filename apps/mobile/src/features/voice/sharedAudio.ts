@@ -104,7 +104,7 @@ interface NativeVoiceAudioFocus {
 }
 
 /** Says which build a pasted log came from. */
-const DIAGNOSTIC_BUILD = "0.1.59-rc.4 talk trial + audio lab";
+const DIAGNOSTIC_BUILD = "0.1.59-rc.5 talk trial + audio lab";
 
 function nativeVoiceAudio(): NativeVoiceAudioFocus {
   return require("../../../modules/muxflow-ssh").default as NativeVoiceAudioFocus;

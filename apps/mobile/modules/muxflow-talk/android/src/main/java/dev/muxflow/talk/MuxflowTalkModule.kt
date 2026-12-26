@@ -11,6 +11,9 @@ import expo.modules.kotlin.records.Record
 class TalkConfig : Record {
   @Field var call: Boolean = false
 
+  // TEMPORARY RC 5: in a car, open the call link for each reply even on standard audio.
+  @Field var carLink: Boolean = false
+
   @Field var threshold: Double = 0.5
   @Field var startMs: Int = 200
   @Field var endSilenceMs: Int = 1300
@@ -22,7 +25,7 @@ class TalkConfig : Record {
   @Field var playbackThresholdBoost: Double = 0.15
   @Field var postPlaybackGuardMs: Int = 300
 
-  internal fun path() = AudioPath(call)
+  internal fun path() = AudioPath(call, carLink)
 
   internal fun detection() =
     Detection(threshold.toFloat(), startMs, endSilenceMs, preRollMs, minUtteranceMs, maxUtteranceMs, bargeMinMs, bargeGuardMs, playbackThresholdBoost.toFloat(), postPlaybackGuardMs)

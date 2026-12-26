@@ -90,6 +90,10 @@ internal class Segmenter(private val listener: Listener) {
   val inSpeech: Boolean
     get() = open
 
+  /** A stretch of speech-like frames is under way that has not opened an utterance (yet). Capture thread only. */
+  val running: Boolean
+    get() = run > 0
+
   /**
    * Drops a half-heard utterance and the pre-roll: the stream stopped, or was muted. An utterance
    * that was open is reported as discarded, so whoever was told it began is told it is over.

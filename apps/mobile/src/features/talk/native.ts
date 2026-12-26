@@ -6,6 +6,8 @@
 export interface TalkConfig {
   /** Phone-call audio (call volume, Bluetooth's call profile) instead of the standard media path. */
   call: boolean;
+  /** TEMPORARY RC 5: in a car, each reply goes over the car's call link even on standard audio, so a voice can interrupt it. */
+  carLink: boolean;
   threshold: number;
   startMs: number;
   endSilenceMs: number;
@@ -25,9 +27,10 @@ export interface TalkConfig {
  * interrupt it, and the reply's first second is not interruptible (echo
  * cancellers leak at the onset).
  */
-export function talkConfig(call: boolean): TalkConfig {
+export function talkConfig(call: boolean, carLink = false): TalkConfig {
   return {
     call,
+    carLink,
     threshold: 0.6,
     startMs: 250,
     endSilenceMs: 1300,
@@ -77,17 +80,17 @@ export type TalkEvent =
   /** The detector's answer for the newest frame, a few times a second while the app is in front. */
   | { type: "level"; probability: number }
   // `id` counts utterances: an utterance's end can arrive after the next one's start (its clip is encoded first).
-  | { type: "speechStart"; id: number; duringPlayback: boolean; replyForMs?: number; sinceReplyMs?: number; overMusic?: boolean; openDb?: number }
+  | { type: "speechStart"; id: number; duringPlayback: boolean; replyForMs?: number; sinceReplyMs?: number; overMusic?: boolean; openDb?: number; backgroundDb?: number | null }
   | { type: "bargeIn"; afterMs: number }
   | { type: "speechEnd"; id: number; uri: string; durationMs: number; speechMs: number; duringPlayback: boolean; peak: number; levelDb?: number }
-  /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop, or (`music`) it stopped when the car's music did. */
-  | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean; music?: boolean; afterPauseMs?: number }
+  /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop. */
+  | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean }
   | { type: "speechFailed"; id: number; duringPlayback: boolean; message: string }
   | { type: "playback"; state: "playing" | "paused" | "stopped" | "finished" | "failed"; source: string; positionMs: number; durationMs: number; outputDevice: string; message: string | null }
   // DIAGNOSTIC BUILD. The detector and the microphone level over `windowMs`; `-1` means "not now" or "never".
   | { type: "meter"; windowMs: number; playingMs: number; replyForMs: number; sinceReplyMs: number; peak: number; overMs: number; levelDb: number; loudestDb: number }
   /** Speech long enough to open an utterance, held back by the guard after a reply starts or stops. */
-  | { type: "ignored"; duringPlayback: boolean; replyForMs: number; sinceReplyMs: number; screened?: boolean; levelDb?: number }
+  | { type: "ignored"; duringPlayback: boolean; replyForMs: number; sinceReplyMs: number; screened?: boolean; levelDb?: number; backgroundDb?: number | null }
   // DIAGNOSTIC BUILD: the audio lab's results, one line at a time, and what the tester should do now.
   | { type: "lab"; line?: string; status?: string; done?: boolean }
   /** A button of the talk's notification. "mute" is a toggle. */

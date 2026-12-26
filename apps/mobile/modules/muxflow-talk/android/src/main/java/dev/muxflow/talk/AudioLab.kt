@@ -976,7 +976,8 @@ internal class AudioLab(private val context: Context, private val emit: (Map<Str
     }
     tally("today (250 ms of speech)") { it.speechFrames * FRAME_MS >= 250 }
     for (floor in listOf(-34f, -31f, -28f, -25f, -22f)) tally("loudest quarter second at ${floor.roundToInt()} dB or more") { it.speechFrames * FRAME_MS >= 250 && it.loudestDb >= floor }
-    for (margin in listOf(3f, 6f, 9f)) tally("${margin.roundToInt()} dB or more over the 3 s before it") { it.speechFrames * FRAME_MS >= 250 && it.loudestDb - it.backgroundDb >= margin }
+    tally("RC 5's screen: -20 dB or more and 12 dB or more over the 3 s before it") { it.speechFrames * FRAME_MS >= 250 && it.loudestDb >= -20f && it.loudestDb - it.backgroundDb >= 12f }
+    for (margin in listOf(3f, 6f, 9f, 12f, 15f)) tally("${margin.roundToInt()} dB or more over the 3 s before it") { it.speechFrames * FRAME_MS >= 250 && it.loudestDb - it.backgroundDb >= margin }
     for (length in listOf(400, 600, 800)) tally("$length ms of speech") { it.speechFrames * FRAME_MS >= length }
     for (sure in listOf(0.85f, 0.95f)) tally("detector at $sure or more at some point") { it.speechFrames * FRAME_MS >= 250 && it.peak >= sure }
   }

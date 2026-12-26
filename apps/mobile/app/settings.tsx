@@ -19,6 +19,9 @@ export default function SettingsScreen() {
   const voiceKeepAwake = useStore(prefsStore, (state) => state.voiceKeepAwake);
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
   const talkCallAudio = useStore(prefsStore, (state) => state.talkCallAudio);
+  const talkCarStandard = useStore(prefsStore, (state) => state.talkCarStandard);
+  // TEMPORARY RC 5: "Auto" opens a car's call link for each reply; "Standard" never does.
+  const talkAudio = talkCallAudio ? "Phone call" : talkCarStandard ? "Standard" : "Auto";
   const connected = useSession((state) => state.connection.state === "connected");
   const agentMode = useSession((state) => state.agentMode);
   const connectedHostId = useSession((state) => (state.connection.state === "connected" ? state.connection.host?.id : undefined));
@@ -108,17 +111,20 @@ export default function SettingsScreen() {
         <View style={styles.settingRow}>
           <View style={styles.settingCopy}>
             <Text {...fixedChromeText} style={styles.label}>Talk audio</Text>
-            <Text style={styles.help}>Phone call is for cars that only carry calls. Music may stop for the whole talk.</Text>
+            <Text style={styles.help}>Auto: in a car, each reply uses the car's call link, so you can interrupt by voice. Standard never uses it. Phone call always does.</Text>
           </View>
           <View style={styles.sizeOptions}>
-            {([[false, "Standard"], [true, "Phone call"]] as const).map(([call, name]) => (
+            {(["Auto", "Standard", "Phone call"] as const).map((name) => (
               <Pressable
                 accessibilityLabel={`Talk audio: ${name}`}
                 accessibilityRole="button"
-                accessibilityState={{ selected: call === talkCallAudio }}
+                accessibilityState={{ selected: name === talkAudio }}
                 key={name}
-                onPress={() => prefsStore.getState().setTalkCallAudio(call)}
-                style={[styles.sizeOption, styles.audioOption, call === talkCallAudio && styles.sizeOptionSelected]}
+                onPress={() => {
+                  if (name !== "Phone call") prefsStore.getState().setTalkCarStandard(name === "Standard");
+                  prefsStore.getState().setTalkCallAudio(name === "Phone call");
+                }}
+                style={[styles.sizeOption, styles.audioOption, name === talkAudio && styles.sizeOptionSelected]}
               >
                 <Text {...fixedChromeText} style={styles.audioLabel}>{name}</Text>
               </Pressable>
