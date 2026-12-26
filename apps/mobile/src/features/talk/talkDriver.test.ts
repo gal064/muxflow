@@ -81,12 +81,12 @@ function setup(transcripts: (string | Error)[] = []) {
 }
 
 const status = (running: boolean, error: string | null = null): TalkEvent => ({
-  type: "status", running, error, mode: "normal", modeReasserted: 0, music: "playing", focus: "none", effects: {}, inputDevice: "phone mic", phoneSpeaker: true, otherAudio: false, car: false, replyAs: "media", link: "off", voiceInterrupt: true,
+  type: "status", running, error, mode: "normal", music: "playing", inputDevice: "phone mic", otherAudio: false, car: false, replyAs: "media", link: "off", voiceInterrupt: true,
 });
 // One utterance at a time unless a test numbers them itself.
 const speechStart = (duringPlayback = false, id = 1): TalkEvent => ({ type: "speechStart", id, duringPlayback });
 const speechEnd = (uri: string, duringPlayback = false, id = 1): TalkEvent => ({ type: "speechEnd", id, uri, durationMs: 2000, speechMs: 1500, duringPlayback, peak: 0.9 });
-const playback = (state: "playing" | "paused" | "stopped" | "finished", source = "file:///reply.mp3"): TalkEvent => ({ type: "playback", state, source, positionMs: 500, durationMs: 4000, outputDevice: "phone speaker", message: null });
+const playback = (state: "playing" | "paused" | "stopped" | "finished", source = "file:///reply.mp3"): TalkEvent => ({ type: "playback", state, source, positionMs: 500, durationMs: 4000, message: null });
 
 /** Lets the driver's clip chain and its awaits run. */
 async function settle(): Promise<void> {
@@ -519,12 +519,12 @@ describe("talkConfig", () => {
 });
 
 describe("TalkDriver's log of the audio path", () => {
-  it("says the path when it changes, without a Bluetooth device's name", () => {
+  it("says the path when it changes", () => {
     const made = fakeEngine();
     const lines: string[] = [];
     const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true, log: (line) => lines.push(line) });
     driver.attach(Symbol("owner"), fakeTarget([]).target);
-    const car = { ...status(true), car: true, replyAs: "call", link: "up", voiceInterrupt: true, inputDevice: "Bluetooth call (Somebody's Car)" } as TalkEvent;
+    const car = { ...status(true), car: true, replyAs: "call", link: "up", voiceInterrupt: true, inputDevice: "Bluetooth call" } as TalkEvent;
     made.emit(car);
     made.emit(car);
     const audio = lines.filter((line) => line.startsWith("talk audio "));
@@ -540,7 +540,7 @@ describe("TalkDriver's player with no talk on", () => {
     driver.player.onStatus((state) => heard.push([state.playing, state.finished]));
     driver.player.load("file:///reply.mp3");
     driver.player.play();
-    made.emit({ type: "playback", state: "failed", source: "file:///reply.mp3", positionMs: 0, durationMs: 0, outputDevice: "", message: "the phone's audio is in use" });
+    made.emit({ type: "playback", state: "failed", source: "file:///reply.mp3", positionMs: 0, durationMs: 0, message: "the phone's audio is in use" });
     expect(heard).toEqual([[false, true]]);
   });
 
@@ -553,7 +553,7 @@ describe("TalkDriver's player with no talk on", () => {
     driver.player.load("file:///reply.mp3");
     driver.player.play();
     expect(made.calls).toEqual(["load:file:///reply.mp3", "setRate:1", "play"]);
-    made.emit({ type: "playback", state: "finished", source: "file:///reply.mp3", positionMs: 900, durationMs: 900, outputDevice: "", message: null });
+    made.emit({ type: "playback", state: "finished", source: "file:///reply.mp3", positionMs: 900, durationMs: 900, message: null });
     expect(heard).toEqual([true]);
   });
 });

@@ -66,16 +66,10 @@ export interface TalkStatus {
   error: string | null;
   /** "normal", "communication", or what else the phone is in. */
   mode: string;
-  /** Times the engine had to put the phone back in communication mode. */
-  modeReasserted: number;
   /** What other apps' audio is asked to do now. */
   music: "playing" | "quiet" | "paused";
-  /** "none", "held", "quiet", "refused", "lost", "lost for a moment". */
-  focus: string;
-  effects: Partial<Record<"echoCanceler" | "noiseSuppressor" | "autoGain", { available: boolean; enabled: boolean; attached: boolean }>>;
+  /** The kind of microphone in use ("phone mic", "Bluetooth call"), never a device's name. */
   inputDevice: string;
-  /** Replies come out of the phone's own speaker. */
-  phoneSpeaker: boolean;
   /** Another app was playing when the engine last looked, while it was not holding it paused. */
   otherAudio: boolean;
   /** Media goes to a car (Android Auto). */
@@ -99,7 +93,7 @@ export type TalkEvent =
   /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop. */
   | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean }
   | { type: "speechFailed"; id: number; duringPlayback: boolean; message: string }
-  | { type: "playback"; state: "playing" | "paused" | "stopped" | "finished" | "failed"; source: string; positionMs: number; durationMs: number; outputDevice: string; message: string | null }
+  | { type: "playback"; state: "playing" | "paused" | "stopped" | "finished" | "failed"; source: string; positionMs: number; durationMs: number; message: string | null }
   /** A button of the talk's notification. "mute" is a toggle. */
   | { type: "action"; action: "mute" | "end" };
 

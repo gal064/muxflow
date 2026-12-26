@@ -191,13 +191,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   @Volatile private var phoneSpeaker = true
   /** Another app was playing when last looked, while this one was not holding it paused. */
   @Volatile private var otherAudio = false
-  @Volatile private var focusState = "none"
-  @Volatile private var modeReasserted = 0
+  /** A phone call has the phone's audio, and the pause request waits in Android's queue behind it. */
+  @Volatile private var pauseWaits = false
   @Volatile private var error: String? = null
   private var echoCanceler: AcousticEchoCanceler? = null
   private var noiseSuppressor: NoiseSuppressor? = null
   private var autoGain: AutomaticGainControl? = null
-  @Volatile private var effects: Map<String, Any?> = emptyMap()
   @Volatile private var inputDevice = ""
 
   private val deviceCallback =
@@ -218,7 +217,6 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       this.path = path
       this.detection = detection
       error = null
-      modeReasserted = 0
       applySession()
       running = true
       val token = Any()
@@ -302,12 +300,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     audioManager.registerAudioDeviceCallback(deviceCallback, playerHandler)
     phoneSpeaker = onPhoneSpeaker()
     otherAudio = audioManager.isMusicActive && !playing
-    pauseFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, ::onPauseFocusChange)
+    pauseFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, ::onPauseFocusChange, waits = true)
     quietFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, ::onQuietFocusChange)
     music = Music.PLAYING
     musicBackAt = 0
     hearing = false
-    focusState = "none"
+    pauseWaits = false
   }
 
   private fun restoreSession() {
@@ -321,7 +319,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     quietFocus = null
     music = Music.PLAYING
     hearing = false
-    focusState = "none"
+    pauseWaits = false
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice() else legacySpeakerphone(false)
     // Normal withdraws this app's request and nothing else: a phone call that began meanwhile keeps its own mode.
     audioManager.mode = AudioManager.MODE_NORMAL
@@ -379,10 +377,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         quietFocus?.let(audioManager::abandonAudioFocusRequest)
         carRoute = car
         perExchange = exchange
-        pauseFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, ::onPauseFocusChange)
+        pauseFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, ::onPauseFocusChange, waits = true)
         quietFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, ::onQuietFocusChange)
         music = Music.PLAYING
-        focusState = "none"
+        pauseWaits = false
         audioManager.mode = if (path.call && !perExchange) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
       }
       runCatching { applyRoute() }
@@ -466,11 +464,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       startNow()
       return
     }
+    // Other apps pause now: the link takes about a second.
+    syncMusic(aboutToPlay = true)
+    if (waitsForCall()) return
     startPending = true
     linkIdleSince = 0
     playerHandler.removeCallbacks(linkSync)
-    // Other apps pause now: the link takes about a second.
-    syncMusic(aboutToPlay = true)
     linkDevice = device
     linkRaised = true
     linkDeadline = SystemClock.elapsedRealtime() + LINK_LIMIT_MS
@@ -569,11 +568,16 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     if (report) emitStatus()
   }
 
-  private fun focusRequest(gain: Int, onChange: (Int) -> Unit): AudioFocusRequest {
+  /** [waits]: during a phone call Android keeps the request and grants it when the call ends, where it would refuse it. */
+  private fun focusRequest(gain: Int, onChange: (Int) -> Unit, waits: Boolean = false): AudioFocusRequest {
     // Asked as a call whenever a talk's replies are a call's, with the link up or not yet.
     val usage = if (sessionApplied && (path.call || perExchange)) AudioAttributes.USAGE_VOICE_COMMUNICATION else replyUsage()
     val attributes = AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    return AudioFocusRequest.Builder(gain).setAudioAttributes(attributes).setOnAudioFocusChangeListener(onChange, playerHandler).build()
+    return AudioFocusRequest.Builder(gain)
+      .setAudioAttributes(attributes)
+      .setAcceptsDelayedFocusGain(waits)
+      .setOnAudioFocusChangeListener(onChange, playerHandler)
+      .build()
   }
 
   // ---- other apps' audio (player thread) ---------------------------------------------
@@ -611,18 +615,19 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         Music.PAUSED -> {
           musicPausedAt = now
           // Taken before the quiet request goes, so the music never comes up to full volume between the two.
-          focusState = if (audioManager.requestAudioFocus(pause) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) "held" else "refused"
+          pauseWaits = audioManager.requestAudioFocus(pause) == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
           audioManager.abandonAudioFocusRequest(quiet)
         }
         Music.QUIET -> {
           // Given back first: Android tells a paused app to come back only when the request above it goes.
           audioManager.abandonAudioFocusRequest(pause)
-          focusState = if (audioManager.requestAudioFocus(quiet) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) "quiet" else "refused"
+          pauseWaits = false
+          audioManager.requestAudioFocus(quiet)
         }
         Music.PLAYING -> {
           audioManager.abandonAudioFocusRequest(pause)
           audioManager.abandonAudioFocusRequest(quiet)
-          focusState = "none"
+          pauseWaits = false
         }
       }
       music = want
@@ -655,13 +660,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   private fun onPauseFocusChange(change: Int) {
     if (change == AudioManager.AUDIOFOCUS_GAIN) {
-      focusState = "held"
+      pauseWaits = false
       // The call or the navigation prompt is over. Not over the user, if they began to speak meanwhile.
       if (pausedForFocus && !segmenter.inSpeech) startNow()
       pausedForFocus = false
     } else {
       val comesBack = change != AudioManager.AUDIOFOCUS_LOSS
-      focusState = if (comesBack) "lost for a moment" else "lost"
       // Something else has the phone's audio (a call, a navigation prompt): a reply does not talk over it.
       if (playing) {
         pauseNow("paused")
@@ -677,6 +681,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       if (!comesBack) {
         // A reply that was waiting for a moment's loss to end waits no longer.
         pausedForFocus = false
+        pauseWaits = false
         synchronized(lock) {
           if (music == Music.PAUSED) music = Music.PLAYING
           musicBackAt = 0
@@ -847,7 +852,6 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     } else if (((path.call && !perExchange) || linkRaised) && mode != AudioManager.MODE_IN_COMMUNICATION) {
       audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
       runCatching { applyRoute() }
-      modeReasserted += 1
       changed = true
     }
     val device = deviceLabel(record.routedDevice)
@@ -869,24 +873,13 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   }
 
   private fun attachEffects(session: Int) {
-    val report = HashMap<String, Any?>()
-    fun describe(name: String, available: Boolean, enabled: Boolean?) {
-      report[name] = mapOf("available" to available, "enabled" to (enabled ?: false), "attached" to (enabled != null))
-    }
-    val echoAvailable = AcousticEchoCanceler.isAvailable()
-    echoCanceler = if (echoAvailable) runCatching { AcousticEchoCanceler.create(session) }.getOrNull() else null
+    echoCanceler = if (AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(session) }.getOrNull() else null
     echoCanceler?.let { runCatching { it.enabled = true } }
-    describe("echoCanceler", echoAvailable, echoCanceler?.enabled)
-    val noiseAvailable = NoiseSuppressor.isAvailable()
-    noiseSuppressor = if (noiseAvailable) runCatching { NoiseSuppressor.create(session) }.getOrNull() else null
+    noiseSuppressor = if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(session) }.getOrNull() else null
     noiseSuppressor?.let { runCatching { it.enabled = true } }
-    describe("noiseSuppressor", noiseAvailable, noiseSuppressor?.enabled)
-    val gainAvailable = AutomaticGainControl.isAvailable()
-    autoGain = if (gainAvailable) runCatching { AutomaticGainControl.create(session) }.getOrNull() else null
+    autoGain = if (AutomaticGainControl.isAvailable()) runCatching { AutomaticGainControl.create(session) }.getOrNull() else null
     // Automatic gain raises the room's noise, and the reply's echo with it, between words.
     autoGain?.let { runCatching { it.enabled = false } }
-    describe("autoGain", gainAvailable, autoGain?.enabled)
-    effects = report
   }
 
   private fun releaseEffects() {
@@ -967,8 +960,6 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     musicBackIn(MUSIC_BACK_AFTER_REPLY_MS)
     emit(mapOf("type" to "speechDiscarded", "id" to utterance, "speechMs" to speechMs, "duringPlayback" to duringPlayback, "dropped" to dropped))
   }
-
-  override fun onIgnoredSpeech(duringPlayback: Boolean) = Unit
 
   // ---- reply player ---------------------------------------------------------------
 
@@ -1098,6 +1089,17 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     resumeAt = if (duration > 0 && position >= duration - 200) 0 else position
   }
 
+  /**
+   * A phone call has the phone's audio: a talk's reply does not start over it. It waits, and
+   * [onPauseFocusChange] starts it when Android says the call is over.
+   */
+  private fun waitsForCall(): Boolean {
+    if (!sessionApplied || !pauseWaits) return false
+    pausedForFocus = true
+    emitPlayback("paused")
+    return true
+  }
+
   private fun startNow() {
     if (playing) return
     pausedForFocus = false
@@ -1120,6 +1122,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     try {
       // Other apps pause before the first word, not after it.
       syncMusic(aboutToPlay = true)
+      if (waitsForCall()) return
       if (!sessionApplied && soloFocus == null) {
         // Voice mode's reply, and a phone call has the phone's audio: it does not talk over it.
         emitPlayback("failed", "the phone's audio is in use")
@@ -1211,7 +1214,6 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         "source" to (playerSource ?: ""),
         "positionMs" to (if (state == "finished") duration else position).toDouble(),
         "durationMs" to max(0, duration).toDouble(),
-        "outputDevice" to (current?.let { runCatching { deviceLabel(it.routedDevice) }.getOrDefault("") } ?: ""),
         "message" to message,
       ),
     )
@@ -1234,12 +1236,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         "running" to running,
         "error" to error,
         "mode" to mode,
-        "modeReasserted" to modeReasserted,
         "music" to music.name.lowercase(),
-        "focus" to focusState,
-        "effects" to effects,
         "inputDevice" to inputDevice,
-        "phoneSpeaker" to phoneSpeaker,
         "otherAudio" to otherAudio,
         "car" to carRoute,
         "replyAs" to
@@ -1256,23 +1254,21 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   private fun deviceLabel(device: AudioDeviceInfo?): String {
     if (device == null) return ""
-    val kind =
-      when (device.type) {
-        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "phone speaker"
-        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "phone mic"
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired headset"
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired headphones"
-        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB audio"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth call"
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth music"
-        AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE headset"
-        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE speaker"
-        AudioDeviceInfo.TYPE_TELEPHONY -> "telephony"
-        else -> "device ${device.type}"
-      }
-    val name = device.productName?.toString().orEmpty()
-    return if (name.isNotEmpty() && name != Build.MODEL && kind.startsWith("Bluetooth")) "$kind ($name)" else kind
+    // The kind only: a Bluetooth device's name stays on the phone.
+    return when (device.type) {
+      AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+      AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "phone speaker"
+      AudioDeviceInfo.TYPE_BUILTIN_MIC -> "phone mic"
+      AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired headset"
+      AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired headphones"
+      AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB audio"
+      AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth call"
+      AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth music"
+      AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE headset"
+      AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE speaker"
+      AudioDeviceInfo.TYPE_TELEPHONY -> "telephony"
+      else -> "device ${device.type}"
+    }
   }
 
 }

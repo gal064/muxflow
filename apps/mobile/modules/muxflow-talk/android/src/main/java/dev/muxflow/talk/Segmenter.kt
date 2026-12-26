@@ -54,9 +54,6 @@ internal class Segmenter(private val listener: Listener) {
 
     /** An utterance came to nothing: too short to be speech, or ([dropped]) cut off by a mute or a restart. */
     fun onSpeechDiscarded(speechMs: Int, duringPlayback: Boolean, dropped: Boolean)
-
-    /** Speech would have opened an utterance but was ignored (a guard after the reply started or stopped). */
-    fun onIgnoredSpeech(duringPlayback: Boolean)
   }
 
   companion object {
@@ -76,7 +73,6 @@ internal class Segmenter(private val listener: Listener) {
   private val preRoll = ArrayDeque<ShortArray>()
   private var run = 0
   private var dip = 0
-  private var ignoredReported = false
   private var lastPlaying = false
 
   @Volatile private var open = false
@@ -103,7 +99,6 @@ internal class Segmenter(private val listener: Listener) {
     preRoll.clear()
     run = 0
     dip = 0
-    ignoredReported = false
     open = false
     clip = ShortArray(0)
     clipSamples = 0
@@ -118,7 +113,6 @@ internal class Segmenter(private val listener: Listener) {
       lastPlaying = playback.playing
       run = 0
       dip = 0
-      ignoredReported = false
     }
     val startThreshold = min(MAX_THRESHOLD, config.threshold + if (playback.playing) config.playbackThresholdBoost else 0f)
     if (open) {
@@ -142,7 +136,6 @@ internal class Segmenter(private val listener: Listener) {
       if (run == 0 || dip > MAX_DIP_FRAMES) {
         run = 0
         dip = 0
-        ignoredReported = false
       }
       return
     }
@@ -154,12 +147,8 @@ internal class Segmenter(private val listener: Listener) {
       (playback.playing && playback.playingForMs < config.bargeGuardMs) ||
         (!playback.playing && playback.sinceEndMs < config.postPlaybackGuardMs) ||
         (!playback.playing && playback.screened)
-    if (ignored) {
-      // Once per run. The run is kept, so speech that outlasts the guard still opens.
-      if (!ignoredReported) listener.onIgnoredSpeech(playback.playing)
-      ignoredReported = true
-      return
-    }
+    // The run is kept, so speech that outlasts the guard still opens.
+    if (ignored) return
     open(playback.playing)
   }
 
@@ -177,7 +166,6 @@ internal class Segmenter(private val listener: Listener) {
     silenceFrames = 0
     run = 0
     dip = 0
-    ignoredReported = false
     listener.onSpeechStart(duringPlayback)
     if (duringPlayback) listener.onBargeIn()
   }
