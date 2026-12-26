@@ -104,8 +104,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     const val LINK_POLL_MS = 40L
     /** The microphone is opened again on the link before the reply starts. */
     const val LINK_MIC_SETTLE_MS = 200L
-    /** The link stays this long after a reply, for one that follows at once. */
-    const val LINK_LINGER_MS = 700L
+    /**
+     * The link stays this long after a reply: for a reply that follows at once, and past the guard
+     * after it ([CAR_POST_REPLY_GUARD_MS]), so that a prompt answer opens its utterance, and keeps
+     * the link, before the microphone would move back under it.
+     */
+    const val LINK_LINGER_MS = 1_500L
     const val MIC_CHECK_EVERY_FRAMES = 8
     val CALL_LINK_TYPES = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
   }
