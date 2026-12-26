@@ -39,7 +39,7 @@ class FakeAudioHold implements VoiceAudioHold {
   release() { this.holders -= 1; this.calls.push(`release${this.probe()}`); }
 }
 
-function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHoldMs = 0, backgroundTimer?: BackgroundTimer) {
+function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHoldMs = 0, backgroundTimer?: BackgroundTimer, audioHoldPerTake = false) {
   const haptics = new FakeHaptics();
   const tones = new FakeTones();
   const store = createVoiceStore();
@@ -85,6 +85,7 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     haptics,
     tones,
     audioHold,
+    audioHoldPerTake,
     toast: (message) => toasts.push(message),
     log: (line) => logs.push(line),
     now: () => Date.now(),
@@ -1930,6 +1931,41 @@ describe("VoiceController pausing other audio", () => {
 
     h.controller.blur();
     await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("per take (Android): leaves other audio alone on focus, and holds from the press until the take has landed", async () => {
+    const h = harness("agent-a", "%3", 0, 0, undefined, true);
+    h.controller.focus();
+    await settle();
+    expect(h.audioHold.calls).toEqual([]);
+
+    h.audioHold.probe = () => ` recording=${h.recorder.recording}`;
+    h.controller.beginUtterance();
+    // Taken at the press, before the microphone opens.
+    expect(h.audioHold.calls).toEqual(["acquire recording=false"]);
+    await settle();
+    h.audioHold.probe = () => ` tones=${h.tones.calls.join(",")}`;
+    await h.controller.endUtterance();
+    // Given back once the transcript was sent and its tone asked for, not when the recorder stopped.
+    expect(h.audioHold.calls).toEqual(["acquire recording=false", "release tones=sent"]);
+
+    // A reply pauses other audio itself while it plays: the hold is not taken for it, or kept for the screen.
+    h.controller.onVoiceReply(reply("agent-a", "Done."));
+    expect(h.player.playing).toBe(true);
+    h.controller.blur();
+    await settle();
+    expect(h.audioHold.calls).toHaveLength(2);
+  });
+
+  it("per take (Android): a canceled take gives it back", async () => {
+    const h = harness("agent-a", "%3", 0, 0, undefined, true);
+    h.controller.focus();
+    await settle();
+    h.controller.beginUtterance();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+    await h.controller.cancelUtterance();
     expect(h.audioHold.calls).toEqual(["acquire", "release"]);
   });
 

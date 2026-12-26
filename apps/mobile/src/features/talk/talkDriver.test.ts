@@ -28,6 +28,7 @@ function fakeEngine() {
     setRate: record("setRate"),
     release: record("release"),
     playTone: record("playTone"),
+    carAudio: () => false,
     addListener: (_event, next) => {
       listener = next;
       return { remove: () => { listener = undefined; } };
@@ -66,7 +67,7 @@ function setup(transcripts: (string | Error)[] = []) {
   const actions: string[] = [];
   const driver = new TalkDriver({
     engine: () => native.engine,
-    config: () => talkConfig(false),
+    config: () => talkConfig("auto"),
     live,
     timer: () => jsBackgroundTimer,
     readClip: async () => new Uint8Array([1, 2, 3]),
@@ -80,7 +81,7 @@ function setup(transcripts: (string | Error)[] = []) {
 }
 
 const status = (running: boolean, error: string | null = null): TalkEvent => ({
-  type: "status", running, error, mode: "normal", modeReasserted: 0, music: "playing", focus: "none", effects: {}, inputDevice: "phone mic", phoneSpeaker: true, otherAudio: false,
+  type: "status", running, error, mode: "normal", modeReasserted: 0, music: "playing", focus: "none", effects: {}, inputDevice: "phone mic", phoneSpeaker: true, otherAudio: false, car: false, replyAs: "media", link: "off", voiceInterrupt: true,
 });
 // One utterance at a time unless a test numbers them itself.
 const speechStart = (duringPlayback = false, id = 1): TalkEvent => ({ type: "speechStart", id, duringPlayback });
@@ -114,7 +115,7 @@ describe("TalkDriver", () => {
   it("says why when the microphone is refused, and starts nothing", async () => {
     const native = fakeEngine();
     const live = createTalkLiveStore();
-    const driver = new TalkDriver({ engine: () => native.engine, config: () => talkConfig(false), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => false });
+    const driver = new TalkDriver({ engine: () => native.engine, config: () => talkConfig("auto"), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => false });
     driver.attach(Symbol("refused"), fakeTarget([]).target);
     await settle();
     expect(native.calls).not.toContain("start");
@@ -506,5 +507,20 @@ describe("TalkDriver", () => {
     made.driver.setMuted(true);
     expect(made.calls.at(-1)).toBe("setMuted:true");
     expect(talkPhase(made.live.getState())).toBe("muted");
+  });
+});
+
+describe("TalkDriver's player with no talk on", () => {
+  it("reports a reply's progress, so voice mode can play a car's replies on the engine", () => {
+    const made = fakeEngine();
+    const live = createTalkLiveStore();
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true });
+    const heard: boolean[] = [];
+    driver.player.onStatus((status) => heard.push(status.finished));
+    driver.player.load("file:///reply.mp3");
+    driver.player.play();
+    expect(made.calls).toEqual(["load:file:///reply.mp3", "setRate:1", "play"]);
+    made.emit({ type: "playback", state: "finished", source: "file:///reply.mp3", positionMs: 900, durationMs: 900, outputDevice: "", message: null });
+    expect(heard).toEqual([true]);
   });
 });

@@ -220,7 +220,7 @@ class MuxflowSshModule : Module() {
       power?.isInteractive == false || keyguard?.isKeyguardLocked == true
     }
 
-    // Synchronous, so the pause is taken before a reply that starts playing right after it.
+    // Synchronous, so the pause is taken before the microphone opens for the take.
     Function("holdVoiceAudioFocus") {
       val focus = voiceAudioFocus ?: VoiceAudioFocus(context.getSystemService(AudioManager::class.java)).also { voiceAudioFocus = it }
       focus.hold()

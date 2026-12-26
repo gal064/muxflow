@@ -1,9 +1,9 @@
 // Voice mode's audio ports while a talk is on: each hands to the app's own
 // implementation (expo-audio) when no talk is on and to talk mode's engine
-// when one is, so a controller made before the talk follows it.
+// when one is, so a controller made before the talk follows it. In a car the
+// engine plays voice mode's replies with no talk on as well.
 
 import type { VoicePlayer, VoiceRecorder } from "../voice/audioPorts";
-import type { VoiceTones } from "../voice/tones";
 
 export function switchingPlayer(app: VoicePlayer, talk: VoicePlayer, talkOn: () => boolean): VoicePlayer {
   const now = (): VoicePlayer => (talkOn() ? talk : app);
@@ -32,6 +32,31 @@ export function switchingPlayer(app: VoicePlayer, talk: VoicePlayer, talkOn: () 
 }
 
 /**
+ * As `switchingPlayer`, and with no talk on a reply loaded while `car()` also
+ * plays on the engine. Android Auto's music channel stays silent for a few
+ * seconds after music stops, and a reply's start is what stops the music, so
+ * the app's player (media audio) is not heard there; the engine plays a car's
+ * replies as assistant audio. Decided as each reply is loaded, so a reply
+ * stays on the player it began on.
+ */
+export function carAwarePlayer(app: VoicePlayer, talk: VoicePlayer, talkOn: () => boolean, car: () => boolean): VoicePlayer {
+  let carReply = false;
+  const routed = switchingPlayer(app, talk, () => talkOn() || carReply);
+  return {
+    ...routed,
+    load: (uri) => {
+      const next = !talkOn() && car();
+      if (next !== carReply) {
+        // The reply the other player holds is over. A talk's player is the talk's to let go.
+        if (!talkOn()) routed.release();
+        carReply = next;
+      }
+      routed.load(uri);
+    },
+  };
+}
+
+/**
  * During a talk the engine has the microphone, so hold-to-talk's recorder
  * does nothing: preparing it would take the microphone back and set the
  * phone's audio mode under the engine.
@@ -50,13 +75,4 @@ export function switchingRecorder(app: VoiceRecorder, talkOn: () => boolean): Vo
     },
     state: () => (talkOn() ? "unprepared" : app.state?.() ?? "unprepared"),
   };
-}
-
-/** During a talk the tones play on the engine's audio path. */
-export function switchingTones(app: VoiceTones, talk: (name: keyof VoiceTones) => void, talkOn: () => boolean): VoiceTones {
-  const play = (name: keyof VoiceTones) => () => {
-    if (talkOn()) talk(name);
-    else app[name]();
-  };
-  return { sent: play("sent"), working: play("working"), failed: play("failed") };
 }

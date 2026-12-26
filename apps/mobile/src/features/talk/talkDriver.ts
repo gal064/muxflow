@@ -112,6 +112,8 @@ export class TalkDriver {
   /** Where the reply is, for telling its echo: only what it said just before an interruption can be heard back. */
   private replyAt = { positionMs: 0, durationMs: 0 };
   private rate = 1;
+  /** The audio set-up last logged, so the log says when it changes. */
+  private audioLine = "";
   private readonly playerListeners = new Set<(status: PlayerStatus) => void>();
 
   constructor(private readonly deps: TalkDriverDeps) {}
@@ -122,6 +124,7 @@ export class TalkDriver {
     this.target = target;
     this.generation += 1;
     this.resetTurn();
+    this.audioLine = "";
     this.listen();
     this.deps.live.setState({ ...IDLE, attached: true });
     void this.startEngine(this.generation);
@@ -167,12 +170,15 @@ export class TalkDriver {
 
   /**
    * The reply player voice mode uses while a talk is on: the engine's, so a
-   * reply plays on the talk's audio path and speech can interrupt it.
+   * reply plays on the talk's audio path and speech can interrupt it. Voice
+   * mode also plays a car's replies on it with no talk on (`sharedAudio.ts`).
    */
   readonly player: VoicePlayer = {
     load: (uri) => {
       this.pendingPlay = false;
       this.replyPaused = false;
+      // Without a talk nothing else has asked for the engine's events yet.
+      this.listen();
       this.deps.engine()?.load(uri);
     },
     play: () => {
@@ -254,7 +260,7 @@ export class TalkDriver {
       this.deps.live.setState({ error: "Talk could not start." });
       return;
     }
-    this.note(`listening call=${this.deps.config().call}`);
+    this.note(`listening call=${this.deps.config().call} carLink=${this.deps.config().carLink}`);
   }
 
   /** Public for tests, which feed it the engine's events. */
@@ -266,6 +272,7 @@ export class TalkDriver {
         if (this.owner === undefined) return;
         live.setState({ status: event, running: event.running, error: event.error ?? live.getState().error });
         if (event.error) this.note("microphone failed");
+        this.noteAudio(event);
         // Running: a reply held for the start waits no longer.
         this.playHeld();
         return;
@@ -470,6 +477,14 @@ export class TalkDriver {
     this.hearing = false;
     this.replyPaused = false;
     this.pendingPlay = false;
+  }
+
+  /** Where the talk's audio goes, logged when it changes: a pasted log then says which path a reply took. */
+  private noteAudio(status: TalkStatus): void {
+    const line = `audio car=${status.car} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${status.inputDevice || "?"} mode=${status.mode}`;
+    if (!status.running || line === this.audioLine) return;
+    this.audioLine = line;
+    this.note(line);
   }
 
   private note(line: string): void {

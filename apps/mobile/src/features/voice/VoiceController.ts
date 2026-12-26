@@ -49,8 +49,15 @@ export interface VoiceControllerOptions {
   haptics?: VoiceHaptics;
   /** Short tones for the same steps, all but the press (a sound there would be recorded). */
   tones?: VoiceTones;
-  /** Pauses other apps' audio while this session is in use (`syncAudioHold`). */
+  /** Pauses other apps' audio while this session is in use, or for each take (`syncAudioHold`). */
   audioHold?: VoiceAudioHold;
+  /**
+   * Android: other apps are paused only for each take, from the press until
+   * the take has landed or failed, and play in between; a reply pauses them
+   * itself while it plays. Otherwise (iOS) they stay paused for as long as the
+   * session is in use.
+   */
+  audioHoldPerTake?: boolean;
   /** Initial reply playback speed; `setPlaybackRate` follows the preference afterwards. */
   playbackRate?: number;
   /** Initial autoplay preference; `setAutoPlay` follows it afterwards. */
@@ -210,6 +217,8 @@ export class VoiceController {
   private workingAckedFor: string | undefined;
   /** This controller holds `audioHold`. */
   private holdingAudio = false;
+  /** A released take of the recorder is on its way: with `audioHoldPerTake` the hold stays until it lands. */
+  private takeLanding = false;
   /**
    * A talk is on with this pane (features/talk): the session is in use whatever
    * screen or app is in front, its replies always play, and the microphone is
@@ -601,11 +610,14 @@ export class VoiceController {
         resolve();
       });
     });
+    this.takeLanding = true;
     this.submission = Promise.race([this.submitUtterance(take), expired.then(() => this.expire(take))]).finally(() => {
       if (deadline !== undefined) this.backgroundTimer.clear(deadline);
       this.submission = undefined;
       take.route?.end?.();
       endKeepAlive?.();
+      this.takeLanding = false;
+      this.syncAudioHold();
     });
     return this.submission;
   }
@@ -1385,13 +1397,20 @@ export class VoiceController {
    * focused and in front (or playing with the phone off), or its take is still
    * recording or arming. A take on its way after that does not keep it, and neither does
    * iOS `inactive` (Control Center) undo it.
+   *
+   * With `audioHoldPerTake` it is paused for each take instead: from the press,
+   * so music never plays into the recording (or over a headset in call mode),
+   * until the take has landed or failed, so its tone is not said over music.
    */
   private syncAudioHold(): void {
+    const listening = this.options.recorderCoordinator.isListeningFor(this.recorderOwner);
     const inBackground = this.options.appInBackground?.() === true;
     // Not during a talk: its engine pauses other apps for each turn, not for the whole of it.
     const inUse = !this.disposed && !this.talking && this.focused && (!inBackground || this.screenOffTimer !== undefined);
-    // A prepare still running activates the iOS session when it lands, so the hold waits for it.
-    const want = inUse || this.arming !== undefined || this.options.recorderCoordinator.isListeningFor(this.recorderOwner);
+    const want = this.options.audioHoldPerTake === true
+      ? listening || this.takeLanding
+      // A prepare still running activates the iOS session when it lands, so the hold waits for it.
+      : inUse || this.arming !== undefined || listening;
     if (want === this.holdingAudio) return;
     this.holdingAudio = want;
     this.log(`audio.${want ? "hold" : "release"}`);

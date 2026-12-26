@@ -5,13 +5,12 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 
 /**
- * Pauses other apps' audio (music, podcasts) while voice mode is in use, and lets it resume after.
+ * Pauses other apps' audio (music, podcasts) for a voice mode take, and lets it resume after.
  *
  * expo-audio requests focus only while one of its players plays, and never for the recorder, so on
- * its own a take is recorded over music and music comes back between replies. This request is held
- * for the whole of voice mode instead. A reply or tone that requests focus on top of it takes focus
- * from it for a moment; when that player gives focus back, Android returns it here, so the other app
- * stays paused until [release].
+ * its own a take is recorded over music, and with a Bluetooth headset's microphone that music is
+ * heard at call quality meanwhile. This request is held from the press until the take has landed.
+ * Between takes other apps play: a reply pauses them itself for as long as it plays.
  */
 internal class VoiceAudioFocus(private val audioManager: AudioManager) {
   private val request =
@@ -23,8 +22,7 @@ internal class VoiceAudioFocus(private val audioManager: AudioManager) {
           .build(),
       )
       // Nothing to do on a loss. A transient one comes back by itself. After a permanent one (the
-      // user started music again) the request is gone until voice mode is next used: replies still
-      // pause that music while they play, and it resumes after each.
+      // user started music again) the request is gone until the next take asks again.
       .setOnAudioFocusChangeListener {}
       .build()
 

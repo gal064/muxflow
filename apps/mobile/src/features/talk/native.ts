@@ -2,10 +2,27 @@
 // it. Android only. Types here mirror `TalkConfig` and the `onTalkEvent`
 // payloads in `TalkEngine.kt`.
 
-/** What the engine is told. `call` is the audio path: changing it restarts the microphone. */
+/**
+ * Where a talk's replies play (Settings → Talk audio).
+ * - `auto`: the phone's media path; in a car with a Bluetooth call link, each
+ *   reply goes over that link, so a voice can interrupt it.
+ * - `standard`: the media path everywhere. In a car replies play as assistant
+ *   audio and only a tap interrupts them.
+ * - `call`: phone-call audio (call volume, Bluetooth's call profile), for cars
+ *   and headsets that only carry calls.
+ */
+export type TalkAudio = "auto" | "standard" | "call";
+
+export function isTalkAudio(value: unknown): value is TalkAudio {
+  return value === "auto" || value === "standard" || value === "call";
+}
+
+/** What the engine is told. `call` and `carLink` are the audio path: changing either restarts the microphone. */
 export interface TalkConfig {
   /** Phone-call audio (call volume, Bluetooth's call profile) instead of the standard media path. */
   call: boolean;
+  /** In a car, each reply goes over the car's call link although `call` is false. */
+  carLink: boolean;
   threshold: number;
   startMs: number;
   endSilenceMs: number;
@@ -25,9 +42,10 @@ export interface TalkConfig {
  * interrupt it, and the reply's first second is not interruptible (echo
  * cancellers leak at the onset).
  */
-export function talkConfig(call: boolean): TalkConfig {
+export function talkConfig(audio: TalkAudio): TalkConfig {
   return {
-    call,
+    call: audio === "call",
+    carLink: audio === "auto",
     threshold: 0.6,
     startMs: 250,
     endSilenceMs: 1300,
@@ -59,6 +77,14 @@ export interface TalkStatus {
   phoneSpeaker: boolean;
   /** Another app was playing when the engine last looked, while it was not holding it paused. */
   otherAudio: boolean;
+  /** Media goes to a car (Android Auto). */
+  car: boolean;
+  /** What a reply would play as now. */
+  replyAs: "media" | "assistant" | "call";
+  /** The call link opened for each reply: "off" when replies do not use one. */
+  link: "off" | "closed" | "opening" | "up";
+  /** False in a car on the phone's own microphone, which hears the reply as loud as the user: only a tap interrupts. */
+  voiceInterrupt: boolean;
 }
 
 export type TalkEvent =
@@ -93,6 +119,8 @@ export interface NativeTalkModule {
   setRate(rate: number): void;
   release(): void;
   playTone(name: "sent" | "working" | "failed"): void;
+  /** Media goes to a car now (Android Auto). */
+  carAudio(): boolean;
   addListener(event: "onTalkEvent", listener: (event: TalkEvent) => void): { remove(): void };
 }
 

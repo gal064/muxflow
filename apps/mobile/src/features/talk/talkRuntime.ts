@@ -45,7 +45,7 @@ export function onTalkAction(handler: (action: "mute" | "end") => void): void {
 
 export const talkDriver = new TalkDriver({
   engine: talkNative,
-  config: () => talkConfig(prefsStore.getState().talkCallAudio),
+  config: () => talkConfig(prefsStore.getState().talkAudio),
   live: talkLiveStore,
   timer: backgroundTimer,
   readClip: (uri) => {
@@ -74,9 +74,9 @@ export const talkDriver = new TalkDriver({
   log,
 });
 
-let callAudio = prefsStore.getState().talkCallAudio;
+let audio = prefsStore.getState().talkAudio;
 prefsStore.subscribe((state) => {
-  if (state.talkCallAudio === callAudio) return;
-  callAudio = state.talkCallAudio;
+  if (state.talkAudio === audio) return;
+  audio = state.talkAudio;
   talkDriver.configChanged();
 });

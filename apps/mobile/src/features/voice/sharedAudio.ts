@@ -2,11 +2,11 @@
 // the first voice surface renders (§2c: nothing audio-related loads before
 // that). The Voice screen and a chat in voice mode share it.
 
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { log } from "../../session/log";
-import { talkNative } from "../talk/native";
-import { switchingPlayer, switchingRecorder, switchingTones } from "../talk/talkPorts";
+import { talkNative, type NativeTalkModule } from "../talk/native";
+import { carAwarePlayer, switchingRecorder } from "../talk/talkPorts";
 import { talkActive, talkDriver, talkStore } from "../talk/talkRuntime";
 import { createAudioHold, type AudioHoldDriver } from "./audioHold";
 import { createExpoFiles } from "./files";
@@ -15,8 +15,13 @@ import { createExpoPlayer } from "./player";
 import { createExpoRecorder } from "./recorder";
 import { createExpoTones, type VoiceTones } from "./tones";
 
-/** Long enough for the longest tone (165 ms) to finish before other audio comes back. */
-const RELEASE_GRACE_MS = 400;
+/**
+ * Long enough for the longest tone (165 ms) to finish before other audio comes
+ * back. Android pauses other audio for each take (`audioHoldPerTake`), and a
+ * Bluetooth headset is given a second to leave call mode after a recording:
+ * music that came back sooner would play at call quality.
+ */
+const RELEASE_GRACE_MS = Platform.OS === "android" ? 1_000 : 400;
 /**
  * iOS: expo-audio turns the session off 100 ms after a player is removed when
  * no other player keeps it, which lets other audio resume while a replaced
@@ -50,19 +55,11 @@ function createAudio() {
       if (audioHold.held) setTimeout(() => audioHold.refresh(), REFRESH_AFTER_PLAYER_RELEASE_MS);
     },
   };
-  const tones = createExpoTones();
-  // A tone after voice mode was left (a take that landed late) would pause other audio again for a moment.
-  const heldTones: VoiceTones = {
-    sent: () => {
-      if (audioHold.held) tones.sent();
-    },
-    working: () => {
-      if (audioHold.held) tones.working();
-    },
-    failed: () => {
-      if (audioHold.held) tones.failed();
-    },
-  };
+  // Android: talk mode's engine plays the tones, with or without a talk. Its tones take no pause of
+  // their own, so one that sounds after a take's pause was given back does not stop the music
+  // again, and in a car they play as assistant audio, which is heard there (`carAwarePlayer`).
+  const engine = talkNative();
+  const tones = engine ? engineTones(engine) : heldTones(createExpoTones(), audioHold);
   const recorder = createExpoRecorder(log);
   // A talk (features/talk) has the microphone and plays the replies on its own engine. Starting or
   // ending one hands both over: the side being left lets go at once, and the ports below follow.
@@ -84,11 +81,32 @@ function createAudio() {
   });
   return {
     recorder: switchingRecorder(recorder, talkActive),
-    player: switchingPlayer(heldPlayer, talkDriver.player, talkActive),
+    player: carAwarePlayer(heldPlayer, talkDriver.player, talkActive, () => engine?.carAudio() === true),
     files: createExpoFiles(),
     haptics: createExpoHaptics(),
-    tones: switchingTones(heldTones, (name) => talkNative()?.playTone(name), talkActive),
+    tones,
     audioHold,
+    // iOS keeps other audio paused for as long as voice mode is in use: its recorder takes the audio session when it arms.
+    audioHoldPerTake: Platform.OS === "android",
+  };
+}
+
+function engineTones(engine: NativeTalkModule): VoiceTones {
+  return { sent: () => engine.playTone("sent"), working: () => engine.playTone("working"), failed: () => engine.playTone("failed") };
+}
+
+/** iOS: a tone after voice mode was left (a take that landed late) would pause other audio again for a moment. */
+function heldTones(tones: VoiceTones, audioHold: { readonly held: boolean }): VoiceTones {
+  return {
+    sent: () => {
+      if (audioHold.held) tones.sent();
+    },
+    working: () => {
+      if (audioHold.held) tones.working();
+    },
+    failed: () => {
+      if (audioHold.held) tones.failed();
+    },
   };
 }
 
@@ -100,8 +118,9 @@ interface NativeVoiceAudioFocus {
 
 /**
  * The pause itself is native (`muxflow-ssh`): iOS holds the app's audio
- * session active, Android holds transient audio focus. expo-audio gives the
- * pause back after every reply and takes none for the recorder on Android.
+ * session active for as long as voice mode is in use; Android holds transient
+ * audio focus for each take, since expo-audio takes none for the recorder
+ * there. A reply pauses other audio itself while it plays.
  */
 function nativeAudioFocus(): AudioHoldDriver {
   const native = require("../../../modules/muxflow-ssh").default as NativeVoiceAudioFocus;
