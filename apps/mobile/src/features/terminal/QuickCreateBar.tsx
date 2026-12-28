@@ -16,7 +16,7 @@ import { defaultDirectoryOf, findHost, hostsStore } from "../../store/hostsStore
 import { prefsStore } from "../../store/prefsStore";
 import { sessionStore } from "../../store/sessionStore";
 import { useSession } from "../../ui/hooks";
-import { colors, fixedChromeText, metrics, radii, typeScale } from "../../ui/tokens";
+import { colors, fixedChromeText, metrics, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { isConnectionScopeCurrent, MissingAgentCommandError, openInRandom, RANDOM_WORKSPACE, type CreateWindowKind } from "./createWindow";
 import { waitForPane } from "./WorkspaceActionsSheet";
 
@@ -26,6 +26,7 @@ const NEW_PANE_TOPOLOGY_WAIT_MS = 3_000;
 const inFlight = createStore<{ creating: CreateWindowKind | null }>(() => ({ creating: null }));
 
 export function QuickCreateBar() {
+  useMobileTheme();
   const router = useRouter();
   const { width } = useWindowDimensions();
   const connected = useSession((state) => state.connection.state === "connected");
@@ -92,6 +93,7 @@ export function QuickCreateBar() {
 }
 
 function Half({ label, accessibilityLabel, testID, busy, disabled, onPress }: { label: string; accessibilityLabel: string; testID: string; busy: boolean; disabled: boolean; onPress(): void }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
@@ -107,7 +109,7 @@ function Half({ label, accessibilityLabel, testID, busy, disabled, onPress }: { 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   anchor: { alignItems: "center", bottom: metrics.quickCreateBarGap, left: 0, position: "absolute", right: 0 },
   bar: {
     backgroundColor: colors.accent,
@@ -126,4 +128,4 @@ const styles = StyleSheet.create({
   label: { color: colors.accentInk, fontSize: typeScale.body, fontWeight: "600" },
   pressed: { opacity: 0.75 },
   disabled: { opacity: 0.45 },
-});
+}));

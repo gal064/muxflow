@@ -463,6 +463,20 @@ fn the_host_hears_the_terminal_colors_at_start_and_on_every_theme_change(cx: &mu
         let palette = theme::palette(cx);
         (colors::hex(palette.term_fg), colors::hex(palette.term_bg))
     });
+    cx.update(|cx| {
+        theme::apply(
+            ThemePreference::Black,
+            1.0,
+            gpui_kit::WindowAppearance::Dark,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let black = cx.update(|cx| {
+        let palette = theme::palette(cx);
+        (colors::hex(palette.term_fg), colors::hex(palette.term_bg))
+    });
     assert_ne!(dark, light);
-    assert_eq!(fake.0.lock().unwrap().colors, [dark, light]);
+    assert_eq!(black, (String::from("#ffffff"), String::from("#000000")));
+    assert_eq!(fake.0.lock().unwrap().colors, [dark, light, black]);
 }

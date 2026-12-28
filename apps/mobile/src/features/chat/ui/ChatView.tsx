@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { ChatConnection, ChatTurnState, type ChatBackgroundTask, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../../protocol/gen/chat_pb";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { filesState, queuedLine } from "../attach/attachState";
 import type { ChatAttachments } from "../attach/useAttachments";
 import { canStop, EDIT_STARTING, hasCurrentSnapshot, sideQuestion, type ChatPane, type CommandGroup, type ThoughtTime } from "../chatModel";
@@ -110,6 +110,7 @@ const NO_THOUGHTS: Readonly<Record<string, ThoughtTime>> = {};
  * or voice mode's talk pane.
  */
 export function ChatView(props: ChatViewProps) {
+  useMobileTheme();
   const { title, pane, connected, voiceMode, voice } = props;
   const state = pane?.state;
   const capabilities = pane?.catalog?.capabilities;
@@ -306,11 +307,11 @@ export function bannerFor(pane: ChatPane | undefined, connected: boolean): { tex
   }
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   banner: { alignItems: "center", backgroundColor: colors.accentWash, borderBottomColor: colors.chromeHairline, borderBottomWidth: 1, flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingVertical: 8 },
   bannerDanger: { backgroundColor: colors.dangerWash },
   bannerText: { color: colors.chromeInk, flex: 1, fontSize: typeScale.rowSecondary, lineHeight: 18 },
   bannerButton: { justifyContent: "center", minHeight: 44, paddingHorizontal: 4 },
   bannerAction: { color: colors.accent, fontSize: typeScale.rowSecondary, fontWeight: "600" },
-});
+}));

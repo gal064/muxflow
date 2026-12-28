@@ -9,7 +9,7 @@ import { useStore } from "zustand";
 
 import { toRouteParam } from "../../../navigation/routeParams";
 import { FileKind } from "../../../protocol/gen/envelope_pb";
-import { colors, metrics, typeScale } from "../../../ui/tokens";
+import { colors, metrics, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { relativeToRoot, rootTitle, subtitleFor } from "../activeRoot";
 import { formatSize, type DirectoryEntry } from "../entries";
 import { filesStore } from "../filesStore";
@@ -27,6 +27,7 @@ export interface FilesBrowserProps {
 }
 
 export function FilesBrowser({ paneId, path, name }: FilesBrowserProps) {
+  useMobileTheme();
   const router = useRouter();
   const { view, reload } = useDirectory(paneId, path);
   // From the store rather than from `view`, so the title survives the loading
@@ -75,6 +76,7 @@ export function FilesBrowser({ paneId, path, name }: FilesBrowserProps) {
 }
 
 function EntryRow({ entry, onPress }: { entry: DirectoryEntry; onPress: (entry: DirectoryEntry) => void }) {
+  useMobileTheme();
   const directory = entry.kind === FileKind.DIRECTORY;
   const inert = entry.action === "none";
   return (
@@ -106,7 +108,7 @@ function EntryRow({ entry, onPress }: { entry: DirectoryEntry; onPress: (entry: 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: {
     backgroundColor: colors.chromeBg,
     flex: 1,
@@ -152,4 +154,4 @@ const styles = StyleSheet.create({
     fontSize: 20,
     marginLeft: 12,
   },
-});
+}));

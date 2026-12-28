@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, metrics, typeScale } from "../tokens";
+import { colors, metrics, typeScale, themedStyles, useMobileTheme } from "../tokens";
 
 /**
  * A labelled divider between list blocks — the mobile counterpart of the
@@ -14,6 +14,7 @@ export function ListDivider({ label, afterRow, first }: {
   /** Opens the list: no rule (nothing above to divide from) and less air, the desktop's `.list-block:first-child > .list-divider`. */
   first?: boolean;
 }) {
+  useMobileTheme();
   return (
     <View accessibilityLabel={label} accessibilityRole="header" style={[styles.divider, afterRow && styles.overlapRow, first && styles.first]}>
       <Text style={styles.label}>{label.toUpperCase()}</Text>
@@ -21,7 +22,7 @@ export function ListDivider({ label, afterRow, first }: {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   divider: {
     backgroundColor: colors.chromeBg,
     borderTopColor: colors.chromeHairline,
@@ -34,4 +35,4 @@ const styles = StyleSheet.create({
   overlapRow: { marginTop: -metrics.hairlineWidth },
   first: { borderTopWidth: 0, paddingTop: 10 },
   label: { color: colors.chromeDim, fontSize: typeScale.meta, fontWeight: "600", letterSpacing: 0.6 },
-});
+}));

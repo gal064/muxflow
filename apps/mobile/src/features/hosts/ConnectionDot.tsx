@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { colors } from "../../ui/tokens";
+import { colors, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { useConnectionSheet } from "./ConnectionSheet";
 import { useSession } from "./hooks";
 
@@ -9,6 +9,7 @@ import { useSession } from "./hooks";
  * `--warn` reconnecting, `--danger` failed. Opens the §9.8 sheet.
  */
 export function ConnectionDot() {
+  useMobileTheme();
   const state = useSession((session) => session.connection.state);
   const sheet = useConnectionSheet();
   if (state === "idle") return null;
@@ -25,6 +26,6 @@ export function ConnectionDot() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   dot: { borderRadius: 5, height: 10, marginRight: 4, width: 10 },
-});
+}));

@@ -6,7 +6,7 @@ import { openAppUpdates, openDesktopUpdates, updateStore } from "../update";
 import { connectHost } from "../../session/connectionManager";
 import { findHost, hostsStore } from "../../store/hostsStore";
 import { Button } from "../../ui/components/Button";
-import { colors, typeScale } from "../../ui/tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import type { ConnectionErrorInfo } from "./errorMatrix";
 import { useConnectionSheet } from "./ConnectionSheet";
 import { useHosts } from "./hooks";
@@ -23,6 +23,7 @@ export interface ConnectionErrorScreenProps {
  * §9.10. Covers the screen it is mounted on.
  */
 export function ConnectionErrorScreen({ failure, hostId, incompatible = false }: ConnectionErrorScreenProps) {
+  useMobileTheme();
   const host = useHosts((state) => findHost(state, hostId));
   const sheet = useConnectionSheet();
   const downloading = useStore(updateStore, (state) => state.downloading);
@@ -60,7 +61,7 @@ export function ConnectionErrorScreen({ failure, hostId, incompatible = false }:
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: {
     bottom: 0, left: 0, position: "absolute", right: 0, top: 0,
     alignItems: "center",
@@ -80,4 +81,4 @@ const styles = StyleSheet.create({
   },
   message: { color: colors.chromeInk, fontSize: typeScale.body, lineHeight: 21, textAlign: "center" },
   actions: { alignItems: "center", gap: 4, marginTop: 8 },
-});
+}));

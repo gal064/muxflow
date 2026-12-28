@@ -12,7 +12,7 @@ import { sessionStore } from "../../store/sessionStore";
 import { Hairline } from "../../ui/components/Button";
 import { Sheet } from "../../ui/components/Sheet";
 import { useSession } from "../../ui/hooks";
-import { colors, typeScale } from "../../ui/tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { closeTarget, pinTarget } from "./closeTarget";
 import { createAgentWindow, createTerminalWindow, isConnectionScopeCurrent, type CreatedAgentWindow, type CreatedWindow } from "./createWindow";
 
@@ -35,6 +35,7 @@ interface WorkspaceActionsSheetProps {
 
 /** The hold shortcuts shared by workspace, window and agent rows. */
 export function WorkspaceActionsSheet({ sessionId, title, visible, onDismiss, onClosed, close, pin, snooze }: WorkspaceActionsSheetProps) {
+  useMobileTheme();
   const router = useRouter();
   const connected = useSession((state) => state.connection.state === "connected");
   const agentCommand = useStore(prefsStore, (state) => state.agentCommand);
@@ -151,6 +152,7 @@ export function WorkspaceActionsSheet({ sessionId, title, visible, onDismiss, on
 }
 
 function SheetAction({ label, onPress, disabled, busy, danger }: { label: string; onPress(): void; disabled: boolean; busy: boolean; danger?: boolean }) {
+  useMobileTheme();
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.action, pressed && styles.pressed, disabled && styles.disabled]}>
       <Text style={[styles.actionLabel, danger && styles.dangerLabel]}>{label}</Text>
@@ -182,11 +184,11 @@ function diagnosticErrorCode(error: unknown): string {
     : error instanceof Error ? error.name : typeof error;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   action: { alignItems: "center", flexDirection: "row", minHeight: 52, paddingVertical: 12 },
   actionLabel: { color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.rowTitle },
   dangerLabel: { color: colors.dangerInk },
   command: { color: colors.chromeDim, fontSize: typeScale.meta, paddingBottom: 4, paddingTop: 8 },
   pressed: { opacity: 0.75 },
   disabled: { opacity: 0.45 },
-});
+}));

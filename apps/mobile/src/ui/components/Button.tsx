@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
-import { colors, radii, typeScale } from "../tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../tokens";
 
 export type ButtonVariant = "primary" | "secondary" | "danger" | "text" | "dangerText";
 
@@ -14,6 +14,7 @@ export interface ButtonProps {
 
 /** The button shapes design.md §9 asks for: a filled `--accent` primary, a danger, and text buttons. */
 export function Button({ label, onPress, variant = "primary", disabled = false, style }: ButtonProps) {
+  useMobileTheme();
   const text = variant === "text" || variant === "dangerText";
   return (
     <Pressable
@@ -51,10 +52,11 @@ export function Button({ label, onPress, variant = "primary", disabled = false, 
 
 /** A hairline between rows, used by the sheets and lists. */
 export function Hairline({ style }: { style?: StyleProp<ViewStyle> }) {
+  useMobileTheme();
   return <View style={[styles.hairline, style]} />;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   base: {
     alignItems: "center",
     borderRadius: radii.card,
@@ -74,4 +76,4 @@ const styles = StyleSheet.create({
   textLabel: { color: colors.accent },
   dangerTextLabel: { color: colors.dangerInk },
   hairline: { backgroundColor: colors.chromeHairline, height: StyleSheet.hairlineWidth },
-});
+}));

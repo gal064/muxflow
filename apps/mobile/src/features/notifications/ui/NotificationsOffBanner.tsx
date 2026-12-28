@@ -2,7 +2,7 @@ import { useStore } from "zustand";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { notificationsUiStore, showNotificationsOffBanner } from "../permissionStore";
-import { colors, radii, typeScale } from "../../../ui/tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 
 /**
  * §13: "if denied, show once on the Agents tab a dismissible banner
@@ -10,6 +10,7 @@ import { colors, radii, typeScale } from "../../../ui/tokens";
  * `Open settings`." Copy is final.
  */
 export function NotificationsOffBanner() {
+  useMobileTheme();
   const shown = useStore(notificationsUiStore, showNotificationsOffBanner);
   const dismiss = useStore(notificationsUiStore, (state) => state.dismissBanner);
   if (!shown) return null;
@@ -28,7 +29,7 @@ export function NotificationsOffBanner() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: {
     backgroundColor: colors.dangerWash,
     borderRadius: radii.card,
@@ -40,4 +41,4 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row", gap: 20 },
   action: { color: colors.accent, fontSize: typeScale.body, fontWeight: "600" },
   dismiss: { color: colors.chromeDim, fontSize: typeScale.body, fontWeight: "600" },
-});
+}));

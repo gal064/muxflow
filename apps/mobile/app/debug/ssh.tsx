@@ -2,21 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { muxflowSsh, type SshEvent } from "../../src/ssh/MuxflowSsh";
-
-/** Colours from design doc §10.1, hardcoded: this screen is a bench tool, not product UI. */
-const C = {
-  bg: "#282c34",
-  raised: "#2c313a",
-  border: "#3e4451",
-  ink: "#c4c8c6",
-  inkStrong: "#ffffff",
-  dim: "#8f96a1",
-  accent: "#7aa6da",
-  accentInk: "#282c34",
-};
+import { colors, themedStyles, useMobileTheme } from "../../src/ui/tokens";
 
 /** Manual check that the native module talks to a real sshd. Not linked from the product UI. */
 export default function SshDebugScreen() {
+  useMobileTheme();
   const ssh = useMemo(() => muxflowSsh(), []);
   const [host, setHost] = useState("10.0.2.2");
   const [port, setPort] = useState("22222");
@@ -117,6 +107,7 @@ function decode(base64: string): string {
 }
 
 function Field(props: { label: string; value: string; onChange: (next: string) => void }) {
+  useMobileTheme();
   return (
     <View style={styles.field}>
       <Text style={styles.dim}>{props.label}</Text>
@@ -132,6 +123,7 @@ function Field(props: { label: string; value: string; onChange: (next: string) =
 }
 
 function Button(props: { label: string; onPress: () => void }) {
+  useMobileTheme();
   return (
     <Pressable style={styles.button} onPress={props.onPress}>
       <Text style={styles.buttonLabel} numberOfLines={1}>{props.label}</Text>
@@ -139,26 +131,26 @@ function Button(props: { label: string; onPress: () => void }) {
   );
 }
 
-const styles = StyleSheet.create({
-  screen: { backgroundColor: C.bg, flex: 1 },
+const styles = themedStyles(() => StyleSheet.create({
+  screen: { backgroundColor: colors.chromeBg, flex: 1 },
   content: { gap: 8, padding: 16 },
-  heading: { color: C.inkStrong, fontSize: 20, marginBottom: 8 },
+  heading: { color: colors.chromeInkStrong, fontSize: 20, marginBottom: 8 },
   field: { gap: 4 },
-  dim: { color: C.dim, fontSize: 13 },
+  dim: { color: colors.chromeDim, fontSize: 13 },
   input: {
-    backgroundColor: C.raised,
-    borderColor: C.border,
+    backgroundColor: colors.chromeRaised,
+    borderColor: colors.chromeBorder,
     borderRadius: 8,
     borderWidth: 1,
-    color: C.ink,
+    color: colors.chromeInk,
     fontFamily: "monospace",
     padding: 10,
   },
-  button: { alignItems: "center", backgroundColor: C.accent, borderRadius: 8, marginTop: 8, padding: 12 },
-  buttonLabel: { color: C.accentInk, fontSize: 15 },
+  button: { alignItems: "center", backgroundColor: colors.accent, borderRadius: 8, marginTop: 8, padding: 12 },
+  buttonLabel: { color: colors.accentInk, fontSize: 15 },
   output: {
-    backgroundColor: C.raised,
-    borderColor: C.border,
+    backgroundColor: colors.chromeRaised,
+    borderColor: colors.chromeBorder,
     borderRadius: 8,
     borderWidth: 1,
     gap: 2,
@@ -166,5 +158,5 @@ const styles = StyleSheet.create({
     minHeight: 160,
     padding: 10,
   },
-  mono: { color: C.ink, fontFamily: "monospace", fontSize: 12 },
-});
+  mono: { color: colors.chromeInk, fontFamily: "monospace", fontSize: 12 },
+}));

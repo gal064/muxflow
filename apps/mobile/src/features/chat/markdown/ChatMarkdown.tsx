@@ -4,7 +4,7 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimens
 
 import { externalLinkTarget } from "../../../ui/externalLinks";
 import type { ChatFileLinks } from "../chatFileLinks";
-import { chatText, colors, fixedChromeText, fonts, metrics, radii } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, fonts, getActiveMobileTheme, metrics, radii, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import {
   codeWraps,
   columnWidth,
@@ -59,6 +59,7 @@ export const ChatFilesContext = createContext<ChatFileLinks | undefined>(undefin
  * it does on the rest of the reply.
  */
 function Sideways({ children, grow = false }: { children: ReactNode; grow?: boolean }) {
+  useMobileTheme();
   const hold = useContext(Hold);
   return <Pressable accessible={false} delayLongPress={hold?.delayMs} onLongPress={hold?.onLongPress} style={grow ? styles.grow : undefined}>{children}</Pressable>;
 }
@@ -83,6 +84,7 @@ function runStyle(run: ChatInline, dim: boolean, link: boolean): TextStyle[] {
 
 /** Inline code that could name a file: the file's name as a link once the host has it, the code as written until then. */
 function PathRun({ run, dim, files }: { run: ChatInline & { path: string }; dim: boolean; files: ChatFileLinks }) {
+  useMobileTheme();
   const { path } = run;
   const streaming = useContext(Streaming);
   const probe = useSyncExternalStore(
@@ -97,6 +99,7 @@ function PathRun({ run, dim, files }: { run: ChatInline & { path: string }; dim:
 }
 
 function Runs({ content, dim }: { content: ChatInline[]; dim: boolean }) {
+  useMobileTheme();
   const files = useContext(ChatFilesContext);
   return content.map((run, index) => {
     const { href, file, path } = run;
@@ -109,6 +112,7 @@ function Runs({ content, dim }: { content: ChatInline[]; dim: boolean }) {
 }
 
 function CopyButton({ text }: { text: string }) {
+  useMobileTheme();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -138,6 +142,7 @@ function CopyButton({ text }: { text: string }) {
  * `markdown`) wraps, so a long paragraph does not become one long line.
  */
 function CodeBlock({ block, tail }: { block: ChatCodeBlock; tail: boolean }) {
+  useMobileTheme();
   const text = tail ? streamingCodeText(block) : block.text;
   const selectable = useContext(Selectable);
   const body = <Text selectable={selectable} style={styles.codeText}>{text}</Text>;
@@ -164,6 +169,7 @@ function CodeBlock({ block, tail }: { block: ChatCodeBlock; tail: boolean }) {
  * as a whole.
  */
 function Table({ block, dim }: { block: ChatTableBlock; dim: boolean }) {
+  useMobileTheme();
   const { fontScale } = useWindowDimensions();
   const selectable = useContext(Selectable);
   const widths = block.chars.map((chars) => columnWidth(chars, fontScale));
@@ -196,6 +202,7 @@ function Table({ block, dim }: { block: ChatTableBlock; dim: boolean }) {
 }
 
 function TaskBox({ checked }: { checked: boolean }) {
+  useMobileTheme();
   return (
     <View accessibilityLabel={checked ? "Done" : "Not done"} accessible style={[styles.taskBox, checked && styles.taskBoxChecked]}>
       {checked ? <Text allowFontScaling={false} style={styles.taskCheck}>✓</Text> : null}
@@ -208,6 +215,7 @@ function TaskBox({ checked }: { checked: boolean }) {
  * starts after that item's marker, which is what indents each level.
  */
 function List({ block, dim, tail }: { block: Extract<ChatBlock, { kind: "list" }>; dim: boolean; tail: boolean }) {
+  useMobileTheme();
   const lastIndex = block.items.length - 1;
   // Every number of the list in one column, sized for the longest.
   const markerWidth = block.ordered ? String(block.start + lastIndex).length * 8 + 12 : 16;
@@ -228,6 +236,7 @@ function List({ block, dim, tail }: { block: Extract<ChatBlock, { kind: "list" }
 }
 
 const Block = memo(function Block({ block, dim, tail }: { block: ChatBlock; dim: boolean; tail: boolean }) {
+  useMobileTheme();
   const selectable = useContext(Selectable);
   switch (block.kind) {
     case "paragraph":
@@ -253,6 +262,7 @@ const Block = memo(function Block({ block, dim, tail }: { block: ChatBlock; dim:
 
 /** `tail` marks the last block of a reply that is still being written, down to the innermost one. */
 function Blocks({ blocks, dim, tail }: { blocks: ChatBlock[]; dim: boolean; tail: boolean }) {
+  useMobileTheme();
   return blocks.map((block, index) => <Block block={block} dim={dim} key={index} tail={tail && index === blocks.length - 1} />);
 }
 
@@ -263,6 +273,7 @@ function Blocks({ blocks, dim, tail }: { blocks: ChatBlock[]; dim: boolean; tail
  * did not change is not rendered again, so a long reply can grow line by line.
  */
 export const ChatMarkdown = memo(function ChatMarkdown({ source, streaming = false, selectable = true, hold }: ChatMarkdownProps) {
+  useMobileTheme();
   const blocks = useMemo(() => parseChatMarkdown(source), [source]);
   return (
     <Selectable.Provider value={selectable}>
@@ -281,7 +292,7 @@ const COPY_HIT_SLOP = { bottom: (44 - COPY_HEIGHT) / 2, left: 12, right: 0, top:
 // The page a step darker, whatever the page is: #22262d on the dark ground.
 const CODE_SURFACE = "rgba(0, 0, 0, 0.14)";
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { alignSelf: "stretch", gap: 10 },
   pressed: { opacity: 0.6 },
   body: { color: colors.chromeInkStrong, fontSize: chatText.body, lineHeight: chatText.bodyLine },
@@ -297,7 +308,12 @@ const styles = StyleSheet.create({
   inlineCode: { backgroundColor: colors.chromeRaised, color: colors.chromeInkStrong, fontFamily: fonts.mono, fontSize: chatText.code },
   link: { color: colors.linkInk, textDecorationLine: "underline" },
 
-  code: { backgroundColor: CODE_SURFACE, borderColor: colors.chromeHairline, borderRadius: radii.card, borderWidth: metrics.hairlineWidth },
+  code: {
+    backgroundColor: getActiveMobileTheme() === "black" ? colors.chromeRaised : CODE_SURFACE,
+    borderColor: colors.chromeHairline,
+    borderRadius: radii.card,
+    borderWidth: metrics.hairlineWidth,
+  },
   codeTop: {
     alignItems: "center",
     borderBottomColor: colors.chromeHairline,
@@ -345,4 +361,4 @@ const styles = StyleSheet.create({
 
   quote: { borderLeftColor: colors.chromeBorder, borderLeftWidth: 2, gap: 8, paddingLeft: 10 },
   rule: { backgroundColor: colors.chromeBorder, height: metrics.hairlineWidth, marginVertical: 4 },
-});
+}));

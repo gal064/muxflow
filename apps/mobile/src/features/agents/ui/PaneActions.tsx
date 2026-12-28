@@ -7,7 +7,7 @@ import { getConnection, toast } from "../../../session/connectionManager";
 import { sessionStore } from "../../../store/sessionStore";
 import { SnoozeIcon } from "../../../ui/components/MediaIcons";
 import { useSession } from "../../../ui/hooks";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { refusalText } from "../../chat/refusals";
 import { snoozeBlocked, wakeLabel } from "../../history/historyModel";
 import { historyClient } from "../../history/historyRuntime";
@@ -142,6 +142,7 @@ export function usePaneActions({ paneId, title, closeDetails }: { paneId: string
 
 /** `square` draws the icon alone, `label` then only spoken; `selected` is a toggle's on state. */
 function FooterButton({ label, hint, icon, onPress, disabled, danger, square, selected }: { label: string; hint?: string | undefined; icon: (color: string) => ReactNode; onPress: () => void; disabled: boolean; danger?: boolean; square?: boolean; selected?: boolean }) {
+  useMobileTheme();
   const color = danger ? colors.dangerInk : selected ? colors.accent : colors.chromeInkStrong;
   return (
     <Pressable
@@ -161,6 +162,7 @@ function FooterButton({ label, hint, icon, onPress, disabled, danger, square, se
 
 /** A cross in a circle: Close. */
 function CloseIcon({ color }: { color: string }) {
+  useMobileTheme();
   return (
     <Svg height={18} viewBox="0 0 24 24" width={18}>
       <Circle cx="12" cy="12" fill="none" r="9" stroke={color} strokeWidth="1.8" />
@@ -169,7 +171,7 @@ function CloseIcon({ color }: { color: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   footer: { borderTopColor: colors.chromeHairline, borderTopWidth: 1, gap: 8, marginTop: 4, paddingTop: 12 },
   buttons: { flexDirection: "row", gap: 10 },
   button: { alignItems: "center", borderColor: colors.chromeBorder, borderRadius: 10, borderWidth: 1, flex: 1, flexDirection: "row", gap: 8, justifyContent: "center", minHeight: 44, paddingHorizontal: 12 },
@@ -181,4 +183,4 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.75 },
   label: { fontSize: typeScale.body },
   note: { color: colors.chromeDim, fontSize: typeScale.meta, lineHeight: 16 },
-});
+}));

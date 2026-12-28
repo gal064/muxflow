@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, fixedChromeText, radii, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, radii, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { MicButton } from "../../voice/MicButton";
 import { ReplyPlayer } from "../../voice/ReplyPlayer";
 import type { VoiceController } from "../../voice/VoiceController";
@@ -10,6 +10,7 @@ import { FullScreenIcon, KeyboardIcon, MinimizeIcon } from "./HeaderIcons";
 
 /** The newest reply's audio controls. Its speed is the pane's. */
 export function ChatReplyRow({ controller, message }: { controller: VoiceController; message: VoiceMessage }) {
+  useMobileTheme();
   return (
     <View accessibilityLabel="Reply read aloud" style={styles.reply}>
       <ReplyPlayer controller={controller} message={message} />
@@ -53,6 +54,7 @@ export const DICTATION_NOTE = "Just one message? Hold the mic in the reply field
  * nothing else.
  */
 export function ChatVoicePane({ controller, phase, hint, working, stopping, sendsNow = false, onStop, onKeyboard, tip, onTipDone, fullScreen, onFullScreen }: ChatVoicePaneProps) {
+  useMobileTheme();
   const locked = phase === "recordingLocked";
   return (
     <View style={[styles.pane, fullScreen && styles.fill]}>
@@ -134,7 +136,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   reply: { borderColor: colors.chromeHairline, borderRadius: 7, borderWidth: 1, paddingBottom: 4, paddingHorizontal: 8 },
   /** As the Voice screen's pane: a hairline above, the controls row, then the hold surface. */
   pane: { borderTopColor: colors.chromeBorder, borderTopWidth: 1 },
@@ -155,4 +157,4 @@ const styles = StyleSheet.create({
   tipDoneLabel: { color: colors.accentInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.75 },
-});
+}));

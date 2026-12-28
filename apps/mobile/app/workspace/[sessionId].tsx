@@ -16,13 +16,14 @@ import { ListRow } from "../../src/ui/components/ListRow";
 import { ChatIcon, FolderIcon, TerminalIcon } from "../../src/ui/components/MediaIcons";
 import { StatusPill } from "../../src/ui/components/StatusPill";
 import { useSession } from "../../src/ui/hooks";
-import { colors, fixedChromeText, metrics, typeScale } from "../../src/ui/tokens";
+import { colors, fixedChromeText, metrics, typeScale, themedStyles, useMobileTheme } from "../../src/ui/tokens";
 
 /** How long the New-terminal row waits for the created pane to reach the topology before navigating. */
 const NEW_PANE_TOPOLOGY_WAIT_MS = 3_000;
 
 /** Workspace — design.md §9.4. */
 export default function WorkspaceScreen() {
+  useMobileTheme();
   const params = useLocalSearchParams<{ sessionId: string }>();
   const sessionId = fromRouteParam(params.sessionId);
   const router = useRouter();
@@ -133,6 +134,7 @@ function waitForPane(paneId: string): Promise<void> {
 
 /** 48 dp action row on `--chrome-raised` (§9.4). */
 function ActionRow({ icon, label, onPress, disabled, busy }: { icon: ReactNode; label: string; onPress: () => void; disabled?: boolean; busy?: boolean }) {
+  useMobileTheme();
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.action, pressed && styles.pressed, disabled && !busy && styles.disabled]}>
       <View style={styles.mark}>{icon}</View>
@@ -142,7 +144,7 @@ function ActionRow({ icon, label, onPress, disabled, busy }: { icon: ReactNode; 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   list: { flex: 1 },
   action: {
@@ -161,4 +163,4 @@ const styles = StyleSheet.create({
   mark: { alignItems: "center", height: 28, justifyContent: "center", width: 28 },
   chatMark: { backgroundColor: colors.chromeRaised, borderRadius: 7 },
   actionLabel: { color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.rowTitle },
-});
+}));

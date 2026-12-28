@@ -5,7 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } fr
 import { ChatPermissionMode, ChatSpeed, type ChatOptionsSchema } from "../../../protocol/gen/chat_pb";
 import { FolderIcon } from "../../../ui/components/MediaIcons";
 import { Sheet } from "../../../ui/components/Sheet";
-import { colors, fixedChromeText, fonts, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, fonts, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { currentModel, effortLabel, modelLabel, usageFraction, usageLabel, type ChatPane } from "../chatModel";
 import { folderLabel, gitRows, NO_GIT_DETAILS, READING_MARK, type ChangesRow, type GitDetails } from "../gitDetails";
 import { BranchIcon, HostIcon } from "./HeaderIcons";
@@ -36,6 +36,7 @@ export interface DetailsSheetProps {
  * Each control shows only when the provider can change it.
  */
 export function DetailsSheet({ visible, onDismiss, onClosed, pane, hostLabel, folder, git, busy, onSetOptions, footer }: DetailsSheetProps) {
+  useMobileTheme();
   return (
     <Sheet onClosed={onClosed} onDismiss={onDismiss} title="Details" visible={visible}>
       <DetailsBody busy={busy} folder={folder} git={git} hostLabel={hostLabel} onSetOptions={onSetOptions} pane={pane} />
@@ -45,6 +46,7 @@ export function DetailsSheet({ visible, onDismiss, onClosed, pane, hostLabel, fo
 }
 
 export function DetailsBody({ pane, hostLabel, folder, git = NO_GIT_DETAILS, busy, onSetOptions }: Omit<DetailsSheetProps, "visible" | "onDismiss" | "onClosed" | "footer">) {
+  useMobileTheme();
   const capabilities = pane?.catalog?.capabilities;
   const options = pane?.state?.options;
   const models = pane?.catalog?.models ?? [];
@@ -107,6 +109,7 @@ export function DetailsBody({ pane, hostLabel, folder, git = NO_GIT_DETAILS, bus
 
 /** Where the agent runs: the host, the folder as the desktop names it, the branch and what changed. The terminal's Details shows only these. */
 export function PlaceRows({ hostLabel, folder, git = NO_GIT_DETAILS, last }: { hostLabel: string; folder: string; git?: GitDetails | undefined; /** Nothing follows in the sheet but a footer with its own rule: no rule under. */ last?: boolean }) {
+  useMobileTheme();
   const rows = gitRows(git);
   return (
     <View style={[styles.group, last && styles.lastGroup]}>
@@ -130,6 +133,7 @@ export function PlaceRows({ hostLabel, folder, git = NO_GIT_DETAILS, last }: { h
 
 /** A mark and one line of text. `head` cuts a long value at its start, keeping its end. */
 function Line({ icon, value, label, mono, head }: { icon: ReactNode; value: string; label: string; mono?: boolean; head?: boolean }) {
+  useMobileTheme();
   return (
     <View accessibilityLabel={label} accessible style={styles.line}>
       <View style={styles.mark}>{icon}</View>
@@ -140,6 +144,7 @@ function Line({ icon, value, label, mono, head }: { icon: ReactNode; value: stri
 
 /** "Changes vs main +412 −96 … 14 files", under the branch and with no mark of its own. */
 function Changes({ row }: { row: ChangesRow }) {
+  useMobileTheme();
   const { count } = row;
   return (
     <View accessibilityLabel={row.label} accessible style={styles.line}>
@@ -160,6 +165,7 @@ function Changes({ row }: { row: ChangesRow }) {
 }
 
 function Choices({ label, options, selected, onPick, disabled, note }: { label: string; options: { id: string; label: string }[]; selected: string; onPick: (id: string) => void; disabled: boolean; note?: string | undefined }) {
+  useMobileTheme();
   return (
     <View style={styles.group}>
       <Text {...fixedChromeText} style={styles.caption}>{label}</Text>
@@ -186,7 +192,7 @@ function Choices({ label, options, selected, onPick, disabled, note }: { label: 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   flex: { flex: 1 },
   group: { borderBottomColor: colors.chromeHairline, borderBottomWidth: 1, gap: 8, paddingVertical: 10 },
   lastGroup: { borderBottomWidth: 0 },
@@ -213,4 +219,4 @@ const styles = StyleSheet.create({
   meterFill: { backgroundColor: colors.chromeDim, height: 4 },
   usage: { color: colors.chromeDim, fontSize: 11, fontVariant: ["tabular-nums"] },
   footnote: { color: colors.chromeFaint, fontSize: typeScale.meta, paddingTop: 10 },
-});
+}));

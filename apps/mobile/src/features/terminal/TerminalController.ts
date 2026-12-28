@@ -14,9 +14,11 @@ import {
   yieldTerminalSizing,
 } from "../../protocol/requests";
 import type { SessionStore } from "../../store/sessionStore";
+import { getActiveMobileTheme, subscribeMobileTheme, type MobileTheme } from "../../ui/theme";
 import type { FromPageMessage, GridFence, ToPageMessage } from "./bridgeMessages";
 import { fromBase64, toBase64, utf8Encode } from "./bytes";
 import { CR } from "./chips";
+import { effectiveTerminalScheme } from "./terminalScheme";
 import { DEFAULT_TERMINAL_FONT_SIZE, sameGrid, windowGrid, type Grid } from "./sizing";
 import type { RegisteredTerminal, TerminalRegistry } from "./terminalRegistry";
 import { paneTerminalScheme } from "./paneTerminalScheme";
@@ -141,6 +143,7 @@ export class TerminalController {
   private unsubscribeForeground: (() => void) | undefined;
   private unsubscribeBackground: (() => void) | undefined;
   private unsubscribeScheme: (() => void) | undefined;
+  private unsubscribeMobileTheme: (() => void) | undefined;
   /** The connection epoch on which this controller issued its latest select. */
   private sizingClaimEpoch: bigint | undefined;
   /** Invalidates a select or resize that crossed an app visibility change. */
@@ -218,14 +221,25 @@ export class TerminalController {
       }
     });
     const store = this.options.store;
-    let scheme = paneTerminalScheme(store.getState(), this.paneId);
+    let mobileTheme: MobileTheme = getActiveMobileTheme();
+    const effectiveScheme = (state: ReturnType<typeof store.getState>) =>
+      effectiveTerminalScheme(paneTerminalScheme(state, this.paneId), mobileTheme);
+    let scheme = effectiveScheme(store.getState());
     this.options.page.send({ t: "init", fontSize: this.options.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE, scheme });
     // Codex starting or leaving the pane changes its scheme as much as the host's colors do.
     this.unsubscribeScheme = store.subscribe((state) => {
       // Every subscribe empties the store before its snapshot refills it; a pane
       // missing only for that moment keeps its scheme rather than flash dark.
       if (!state.panes[this.paneId]) return;
-      const next = paneTerminalScheme(state, this.paneId);
+      const next = effectiveScheme(state);
+      if (next === scheme) return;
+      scheme = next;
+      this.options.page.send({ t: "theme", scheme });
+    });
+    this.unsubscribeMobileTheme = subscribeMobileTheme((nextMobileTheme) => {
+      mobileTheme = nextMobileTheme;
+      if (!store.getState().panes[this.paneId]) return;
+      const next = effectiveScheme(store.getState());
       if (next === scheme) return;
       scheme = next;
       this.options.page.send({ t: "theme", scheme });
@@ -368,6 +382,8 @@ export class TerminalController {
     this.unsubscribeBackground = undefined;
     this.unsubscribeScheme?.();
     this.unsubscribeScheme = undefined;
+    this.unsubscribeMobileTheme?.();
+    this.unsubscribeMobileTheme = undefined;
     const store = this.options.store.getState();
     if (store.focusedPaneId === this.paneId) store.setFocusedPane(undefined);
     const connection = this.liveConnection();

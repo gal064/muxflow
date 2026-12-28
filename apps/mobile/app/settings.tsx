@@ -9,12 +9,14 @@ import { agentModeLabel } from "../src/features/chat/chatModel";
 import { useSession } from "../src/ui/hooks";
 import { findHost, hostsStore, isStartDirectory, type SavedHost } from "../src/store/hostsStore";
 import { prefsStore } from "../src/store/prefsStore";
-import { colors, fixedChromeText, radii, typeScale } from "../src/ui/tokens";
+import { colors, fixedChromeText, radii, typeScale, themedStyles, useMobileTheme } from "../src/ui/tokens";
 
 /** App preferences that belong to this phone. */
 export default function SettingsScreen() {
+  useMobileTheme();
   const agentCommand = useStore(prefsStore, (state) => state.agentCommand);
   const terminalFontSize = useStore(prefsStore, (state) => state.terminalFontSize);
+  const theme = useStore(prefsStore, (state) => state.theme);
   const voiceKeepAwake = useStore(prefsStore, (state) => state.voiceKeepAwake);
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
   const connected = useSession((state) => state.connection.state === "connected");
@@ -76,6 +78,26 @@ export default function SettingsScreen() {
       </View>
       <View style={styles.settingRow}>
         <View style={styles.settingCopy}>
+          <Text {...fixedChromeText} style={styles.label}>Appearance</Text>
+          <Text style={styles.help}>Black uses true-black surfaces on this phone.</Text>
+        </View>
+        <View style={styles.sizeOptions}>
+          {(["dark", "black"] as const).map((option) => (
+            <Pressable
+              accessibilityLabel={`${option === "dark" ? "Dark" : "Black"} theme`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: theme === option }}
+              key={option}
+              onPress={() => prefsStore.getState().setTheme(option)}
+              style={[styles.sizeOption, theme === option && styles.sizeOptionSelected]}
+            >
+              <Text {...fixedChromeText} style={styles.sizeLabel}>{option === "dark" ? "Dark" : "Black"}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      <View style={styles.settingRow}>
+        <View style={styles.settingCopy}>
           <Text {...fixedChromeText} style={styles.label}>Keep screen awake in voice mode</Text>
           <Text style={styles.help}>Prevents screen sleep only while voice mode is on.</Text>
         </View>
@@ -114,6 +136,7 @@ export default function SettingsScreen() {
 
 /** Where New agent and New terminal start the `random` workspace on the connected host. */
 function DefaultDirectory({ host }: { host: SavedHost }) {
+  useMobileTheme();
   const [draft, setDraft] = useState(host.defaultDirectory ?? "");
   const [refused, setRefused] = useState(false);
   const latest = useRef(draft);
@@ -156,7 +179,7 @@ function DefaultDirectory({ host }: { host: SavedHost }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   section: { gap: 8, padding: 16 },
   sectionFollows: { paddingTop: 0 },
@@ -182,4 +205,4 @@ const styles = StyleSheet.create({
   sizeLabel: { color: colors.chromeInkStrong, fontSize: typeScale.body },
   readOnlyValue: { color: colors.chromeDim, fontSize: typeScale.body },
   chevron: { color: colors.chromeDim, fontSize: 22, lineHeight: 22 },
-});
+}));

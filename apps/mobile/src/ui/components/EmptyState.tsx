@@ -1,8 +1,9 @@
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, typeScale } from "../tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../tokens";
 
 export function EmptyState({ heading, lines }: { heading: string; lines: string[] }) {
+  useMobileTheme();
   return (
     <View style={styles.root}>
       <Text style={styles.heading}>{heading}</Text>
@@ -13,8 +14,8 @@ export function EmptyState({ heading, lines }: { heading: string; lines: string[
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { alignItems: "center", flex: 1, gap: 8, justifyContent: "center", padding: 32 },
   heading: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle, fontWeight: "600" },
   body: { color: colors.chromeDim, fontSize: typeScale.body, textAlign: "center" },
-});
+}));

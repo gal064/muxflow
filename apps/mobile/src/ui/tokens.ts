@@ -1,5 +1,5 @@
-import { colors, stateColors, terminalTheme } from "@muxflow/client-core";
-export { colors, stateColors, terminalTheme };
+import { colors, getActiveMobileTheme, stateColors, terminalTheme, themedStyles, useMobileTheme } from "./theme";
+export { colors, getActiveMobileTheme, stateColors, terminalTheme, themedStyles, useMobileTheme };
 
 /**
  * System sans for chrome, JetBrains Mono for the terminal, paths, keys and the

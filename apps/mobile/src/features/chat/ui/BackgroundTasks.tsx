@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { ChatTaskKind, type ChatBackgroundTask } from "../../../protocol/gen/chat_pb";
 import { Sheet } from "../../../ui/components/Sheet";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { backgroundLabel, startedAt, taskLine } from "../steps";
 import { BotIcon, LayersIcon, TerminalIcon } from "./ChatIcons";
 import { useRan } from "./useRan";
@@ -25,6 +25,7 @@ export interface BackgroundTasksProps {
  * agent can stop it.
  */
 export function BackgroundTasks({ tasks, onStop }: BackgroundTasksProps) {
+  useMobileTheme();
   const [open, setOpen] = useState(false);
   // The last task ended: the sheet has nothing left to show, and the next task does not reopen it.
   useEffect(() => {
@@ -110,6 +111,7 @@ export function keepEnded(shown: readonly ChatBackgroundTask[], tasks: readonly 
 }
 
 function TaskRow({ task, ended, stopping, last, onStop }: { task: ChatBackgroundTask; ended: boolean; stopping: boolean; last: boolean; onStop: (taskId: string) => void }) {
+  useMobileTheme();
   // The time runs while the sheet is open: a closed sheet draws no rows.
   const ran = useRan(startedAt(task.startedAtUnixMillis));
   const Icon = task.kind === ChatTaskKind.COMMAND ? TerminalIcon : task.kind === ChatTaskKind.SUBAGENT ? BotIcon : LayersIcon;
@@ -143,7 +145,7 @@ const CHIP_SLOP = { bottom: (44 - CHIP_HEIGHT) / 2, left: 8, right: 8, top: (44 
 const STOP_HEIGHT = 32;
 const STOP_SLOP = { bottom: (44 - STOP_HEIGHT) / 2, left: 8, right: 8, top: (44 - STOP_HEIGHT) / 2 } as const;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   chipLine: { flexDirection: "row", paddingBottom: 6, paddingHorizontal: 14 },
   chip: {
     alignItems: "center",
@@ -168,4 +170,4 @@ const styles = StyleSheet.create({
   what: { color: colors.chromeFaint, fontSize: typeScale.meta, fontVariant: ["tabular-nums"], lineHeight: 16 },
   stop: { alignItems: "center", borderColor: colors.chromeBorder, borderRadius: 6, borderWidth: 1, height: STOP_HEIGHT, justifyContent: "center", paddingHorizontal: 12 },
   stopLabel: { color: colors.dangerInk, fontSize: typeScale.rowSecondary },
-});
+}));

@@ -6,7 +6,7 @@ import { Stack } from "expo-router";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import type { GitDiffTarget } from "../../../protocol/gen/envelope_pb";
-import { colors, fonts, terminalTheme } from "../../../ui/tokens";
+import { colors, fonts, terminalTheme, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { subtitleFor } from "../../files/activeRoot";
 import { CentredMessage, CentredSpinner, ErrorState, StreamingBar, TitleBlock } from "../../files/ui/parts";
 import type { DiffLine } from "../chatDiff";
@@ -21,6 +21,7 @@ export interface DiffViewerProps {
 }
 
 export function DiffViewer({ paneId, repositoryId, path, target }: DiffViewerProps) {
+  useMobileTheme();
   const { view, reload } = useGitDiff(paneId, repositoryId, path, target);
   const name = path.slice(path.lastIndexOf("/") + 1);
   return (
@@ -38,21 +39,21 @@ export function DiffViewer({ paneId, repositoryId, path, target }: DiffViewerPro
   );
 }
 
-const INK: Record<DiffLine["kind"], string> = {
-  added: colors.okInk,
-  removed: colors.dangerInk,
-  context: colors.chromeInk,
-  hunk: colors.chromeFaint,
-};
-
 /** Monospace, unwrapped, panned sideways as the file viewer's plain text is. */
 function DiffLines({ lines }: { lines: DiffLine[] }) {
+  useMobileTheme();
+  const ink: Record<DiffLine["kind"], string> = {
+    added: colors.okInk,
+    removed: colors.dangerInk,
+    context: colors.chromeInk,
+    hunk: colors.chromeFaint,
+  };
   return (
     <ScrollView style={styles.plainRoot} contentContainerStyle={styles.plainContent}>
       <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={styles.plainRow}>
         <Text allowFontScaling={false} selectable style={styles.plainText}>
           {lines.map((line, index) => (
-            <Text key={index} style={{ color: INK[line.kind] }}>
+            <Text key={index} style={{ color: ink[line.kind] }}>
               {index > 0 ? "\n" : ""}
               {line.text}
             </Text>
@@ -63,10 +64,10 @@ function DiffLines({ lines }: { lines: DiffLine[] }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   plainRoot: { backgroundColor: terminalTheme.background, flex: 1 },
   plainContent: { paddingVertical: 12 },
   plainRow: { paddingHorizontal: 16 },
   plainText: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: 12, lineHeight: 17 },
-});
+}));

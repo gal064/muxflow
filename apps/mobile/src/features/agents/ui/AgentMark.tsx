@@ -2,7 +2,7 @@ import { StyleSheet, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 
 import type { AgentDisplayState } from "../../../store/selectors";
-import { colors, metrics, radii } from "../../../ui/tokens";
+import { colors, metrics, radii, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { AgentIcon } from "./AgentIcon";
 import { RING_WIDTH, Spinner } from "./Spinner";
 
@@ -33,6 +33,7 @@ export function AgentMark({ adapterId, state, animate, surface = colors.chromeRa
   /** Knockout around the state badge; should match the mark's parent surface. */
   ring?: string;
 }) {
+  useMobileTheme();
   return (
     <View importantForAccessibility="no-hide-descendants" style={[styles.avatar, { backgroundColor: surface }]}>
       <AgentIcon adapterId={adapterId} color={colors.chromeInk} size={ICON_SIZE} />
@@ -56,6 +57,7 @@ export function StateBadge({ state, ring, animate, size = BADGE_SIZE, ink = colo
   /** The spinner's colour; the static dots keep their state colours. */
   ink?: string;
 }) {
+  useMobileTheme();
   if (state === "working") return <Spinner animate={animate} ink={ink} ring={ring} size={size + 1} />;
   const inner = size - 2 * RING_WIDTH;
   const dot = { width: inner, height: inner, borderRadius: inner / 2 };
@@ -81,7 +83,7 @@ const UNKNOWN_R = 4.25;
 /** Seven dashes that tile the circle exactly, so the seam at 3 o'clock does not merge two of them. */
 const UNKNOWN_DASH = (2 * Math.PI * UNKNOWN_R) / 14;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   avatar: {
     alignItems: "center",
     borderRadius: radii.card,
@@ -92,4 +94,4 @@ const styles = StyleSheet.create({
   dock: { position: "absolute", right: -5, bottom: -5 },
   ring: { alignItems: "center", justifyContent: "center" },
   hidden: { opacity: 0 },
-});
+}));

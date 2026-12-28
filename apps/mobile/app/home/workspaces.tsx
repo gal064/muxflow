@@ -11,13 +11,14 @@ import { ListDivider } from "../../src/ui/components/ListDivider";
 import { ListRow } from "../../src/ui/components/ListRow";
 import { pinnedDividers } from "../../src/store/selectors";
 import { useSession } from "../../src/ui/hooks";
-import { colors, metrics, typeScale } from "../../src/ui/tokens";
+import { colors, metrics, typeScale, themedStyles, useMobileTheme } from "../../src/ui/tokens";
 import { QuickCreateBar } from "../../src/features/terminal/QuickCreateBar";
 import { WorkspaceActionsSheet } from "../../src/features/terminal/WorkspaceActionsSheet";
 import type { Session } from "../../src/store/sessionStore";
 
 /** Workspaces tab — design.md §9.3.2. */
 export default function WorkspacesScreen() {
+  useMobileTheme();
   const router = useRouter();
   const state = useSession((s) => s);
   // Host order, with pinned workspaces lifted to a leading block (the desktop sidebar's rule).
@@ -79,10 +80,10 @@ export default function WorkspacesScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   list: { backgroundColor: colors.chromeBg, flex: 1 },
   fill: { flexGrow: 1, paddingBottom: metrics.quickCreateClearance },
   // The last row stays clear of the New agent | New terminal bar.
   content: { paddingBottom: metrics.quickCreateClearance },
   waiting: { fontSize: typeScale.meta, fontWeight: "600" },
-});
+}));

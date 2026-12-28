@@ -9,11 +9,11 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 import { useStore } from "zustand";
 
-import { colors, fonts, radii, terminalTheme, typeScale } from "../../../ui/tokens";
+import { colors, fonts, radii, terminalTheme, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { externalLinkTarget, markdownNavigationStaysInApp } from "../../../ui/externalLinks";
 import { log } from "../../../session/log";
 import { toRouteParam } from "../../../navigation/routeParams";
-import { MARKDOWN_HTML } from "../../../webview/markdownBundle";
+import { markdownDocument } from "../../../webview/markdownDocument";
 import { relativeToRoot, subtitleFor, type ResolvedRoot } from "../activeRoot";
 import { imagePath, readMarkdownImage } from "../markdownImages";
 import { filesStore } from "../filesStore";
@@ -29,6 +29,7 @@ export interface FileViewerProps {
 }
 
 export function FileViewer({ paneId, path, name }: FileViewerProps) {
+  useMobileTheme();
   const { view, reload } = useFileBody(paneId, path, name);
   const [mode, setMode] = useState<ViewerMode>("rendered");
   const markdown = view.status === "ready" && view.presentation.kind === "markdown";
@@ -64,6 +65,7 @@ function Body({ presentation, mode, root, path }: {
   root: ResolvedRoot;
   path: string;
 }) {
+  useMobileTheme();
   const image = useCallback((src: string, signal: AbortSignal) => readMarkdownImage(root, path, src, signal), [root, path]);
   const router = useRouter();
   // A link to another file opens it in a viewer of its own, read against the
@@ -92,6 +94,7 @@ function Body({ presentation, mode, root, path }: {
 
 /** §9.7: `Rendered | Source`, in the app bar, Rendered first. */
 function ModeToggle({ mode, onChange }: { mode: ViewerMode; onChange: (mode: ViewerMode) => void }) {
+  useMobileTheme();
   return (
     <View style={styles.toggle}>
       {(["rendered", "source"] as const).map((value) => (
@@ -121,6 +124,7 @@ function ModeToggle({ mode, onChange }: { mode: ViewerMode; onChange: (mode: Vie
  * without the whole page moving.
  */
 function PlainView({ text }: { text: string }) {
+  useMobileTheme();
   return (
     <ScrollView style={styles.plainRoot} contentContainerStyle={styles.plainContent}>
       <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={styles.plainRow}>
@@ -182,6 +186,7 @@ function useCacheFile(bytes: Uint8Array, extension: string): CacheFile {
 
 /** An image fitted to the screen. */
 function ImagePreview({ bytes }: { bytes: Uint8Array }) {
+  useMobileTheme();
   const file = useCacheFile(bytes, "img");
   // The file is there and is not something the phone can draw (an SVG, say).
   const [undrawn, setUndrawn] = useState<string>();
@@ -201,6 +206,7 @@ function ImagePreview({ bytes }: { bytes: Uint8Array }) {
 
 /** A PDF, with react-native-pdf's own scrolling, paging and pinch zoom. */
 function PdfPreview({ bytes }: { bytes: Uint8Array }) {
+  useMobileTheme();
   const file = useCacheFile(bytes, "pdf");
   // Damaged, encrypted, or otherwise not a PDF the platform can open.
   const [undrawn, setUndrawn] = useState<string>();
@@ -224,7 +230,7 @@ function openExternal(href: string) {
   if (target) void Linking.openURL(target).catch(() => {});
 }
 
-type Inbound = { t?: unknown; href?: unknown; src?: unknown };
+type Inbound = { t?: unknown; href?: unknown; src?: unknown; theme?: unknown };
 
 /**
  * The Markdown page (§10.3). The document is inlined at build time and handed
@@ -239,6 +245,9 @@ function MarkdownView({ source, image, open }: {
   /** Opens the file a relative link names. */
   open: (href: string) => void;
 }) {
+  const theme = useMobileTheme();
+  // Keep the initial document stable so a later theme change only posts a message.
+  const [html] = useState(() => markdownDocument(theme));
   const webView = useRef<WebView<object>>(null);
   useEffect(() => log(`markdown mount chars=${source.length}`), [source]);
   const ready = useRef(false);
@@ -269,8 +278,9 @@ function MarkdownView({ source, image, open }: {
   // costs nothing and stops one lost message from leaving a blank page with no
   // way back short of leaving the screen.
   const send = useCallback(() => {
+    webView.current?.postMessage(JSON.stringify({ t: "theme", theme }));
     webView.current?.postMessage(JSON.stringify({ t: "render", source }));
-  }, [source]);
+  }, [source, theme]);
   const loaded = useCallback(() => {
     log("markdown load.end");
     send();
@@ -338,14 +348,14 @@ function MarkdownView({ source, image, open }: {
       onShouldStartLoadWithRequest={(request) => allowNavigation(request.url)}
       originWhitelist={["about:blank"]}
       setSupportMultipleWindows={false}
-      source={{ html: MARKDOWN_HTML }}
+      source={{ html }}
       style={styles.webView}
       containerStyle={styles.webViewContainer}
     />
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: {
     backgroundColor: colors.chromeBg,
     flex: 1,
@@ -401,4 +411,4 @@ const styles = StyleSheet.create({
   toggleLabelSelected: {
     color: colors.accent,
   },
-});
+}));

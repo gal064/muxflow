@@ -24,6 +24,14 @@
     --copy-ink: #27272a;
     --copy-pressed: #ececee;
   }
+  :root[data-scheme="black"] {
+    --page-bg: #000000;
+    --handle-fill: #7aa6da;
+    --copy-bg: #0a0a0a;
+    --copy-border: #262626;
+    --copy-ink: #ffffff;
+    --copy-pressed: #1f1f1f;
+  }
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--page-bg); }
   /* A 6 px inset so column 0 does not touch the bezel; the fit addon measures the inner box. */
   #terminal { position: absolute; inset: 0 0 0 6px; }

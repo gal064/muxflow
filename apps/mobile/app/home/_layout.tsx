@@ -9,10 +9,11 @@ import { ConnectionStrip } from "../../src/features/hosts/ConnectionStrip";
 import { UpdatePill } from "../../src/features/update/ui/UpdatePill";
 import { ClockIcon, SettingsIcon } from "../../src/ui/components/MediaIcons";
 import { useSession } from "../../src/ui/hooks";
-import { colors, fixedChromeText, metrics, typeScale } from "../../src/ui/tokens";
+import { colors, fixedChromeText, metrics, typeScale, themedStyles, useMobileTheme } from "../../src/ui/tokens";
 
 /** Home — design.md §9.3. Two tabs; Agents is the initial tab. */
 export default function HomeLayout() {
+  useMobileTheme();
   const insets = useSafeAreaInsets();
   const label = useSession((s) => s.connection.host?.label ?? "Muxflow");
   // The desktop's bell count (`unreadCount`): every agent that is blocked, or done and not yet looked at.
@@ -69,6 +70,7 @@ export default function HomeLayout() {
 
 /** App bar (56 dp below the status bar) with the host label, the update pill while a newer release is out, and the connection dot, then the global strip. */
 function TabHeader({ title, history }: { title: string; history?: boolean; [key: string]: unknown }) {
+  useMobileTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   return (
@@ -91,7 +93,7 @@ function TabHeader({ title, history }: { title: string; history?: boolean; [key:
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   icon: { fontSize: 18 },
   headerWrap: { backgroundColor: colors.chromeBg },
   header: {
@@ -108,4 +110,4 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   headerAction: { alignItems: "center", height: 48, justifyContent: "center", width: 48 },
-});
+}));

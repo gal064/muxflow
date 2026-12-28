@@ -19,6 +19,16 @@
   --accent: #7aa6da;
 }
 
+:root[data-theme="black"] {
+  --chrome-bg: #000000;
+  --chrome-raised: #0a0a0a;
+  --chrome-border: #262626;
+  --chrome-ink: #c4c8c6;
+  --chrome-ink-strong: #ffffff;
+  --chrome-dim: #a4abb6;
+  --accent: #7aa6da;
+}
+
 * {
   box-sizing: border-box;
 }

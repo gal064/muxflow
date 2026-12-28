@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, fixedChromeText, metrics, typeScale } from "../tokens";
+import { colors, fixedChromeText, metrics, typeScale, themedStyles, useMobileTheme } from "../tokens";
 
 export interface ListRowProps {
   title: string;
@@ -24,6 +24,7 @@ export interface ListRowProps {
 
 /** A list row per §9.3/§9.4: hairline-separated, title 16 sp, second line 13 sp `--chrome-dim`. */
 export function ListRow({ title, subtitle, height, edgeColor, accessibilityLabel, leading, titleAccessory, trailing, dimmed, onPress, onLongPress, disabled, titleColor }: ListRowProps) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
@@ -49,7 +50,7 @@ export function ListRow({ title, subtitle, height, edgeColor, accessibilityLabel
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   row: {
     borderBottomColor: colors.chromeHairline,
     borderBottomWidth: metrics.hairlineWidth,
@@ -72,4 +73,4 @@ const styles = StyleSheet.create({
   titleAccessory: { flexShrink: 0 },
   subtitle: { color: colors.chromeDim, flexShrink: 1, fontSize: typeScale.rowSecondary },
   trailing: { alignItems: "flex-end" },
-});
+}));

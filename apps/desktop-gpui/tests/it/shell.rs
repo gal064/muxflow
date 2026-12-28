@@ -50,6 +50,24 @@ fn saved_theme_and_scale_reach_the_window(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn saved_black_reaches_the_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_state(dir.path(), "black", 1.0);
+    cx.update(|cx| boot(&path, cx));
+    let (_, window_cx) = cx.add_window_view(Shell::new);
+    window_cx.update(|_, cx| {
+        let appearance = cx.global::<Appearance>();
+        assert_eq!(appearance.preference, ThemePreference::Black);
+        assert!(appearance.is_dark);
+        assert_eq!(appearance.palette, theme::black());
+        assert_eq!(
+            Theme::global(cx).background,
+            theme::black().chrome_bg.into()
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn the_minimum_size_is_tauris(cx: &mut TestAppContext) {
     let options = cx.update(|cx| {
         boot(Path::new(NO_STATE), cx);

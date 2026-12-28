@@ -1,4 +1,4 @@
-import { lightTerminalTheme, terminalTheme } from "@muxflow/client-core";
+import { blackTerminalTheme, lightTerminalTheme, terminalTheme } from "@muxflow/client-core";
 
 /**
  * Which palette the terminal is drawn in. It follows the colors the host
@@ -6,14 +6,21 @@ import { lightTerminalTheme, terminalTheme } from "@muxflow/client-core";
  * program such as Codex paints explicit backgrounds for the palette it was
  * told about, and they are only readable on that palette.
  */
-export type TerminalScheme = "dark" | "light";
+export type TerminalScheme = "dark" | "light" | "black";
+
+/** Keep a host's light palette readable, but use Black for every dark host palette. */
+export function effectiveTerminalScheme(hostScheme: TerminalScheme, mobileTheme: "dark" | "black"): TerminalScheme {
+  return mobileTheme === "black" && hostScheme !== "light" ? "black" : hostScheme;
+}
 
 /** Before a host reports colors, and for an older host that never does. */
 export const DEFAULT_TERMINAL_SCHEME: TerminalScheme = "dark";
 
 /** The desktop's light terminal is exactly `lightTerminalTheme`. */
-export function terminalThemeFor(scheme: TerminalScheme): typeof terminalTheme | typeof lightTerminalTheme {
-  return scheme === "light" ? lightTerminalTheme : terminalTheme;
+export function terminalThemeFor(scheme: TerminalScheme): typeof terminalTheme | typeof lightTerminalTheme | typeof blackTerminalTheme {
+  if (scheme === "light") return lightTerminalTheme;
+  if (scheme === "black") return blackTerminalTheme;
+  return terminalTheme;
 }
 
 /**

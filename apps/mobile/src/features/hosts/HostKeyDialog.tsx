@@ -1,7 +1,7 @@
 import { StyleSheet, Text } from "react-native";
 
 import { Dialog } from "../../ui/components/Dialog";
-import { colors, fonts, typeScale } from "../../ui/tokens";
+import { colors, fonts, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { useHostKeyPrompt } from "./hooks";
 
 /**
@@ -11,6 +11,7 @@ import { useHostKeyPrompt } from "./hooks";
  * `hostKeyNotTrusted`.
  */
 export function HostKeyDialog() {
+  useMobileTheme();
   const pending = useHostKeyPrompt((state) => state.pending);
   const answer = useHostKeyPrompt((state) => state.answer);
   const prompt = pending?.prompt;
@@ -38,11 +39,11 @@ export function HostKeyDialog() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   body: { color: colors.chromeInk, fontSize: typeScale.body, lineHeight: 20 },
   fingerprint: {
     color: colors.chromeInkStrong,
     fontFamily: fonts.mono,
     fontSize: typeScale.keyMono,
   },
-});
+}));

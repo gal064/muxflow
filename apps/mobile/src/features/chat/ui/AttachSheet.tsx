@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Sheet } from "../../../ui/components/Sheet";
-import { colors, typeScale } from "../../../ui/tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import type { AttachChoice } from "../attach/pickers";
 import { CameraIcon, FileIcon, ImageIcon } from "./AttachIcons";
 
@@ -18,6 +18,7 @@ const CLOSE_WAIT_MS = 700;
 
 /** What the plus button opens (mobile-chat-mock.html, S7): where the file comes from. */
 export function AttachSheet({ visible, onDismiss, onChoose }: AttachSheetProps) {
+  useMobileTheme();
   // iOS shows one thing at a time: its picker opens once the sheet has closed,
   // or after a moment if the sheet never says that it has.
   const waiting = useRef<{ choice: AttachChoice; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
@@ -45,6 +46,7 @@ export function AttachSheet({ visible, onDismiss, onChoose }: AttachSheetProps) 
 }
 
 function Choice({ icon, label, last, onPress }: { icon: ReactNode; label: string; last?: boolean; onPress: () => void }) {
+  useMobileTheme();
   return (
     <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.row, last && styles.rowLast, pressed && styles.pressed]}>
       <View style={styles.icon}>{icon}</View>
@@ -53,10 +55,10 @@ function Choice({ icon, label, last, onPress }: { icon: ReactNode; label: string
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   row: { alignItems: "center", borderBottomColor: colors.chromeHairline, borderBottomWidth: 1, flexDirection: "row", gap: 12, minHeight: 52, paddingHorizontal: 2 },
   rowLast: { borderBottomWidth: 0 },
   pressed: { opacity: 0.6 },
   icon: { alignItems: "center", width: 24 },
   label: { color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.body },
-});
+}));

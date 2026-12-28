@@ -2,7 +2,7 @@ import * as Clipboard from "expo-clipboard";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { Button } from "../../ui/components/Button";
-import { colors, fonts, typeScale } from "../../ui/tokens";
+import { colors, fonts, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { diagnosticHeader } from "../../session/diagnosticSnapshot";
 import { logText } from "../../session/log";
 import { getConnection } from "../../session/connectionManager";
@@ -19,6 +19,7 @@ export interface LogViewerProps {
  * sheet. Nothing leaves the phone unless the user taps Copy.
  */
 export function LogViewer({ visible, onDismiss }: LogViewerProps) {
+  useMobileTheme();
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onDismiss} statusBarTranslucent>
       {visible ? <LogContents onDismiss={onDismiss} /> : null}
@@ -28,6 +29,7 @@ export function LogViewer({ visible, onDismiss }: LogViewerProps) {
 
 /** Unmounted while hidden, so normal diagnostic writes do not cause React renders. */
 function LogContents({ onDismiss }: { onDismiss: () => void }) {
+  useMobileTheme();
   const lines = useLog((state) => state.lines);
   const clear = useLog((state) => state.clear);
   const copy = async () => {
@@ -72,7 +74,7 @@ function LogContents({ onDismiss }: { onDismiss: () => void }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   bar: {
     alignItems: "center",
@@ -98,4 +100,4 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
     padding: 12,
   },
-});
+}));

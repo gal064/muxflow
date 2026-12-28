@@ -8,7 +8,7 @@ import { connectHost, disconnectHost, getConnection } from "../../session/connec
 import { findHost, hostAddress } from "../../store/hostsStore";
 import { Button, Hairline } from "../../ui/components/Button";
 import { Sheet } from "../../ui/components/Sheet";
-import { colors, fonts, typeScale } from "../../ui/tokens";
+import { colors, fonts, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { connectionStateLabel } from "./connectionLabels";
 import { useDiagnostics, useHosts, useSession } from "./hooks";
 import { LogViewer } from "./LogViewer";
@@ -38,6 +38,7 @@ export function useConnectionSheet(): SheetState {
 
 /** Connection sheet — design.md §9.8. */
 export function ConnectionSheet() {
+  useMobileTheme();
   const { visible, close } = useConnectionSheet();
   const [logVisible, setLogVisible] = useState(false);
   const connection = useSession((state) => state.connection);
@@ -92,6 +93,7 @@ export function ConnectionSheet() {
 }
 
 function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+  useMobileTheme();
   return (
     <View style={styles.row}>
       <Text style={styles.label}>{label}</Text>
@@ -102,11 +104,11 @@ function Row({ label, value, mono = false }: { label: string; value: string; mon
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   row: { flexDirection: "row", gap: 16, paddingVertical: 12 },
   label: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, width: 88 },
   value: { color: colors.chromeInk, flex: 1, fontSize: typeScale.rowSecondary },
   mono: { fontFamily: fonts.mono },
   actions: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 16 },
   spacer: { flex: 1 },
-});
+}));

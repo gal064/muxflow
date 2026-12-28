@@ -2,7 +2,7 @@ import * as Clipboard from "expo-clipboard";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { chatText, colors, fixedChromeText } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { replyTime } from "../messageTime";
 import { CheckIcon, CopyIcon, ForkIcon } from "./MessageIcons";
 
@@ -28,6 +28,7 @@ export interface ReplyActionsProps {
  * the same in the sheet a hold opens.
  */
 export function ReplyActions({ text, atUnixMillis, onFork, forking = false, forkDisabled = false }: ReplyActionsProps) {
+  useMobileTheme();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -76,10 +77,10 @@ const HEIGHT = 28;
 // Each button is smaller than a touch target; the slop makes it 44 dp both ways, and the gap keeps two from overlapping.
 const SLOP = { bottom: (44 - HEIGHT) / 2, left: (44 - WIDTH) / 2, right: (44 - WIDTH) / 2, top: (44 - HEIGHT) / 2 } as const;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   // The first icon lines up with the reply's text, not with its button's edge.
   row: { alignItems: "center", flexDirection: "row", gap: 44 - WIDTH, marginLeft: -(WIDTH - ICON) / 2 },
   button: { alignItems: "center", height: HEIGHT, justifyContent: "center", width: WIDTH },
   pressed: { opacity: 0.6 },
   time: { color: colors.chromeDim, flexShrink: 1, fontSize: chatText.meta, fontVariant: ["tabular-nums"] },
-});
+}));

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { colors, fixedChromeText, stateColors, typeScale } from "../../ui/tokens";
+import { colors, fixedChromeText, stateColors, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { useAnimationsAllowed } from "../../ui/useAnimationsAllowed";
 import { Spinner } from "../agents/ui/Spinner";
 import { elapsed } from "../chat/steps";
@@ -27,6 +27,7 @@ export function VoiceFullScreen({ working, waiting, workingSince, reply, childre
   /** The talk pane. */
   children: ReactNode;
 }) {
+  useMobileTheme();
   return (
     // The safe area is taken where the screen draws under the system bars, and only there.
     <SafeAreaView accessibilityViewIsModal edges={["top", "bottom"]} style={styles.root}>
@@ -43,6 +44,7 @@ export function VoiceFullScreen({ working, waiting, workingSince, reply, childre
 }
 
 function WorkingLine({ since }: { since: number | undefined }) {
+  useMobileTheme();
   const animate = useAnimationsAllowed();
   const ran = useRan(since);
   return (
@@ -54,7 +56,7 @@ function WorkingLine({ since }: { since: number | undefined }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   // Over everything the screen drew before it; elevation too, as Android draws an elevated sibling above a later one.
   root: { bottom: 0, left: 0, position: "absolute", right: 0, top: 0, backgroundColor: colors.chromeBg, elevation: 10, zIndex: 10 },
   top: { gap: 6, paddingBottom: 10, paddingHorizontal: 12, paddingTop: 10 },
@@ -63,4 +65,4 @@ const styles = StyleSheet.create({
   waiting: { color: stateColors.blocked, fontSize: typeScale.rowSecondary, fontWeight: "600", minHeight: 22 },
   time: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, fontVariant: ["tabular-nums"] },
   caption: { color: colors.chromeDim, fontSize: typeScale.meta },
-});
+}));

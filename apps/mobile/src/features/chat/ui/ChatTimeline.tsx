@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { FlatList, Keyboard, PixelRatio, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ListRenderItemInfo, type NativeScrollEvent, type NativeSyntheticEvent, type ViewInstance } from "react-native";
 
 import { ChatItemKind, type ChatItem } from "../../../protocol/gen/chat_pb";
-import { chatText, colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { ChatMarkdown } from "../markdown/ChatMarkdown";
 import { isStep } from "../steps";
 import { latestMark, type OlderState, type TimelineRow } from "../timelineRows";
@@ -78,6 +78,7 @@ function heightNow(view: ViewInstance | null): number | undefined {
  * moves nothing on screen.
  */
 export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, onEdit, messages, replyAudio }: ChatTimelineProps) {
+  useMobileTheme();
   const list = useRef<FlatList<TimelineRow>>(null);
   // How far the reader is from the newest message, as the list last reported it.
   const offset = useRef(0);
@@ -335,6 +336,7 @@ function rowKey(row: TimelineRow): string {
 
 /** The line at the top of the conversation about the messages before it. */
 function OlderRow({ older, onRetry }: { older: "loading" | "failed" | "unavailable" | "more"; onRetry: () => void }) {
+  useMobileTheme();
   if (older === "failed" || older === "more") {
     return (
       <View style={[styles.cell, styles.olderFailed]}>
@@ -364,6 +366,7 @@ interface MessageRowProps {
 }
 
 const RowView = memo(function RowView({ row, canEdit, onEdit, onHold, marked, dimmed, under }: MessageRowProps & { row: TimelineRow; dimmed: boolean }) {
+  useMobileTheme();
   const timeline = useContext(TimelineOpenContext);
   const view = useRef<ViewInstance>(null);
   const cell = useMemo(() => ({ key: row.key, view }), [row.key]);
@@ -390,6 +393,7 @@ const RowView = memo(function RowView({ row, canEdit, onEdit, onHold, marked, di
 });
 
 const TimelineItem = memo(function TimelineItem({ item, canEdit, onEdit, onHold, marked, under }: MessageRowProps & { item: ChatItem }) {
+  useMobileTheme();
   // The same hold for what scrolls sideways inside the reply, which answers its own touches.
   const hold = useMemo(() => ({ onLongPress: () => onHold(item), delayMs: HOLD_MS }), [item, onHold]);
   switch (item.kind) {
@@ -446,6 +450,7 @@ const TimelineItem = memo(function TimelineItem({ item, canEdit, onEdit, onHold,
  * One still on its way has neither.
  */
 function UserBubble({ children, onEdit, onHold, marked = false, pending }: { children: ReactNode; onEdit?: (() => void) | undefined; onHold?: (() => void) | undefined; marked?: boolean; pending?: boolean }) {
+  useMobileTheme();
   return (
     <View style={styles.userRow}>
       <Pressable
@@ -464,7 +469,7 @@ function UserBubble({ children, onEdit, onHold, marked = false, pending }: { chi
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   wrap: { flex: 1 },
   list: { flex: 1 },
   // The list is drawn turned over, and on Android mirrored too, so its own
@@ -524,4 +529,4 @@ const styles = StyleSheet.create({
   reply: { alignSelf: "stretch", gap: 2 },
   assistant: { alignSelf: "stretch" },
   faint: { color: colors.chromeDim, fontSize: chatText.body },
-});
+}));

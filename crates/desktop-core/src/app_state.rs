@@ -57,6 +57,7 @@ pub enum ThemePreference {
     System,
     Light,
     Dark,
+    Black,
 }
 
 /// Whether an agent event plays its cue.
@@ -971,6 +972,10 @@ mod tests {
         assert_eq!(
             boot_script(ThemePreference::Light, 1.2),
             r#"window.__muxflowBoot = {"theme":"light","uiScale":1.2};"#
+        );
+        assert_eq!(
+            boot_script(ThemePreference::Black, 1.0),
+            r#"window.__muxflowBoot = {"theme":"black","uiScale":1.0};"#
         );
         assert_eq!(
             boot_script(ThemePreference::System, 1.0),

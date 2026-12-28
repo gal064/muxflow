@@ -33,7 +33,7 @@ describe("parsePersistedPrefs", () => {
     ['{"agentListMode":"Pinned"}', "priority"],
     ['{"agentListMode":"priority"}', "priority"],
   ])("%j → %s", (raw, mode) => {
-    expect(parsePersistedPrefs(raw)).toEqual({ agentListMode: mode, agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: 13, chatMicTipDone: false });
+    expect(parsePersistedPrefs(raw)).toEqual({ agentListMode: mode, agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: 13, theme: "dark", chatMicTipDone: false });
   });
 
   it.each<[string, number, boolean]>([
@@ -63,6 +63,12 @@ describe("parsePersistedPrefs", () => {
     expect(parsePersistedPrefs('{"terminalFontSize":14}').terminalFontSize).toBe(13);
     expect(parsePersistedPrefs('{"terminalFontSize":"15"}').terminalFontSize).toBe(13);
   });
+
+  it("defaults missing or unknown themes to dark and accepts Black", () => {
+    expect(parsePersistedPrefs('{}').theme).toBe("dark");
+    expect(parsePersistedPrefs('{"theme":"light"}').theme).toBe("dark");
+    expect(parsePersistedPrefs('{"theme":"black"}').theme).toBe("black");
+  });
 });
 
 describe("prefsStore", () => {
@@ -81,7 +87,7 @@ describe("prefsStore", () => {
     store.getState().setAgentListMode("workspace");
     expect(store.getState().agentListMode).toBe("workspace");
     await vi.waitFor(() => expect(setItem).toHaveBeenCalledTimes(1));
-    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "workspace", agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: 13, chatMicTipDone: false });
+    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "workspace", agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: 13, theme: "dark", chatMicTipDone: false });
 
     const restarted = createPrefsStore(storage);
     await restarted.getState().hydrate();
@@ -105,7 +111,7 @@ describe("prefsStore", () => {
     // Setting the value already held writes nothing.
     store.getState().setVoiceKeepAwake(true);
     await vi.waitFor(() => expect(setItem).toHaveBeenCalledTimes(4));
-    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "pinned", agentCommand: "codex", voicePlaybackRate: 2, voiceAutoPlay: false, voiceKeepAwake: true, voicePlayScreenOff: false, terminalFontSize: 13, chatMicTipDone: false });
+    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "pinned", agentCommand: "codex", voicePlaybackRate: 2, voiceAutoPlay: false, voiceKeepAwake: true, voicePlayScreenOff: false, terminalFontSize: 13, theme: "dark", chatMicTipDone: false });
     const restarted = createPrefsStore(storage);
     await restarted.getState().hydrate();
     expect(restarted.getState()).toMatchObject({ agentListMode: "pinned", voicePlaybackRate: 2, voiceAutoPlay: false, voiceKeepAwake: true, voicePlayScreenOff: false });
@@ -120,6 +126,28 @@ describe("prefsStore", () => {
     const restarted = createPrefsStore(storage);
     await restarted.getState().hydrate();
     expect(restarted.getState().terminalFontSize).toBe(17);
+  });
+
+  it("persists Black without changing the other preferences", async () => {
+    const { storage, values, setItem } = fakeStore();
+    const store = createPrefsStore(storage);
+    await store.getState().hydrate();
+    store.getState().setTheme("black");
+    await vi.waitFor(() => expect(setItem).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({
+      agentListMode: "priority",
+      agentCommand: "codex",
+      voicePlaybackRate: 1,
+      voiceAutoPlay: true,
+      voiceKeepAwake: false,
+      voicePlayScreenOff: true,
+      terminalFontSize: 13,
+      theme: "black",
+      chatMicTipDone: false,
+    });
+    const restarted = createPrefsStore(storage);
+    await restarted.getState().hydrate();
+    expect(restarted.getState().theme).toBe("black");
   });
 
   it("persists the command used by the New agent shortcut", async () => {

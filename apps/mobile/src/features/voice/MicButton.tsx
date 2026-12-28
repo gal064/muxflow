@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Animated, Easing, type GestureResponderEvent, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { LockIcon, MicIcon, TrashIcon } from "../../ui/components/MediaIcons";
-import { colors, typeScale } from "../../ui/tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { horizontalVoiceGesture, previewVoiceGesture, VOICE_GESTURE_THRESHOLD, type VoiceGestureDirection } from "./voiceGesture";
 import type { VoicePhase } from "./voiceStore";
 
@@ -29,6 +29,7 @@ const DRAG_PREVIEW_LIMIT = VOICE_GESTURE_THRESHOLD - 8;
  * ring while recording, spinner while the host works), not the hit area.
  */
 export function MicButton({ phase, disabled, hint, note, onPressIn, onSubmit, onLock, onCancel }: MicButtonProps) {
+  useMobileTheme();
   const pulse = useRef(new Animated.Value(0)).current;
   const dragX = useRef(new Animated.Value(0)).current;
   const [gestureDirection, setGestureDirection] = useState<VoiceGestureDirection>();
@@ -147,6 +148,7 @@ export function MicButton({ phase, disabled, hint, note, onPressIn, onSubmit, on
 }
 
 function GestureTarget({ action, active }: { action: VoiceGestureDirection; active: boolean }) {
+  useMobileTheme();
   const lock = action === "lock";
   const color = active ? colors.accentInk : lock ? colors.accent : colors.dangerInk;
   return (
@@ -159,7 +161,7 @@ function GestureTarget({ action, active }: { action: VoiceGestureDirection; acti
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   // Grow-only: in the pane's natural mode (no fixed height) the surface sizes to
   // its content; a `flex: 1` there means basis 0 and a clipped disc. In the
   // large mode the fixed-height pane hands it the remaining height.
@@ -188,4 +190,4 @@ const styles = StyleSheet.create({
   label: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle, fontWeight: "600" },
   gestureHint: { color: colors.chromeDim, fontSize: typeScale.meta, textAlign: "center" },
   hint: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, paddingHorizontal: 24, textAlign: "center" },
-});
+}));

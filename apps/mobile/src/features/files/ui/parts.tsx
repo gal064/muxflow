@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, fixedChromeText, fonts, metrics, radii, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, fonts, metrics, radii, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 
 /** The app-bar title block: title, and under it a single middle-ellipsised path. */
 export function TitleBlock({ title, subtitle }: { title: string; subtitle: string }) {
+  useMobileTheme();
   return (
     <View style={styles.titleBlock}>
       <Text {...fixedChromeText} style={styles.title} numberOfLines={1} ellipsizeMode="tail">
@@ -23,6 +24,7 @@ export function TitleBlock({ title, subtitle }: { title: string; subtitle: strin
 
 /** §9.6 step 1: a centred spinner while the root resolves and the listing loads. */
 export function CentredSpinner() {
+  useMobileTheme();
   return (
     <View style={styles.centred}>
       <ActivityIndicator color={colors.accent} />
@@ -38,6 +40,7 @@ export function CentredSpinner() {
  * not see my file", so it is set in the reading ink, not the de-emphasised one.
  */
 export function CentredMessage({ message, tone = "primary" }: { message: string; tone?: "primary" | "quiet" }) {
+  useMobileTheme();
   return (
     <View style={styles.centred}>
       <Text style={tone === "quiet" ? styles.messageQuiet : styles.message}>{message}</Text>
@@ -47,6 +50,7 @@ export function CentredMessage({ message, tone = "primary" }: { message: string;
 
 /** The error state §9.6 step 7 and §9.7 step 3 both describe: a message and `Retry`. */
 export function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  useMobileTheme();
   return (
     <View style={styles.centred}>
       <Text style={styles.error}>{message}</Text>
@@ -71,6 +75,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry: () 
  * bar silently never moves.
  */
 export function StreamingBar() {
+  useMobileTheme();
   const progress = useRef(new Animated.Value(0)).current;
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -104,7 +109,7 @@ export function StreamingBar() {
 
 const PROGRESS_BAR_FRACTION = 0.4;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   titleBlock: {
     justifyContent: "center",
     minWidth: 0,
@@ -171,4 +176,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     height: metrics.hairlineWidth * 2,
   },
-});
+}));

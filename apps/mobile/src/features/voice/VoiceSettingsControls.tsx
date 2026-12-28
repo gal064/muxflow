@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useStore } from "zustand";
 
 import { prefsStore } from "../../store/prefsStore";
-import { colors, fixedChromeText, radii, typeScale } from "../../ui/tokens";
+import { colors, fixedChromeText, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { SpeedButton } from "./SpeedButton";
 
 /**
@@ -11,6 +11,7 @@ import { SpeedButton } from "./SpeedButton";
  * speed button stands alone, for a controls row with no room for the word.
  */
 export function VoiceSettingsControls({ caption = true }: { caption?: boolean }) {
+  useMobileTheme();
   const playbackRate = useStore(prefsStore, (s) => s.voicePlaybackRate);
   const autoPlay = useStore(prefsStore, (s) => s.voiceAutoPlay);
   return (
@@ -33,7 +34,7 @@ export function VoiceSettingsControls({ caption = true }: { caption?: boolean })
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   speedGroup: { alignItems: "center", flexDirection: "row", gap: 8 },
   speedCaption: { color: colors.chromeDim, fontSize: typeScale.rowSecondary },
   autoPlayToggle: { alignItems: "center", backgroundColor: colors.chromeRaised, borderRadius: radii.card, height: 40, justifyContent: "center", minWidth: 98, paddingHorizontal: 10 },
@@ -41,4 +42,4 @@ const styles = StyleSheet.create({
   label: { color: colors.chromeInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },
   labelOn: { color: colors.accentInk },
   pressed: { opacity: 0.75 },
-});
+}));

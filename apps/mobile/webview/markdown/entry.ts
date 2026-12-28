@@ -8,6 +8,7 @@
 // Message contract, JSON over `postMessage`:
 //
 //   RN → page   { t: "render", source }   render Markdown into the body
+//   RN → page   { t: "theme", theme }     switch between dark and Black
 //   page → RN   { t: "ready" }            the page is listening
 //   page → RN   { t: "link", href }       a link was tapped; RN decides
 //   page → RN   { t: "image", src }       first nearby file, or null to cancel
@@ -48,6 +49,11 @@ function readNext(): void {
   if (next === loading) return;
   loading = next;
   post({ t: "image", src: next ?? null });
+}
+
+function applyTheme(theme: unknown): void {
+  if (theme !== "dark" && theme !== "black") return;
+  document.documentElement.dataset.theme = theme;
 }
 
 function render(source: string): void {
@@ -92,12 +98,13 @@ function showImage(src: string, url: unknown): void {
 
 function handle(data: unknown): void {
   if (typeof data !== "string") return;
-  let message: { t?: unknown; source?: unknown; src?: unknown; url?: unknown };
+  let message: { t?: unknown; source?: unknown; src?: unknown; url?: unknown; theme?: unknown };
   try {
     message = JSON.parse(data) as typeof message;
   } catch {
     return;
   }
+  if (message.t === "theme") applyTheme(message.theme);
   if (message.t === "render" && typeof message.source === "string") render(message.source);
   if (message.t === "image" && typeof message.src === "string") showImage(message.src, message.url);
 }

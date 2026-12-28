@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, fixedChromeText, metrics, typeScale } from "../../ui/tokens";
+import { colors, fixedChromeText, metrics, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { backoffSeconds, connectingStripText, reconnectingStripText } from "./connectionLabels";
 import { describeConnectionFailure } from "./errorMatrix";
 import { useConnectionSheet } from "./ConnectionSheet";
@@ -12,6 +12,7 @@ import { useDiagnostics, useSession } from "./hooks";
  * on every screen while the connection is not `connected`.
  */
 export function ConnectionStrip() {
+  useMobileTheme();
   const connection = useSession((state) => state.connection);
   const lastClose = useDiagnostics((state) => state.lastClose);
   const sheet = useConnectionSheet();
@@ -79,7 +80,7 @@ function useCountdown(state: string, attempt: number): number {
   return secondsLeft;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   strip: {
     alignItems: "center",
     flexDirection: "row",
@@ -95,4 +96,4 @@ const styles = StyleSheet.create({
   warnText: { color: colors.warn },
   dangerText: { color: colors.dangerInk },
   details: { color: colors.dangerInk, flexShrink: 0, fontWeight: "600" },
-});
+}));

@@ -6,7 +6,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { ConnectionModals } from "../src/features/hosts/ConnectionModals";
 import { notificationsNavigatorReady } from "../src/features/notifications";
 import { wireApp } from "../src/session/appWiring";
-import { colors, typeScale } from "../src/ui/tokens";
+import { colors, typeScale, useMobileTheme } from "../src/ui/tokens";
 
 wireApp();
 
@@ -16,6 +16,7 @@ wireApp();
  * The Terminal screen is the one screen without a standard app bar (§9.5).
  */
 export default function RootLayout() {
+  useMobileTheme();
   // expo-router binds `router` in a layout effect of this first commit, so by
   // this effect a notification tap that launched the app can be routed.
   useEffect(notificationsNavigatorReady, []);

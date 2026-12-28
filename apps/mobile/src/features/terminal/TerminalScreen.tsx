@@ -37,7 +37,7 @@ import { externalLinkTarget } from "../../ui/externalLinks";
 import { useSession } from "../../ui/hooks";
 import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
 import { lightColors } from "@muxflow/client-core";
-import { colors, radii, typeScale } from "../../ui/tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { displayMessageFor } from "../files/errors";
 import { filesStore } from "../files/filesStore";
 import { FILE_VIEWER_COPY } from "../files/presentation";
@@ -49,6 +49,7 @@ import { KeyChips } from "./KeyChips";
 import { TerminalController, type TerminalSnapshot } from "./TerminalController";
 import { terminalRegistry } from "./terminalRegistry";
 import { paneTerminalScheme } from "./paneTerminalScheme";
+import { effectiveTerminalScheme } from "./terminalScheme";
 import { TerminalWebView, type TerminalWebViewHandle } from "./TerminalWebView";
 import { withFilePaths } from "./terminalText";
 import { useTerminalCommands } from "./useTerminalCommands";
@@ -71,6 +72,7 @@ const voiceModes = new Set<string>();
  * talk pane in its place.
  */
 export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScreenProps) {
+  const mobileTheme = useMobileTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   // Padding by the keyboard keeps the chips and input bar visible and shrinks
@@ -101,7 +103,7 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
     ? agentTitle(state, agent)
     : `${stripAgentStatusGlyphs(session?.name ?? sessionId)} · ${stripAgentStatusGlyphs(window?.name ?? "")}`.replace(/ · $/, "");
   const agentPresent = agent?.present === true;
-  const scheme = paneTerminalScheme(state, paneId);
+  const scheme = effectiveTerminalScheme(paneTerminalScheme(state, paneId), mobileTheme);
   const working = agent !== undefined && markState(agent) === "working";
   const agentId = agent?.id;
   // Details (⋯ or the title): where the pane runs, then its Snooze and Close.
@@ -452,7 +454,7 @@ export function TerminalScreen({ paneId, sessionId, startInVoice }: TerminalScre
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   terminalArea: { backgroundColor: colors.chromeBg, flex: 1 },
   banner: {
@@ -479,4 +481,4 @@ const styles = StyleSheet.create({
   button: { backgroundColor: colors.accent, borderRadius: radii.card, paddingHorizontal: 20, paddingVertical: 10 },
   buttonText: { color: colors.accentInk, fontSize: typeScale.body, fontWeight: "600" },
   reply: { paddingHorizontal: 10, paddingTop: 8 },
-});
+}));

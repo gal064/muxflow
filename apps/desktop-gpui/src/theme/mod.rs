@@ -1,4 +1,4 @@
-//! Light and dark, UI scale, and the Kit theme derived from them.
+//! Light, dark, black, UI scale, and the Kit theme derived from them.
 //!
 //! Colors come from the generated [`palette`] (`packages/client-core`).
 //! Features read [`palette(cx)`](palette()) for their own surfaces and
@@ -14,7 +14,7 @@ use gpui_kit::{
     App, Global, Rgba, WindowAppearance,
     component::{Theme, ThemeConfig},
 };
-pub use palette::{Palette, dark, light};
+pub use palette::{Palette, black, dark, light};
 use serde_json::json;
 
 use crate::fonts;
@@ -37,7 +37,13 @@ pub fn palette(cx: &App) -> Palette {
 /// The theme and UI scale to show, from the saved preferences.
 pub fn apply(preference: ThemePreference, scale: f64, system: WindowAppearance, cx: &mut App) {
     let is_dark = resolve_dark(preference, system);
-    let palette = if is_dark { dark() } else { light() };
+    let palette = match preference {
+        ThemePreference::Black => black(),
+        ThemePreference::Light => light(),
+        ThemePreference::Dark => dark(),
+        ThemePreference::System if is_dark => dark(),
+        ThemePreference::System => light(),
+    };
     let scale = scale as f32;
     cx.set_global(Appearance {
         preference,
@@ -45,7 +51,14 @@ pub fn apply(preference: ThemePreference, scale: f64, system: WindowAppearance, 
         scale,
         palette,
     });
-    let config = Rc::new(kit_config(&palette, is_dark, scale));
+    let name = match preference {
+        ThemePreference::Black => "Muxflow Black",
+        ThemePreference::Light => "Muxflow Light",
+        ThemePreference::Dark => "Muxflow Dark",
+        ThemePreference::System if is_dark => "Muxflow Dark",
+        ThemePreference::System => "Muxflow Light",
+    };
+    let config = Rc::new(kit_config(&palette, is_dark, scale, name));
     Theme::update(cx, |theme| theme.apply_config(&config));
 }
 
@@ -61,7 +74,7 @@ pub fn follow_system(system: WindowAppearance, cx: &mut App) {
 
 fn resolve_dark(preference: ThemePreference, system: WindowAppearance) -> bool {
     match preference {
-        ThemePreference::Dark => true,
+        ThemePreference::Dark | ThemePreference::Black => true,
         ThemePreference::Light => false,
         ThemePreference::System => {
             matches!(
@@ -95,7 +108,7 @@ fn hex(color: Rgba) -> String {
 
 /// Kit derives every other component color from these. The UI scale drives the
 /// rem size through `font.size`, which Kit's root applies each frame.
-fn kit_config(palette: &Palette, is_dark: bool, scale: f32) -> ThemeConfig {
+fn kit_config(palette: &Palette, is_dark: bool, scale: f32, name: &str) -> ThemeConfig {
     let p = palette;
     let colors: serde_json::Map<String, serde_json::Value> = [
         ("background", p.chrome_bg),
@@ -148,7 +161,7 @@ fn kit_config(palette: &Palette, is_dark: bool, scale: f32) -> ThemeConfig {
     .map(|(key, color)| (key.to_owned(), hex(color).into()))
     .collect();
     serde_json::from_value(json!({
-        "name": if is_dark { "Muxflow Dark" } else { "Muxflow Light" },
+        "name": name,
         "mode": if is_dark { "dark" } else { "light" },
         "font.family": fonts::SANS,
         "font.size": 16. * scale,
@@ -212,6 +225,7 @@ mod tests {
     fn the_preference_picks_the_palette() {
         use WindowAppearance::{Dark, Light};
         assert!(resolve_dark(ThemePreference::Dark, Light));
+        assert!(resolve_dark(ThemePreference::Black, Light));
         assert!(!resolve_dark(ThemePreference::Light, Dark));
         assert!(resolve_dark(ThemePreference::System, Dark));
         assert!(!resolve_dark(ThemePreference::System, Light));
@@ -227,6 +241,16 @@ mod tests {
         assert_eq!(hex(palette.term_cursor), "#ffffffff");
         assert_eq!(hex(palette.term_selection_bg), "#ffffffff");
         assert_eq!(hex(palette.term_selection_fg), "#282c34ff");
+    }
+
+    #[test]
+    fn the_black_palette_uses_black_surfaces_and_near_black_borders() {
+        let palette = black();
+        assert_eq!(hex(palette.chrome_bg), "#000000ff");
+        assert_eq!(hex(palette.term_bg), "#000000ff");
+        assert_eq!(hex(palette.chrome_border), "#262626ff");
+        assert_eq!(hex(palette.chrome_hairline), "#1a1a1aff");
+        assert_eq!(hex(palette.chrome_selected_edge), "#262626ff");
     }
 
     #[test]

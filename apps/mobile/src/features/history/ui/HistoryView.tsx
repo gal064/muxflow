@@ -2,7 +2,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import type { HistoryEntry } from "../../../protocol/gen/history_pb";
 import { EmptyState } from "../../../ui/components/EmptyState";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { AgentIcon } from "../../agents/ui/AgentIcon";
 import { historyMeta, historySections } from "../historyModel";
 
@@ -31,6 +31,7 @@ export function entryKey(entry: Pick<HistoryEntry, "adapterId" | "nativeSessionI
  * one wakes and resumes it.
  */
 export function HistoryView({ rows, loading, error, total, query, onQuery, busyKey, now, onOpen }: HistoryViewProps) {
+  useMobileTheme();
   const sections = historySections(rows, query);
   return (
     <View style={styles.root}>
@@ -71,6 +72,7 @@ export function HistoryView({ rows, loading, error, total, query, onQuery, busyK
 }
 
 function HistoryRow({ entry, now, busy, onOpen }: { entry: HistoryEntry; now: number; busy: boolean; onOpen: (entry: HistoryEntry) => void }) {
+  useMobileTheme();
   const meta = historyMeta(entry, now);
   const title = entry.title || "Untitled session";
   const snoozed = entry.snoozedUntilUnixMillis > 0n && !entry.woke;
@@ -96,7 +98,7 @@ function HistoryRow({ entry, now, busy, onOpen }: { entry: HistoryEntry; now: nu
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   top: { alignItems: "center", flexDirection: "row", gap: 8, paddingBottom: 6, paddingHorizontal: 12, paddingTop: 8 },
   search: { borderColor: colors.chromeBorder, borderRadius: 16, borderWidth: 1, color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.body, minHeight: 40, paddingHorizontal: 12 },
@@ -112,4 +114,4 @@ const styles = StyleSheet.create({
   name: { color: colors.chromeInk, flex: 1, fontSize: typeScale.body, minWidth: 0 },
   meta: { color: colors.chromeDim, flexShrink: 0, fontSize: 11.5 },
   metaWoke: { color: colors.accent, fontWeight: "600" },
-});
+}));
