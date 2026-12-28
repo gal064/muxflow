@@ -5,6 +5,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { PAGE_RECEIVE_FUNCTION, parseFromPageMessage, type FromPageMessage, type ToPageMessage } from "./bridgeMessages";
 import { terminalDocument } from "./terminalDocument";
 import { terminalThemeFor, type TerminalScheme } from "./terminalScheme";
+import { themedStyles, useMobileTheme } from "../../ui/tokens";
 
 const TERMINAL_DOCUMENT_ORIGIN = "https://terminal.muxflow.invalid";
 const TERMINAL_DOCUMENT_URL = `${TERMINAL_DOCUMENT_ORIGIN}/`;
@@ -21,6 +22,7 @@ export interface TerminalWebViewHandle {
  */
 export const TerminalWebView = forwardRef<TerminalWebViewHandle, { onMessage: (message: FromPageMessage) => void; onLoadEnd?: () => void; scheme: TerminalScheme }>(
   function TerminalWebView({ onMessage, onLoadEnd, scheme }, ref) {
+    useMobileTheme();
     const webview = useRef<WebView<object>>(null);
     // Only the first scheme goes into the source: a new source would reload the
     // page and lose its buffer. Later changes arrive as `theme` messages.
@@ -66,6 +68,6 @@ export const TerminalWebView = forwardRef<TerminalWebViewHandle, { onMessage: (m
   },
 );
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   webview: { flex: 1 },
-});
+}));

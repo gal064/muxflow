@@ -1,10 +1,11 @@
 import { readFile, writeFile } from "node:fs/promises";
 import {
-  colors, lightColors, lightStateColors, lightTerminalTheme, stateColors, terminalCssTokens, terminalTheme,
+  blackColors, blackStateColors, blackTerminalTheme, colors, lightColors, lightStateColors, lightTerminalTheme, stateColors, terminalCssTokens, terminalTheme,
 } from "../src/palette.ts";
 
 const dark = { chrome: colors, terminal: terminalTheme, state: stateColors };
 const light = { chrome: lightColors, terminal: lightTerminalTheme, state: lightStateColors };
+const black = { chrome: blackColors, terminal: blackTerminalTheme, state: blackStateColors };
 
 // One theme's tokens, as `[name, value]`, in the order both outputs print them.
 // The names are the CSS custom properties without their leading dashes.
@@ -27,11 +28,12 @@ const banner = "GENERATED from src/palette.ts; run pnpm --filter @muxflow/client
 const block = (selector, theme) => `${selector} {\n${tokens(theme).map(([name, value]) => `  --${name}: ${value};`).join("\n")}\n}\n`;
 
 // Dark is the bare `:root`, so a document with no theme attribute is dark. The
-// `data-palette` selectors let one part of the page take the other palette:
+// `data-palette` selectors let one part of the page take another palette:
 // Markdown documents, when Settings gives them an appearance of their own.
 const css = `/* ${banner} */\n${[
   block(':root, [data-palette="dark"]', dark),
   block(':root[data-theme="light"], [data-palette="light"]', light),
+  block(':root[data-theme="black"], [data-palette="black"]', black),
 ].join("")}`;
 
 const rustField = (name) => name.replaceAll("-", "_");
@@ -59,7 +61,8 @@ ${tokens(dark).map(([name]) => `    pub ${rustField(name)}: Rgba,`).join("\n")}
 }
 
 ${rustTheme("dark", dark)}
-${rustTheme("light", light)}`;
+${rustTheme("light", light)}
+${rustTheme("black", black)}`;
 
 const outputs = [
   [new URL("../palette.css", import.meta.url), css],

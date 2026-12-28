@@ -10,7 +10,7 @@ import { ListDivider } from "../../../ui/components/ListDivider";
 import { ListRow } from "../../../ui/components/ListRow";
 import { StatusPill } from "../../../ui/components/StatusPill";
 import { useSession } from "../../../ui/hooks";
-import { colors, fonts, metrics, radii, typeScale } from "../../../ui/tokens";
+import { colors, fonts, metrics, radii, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { MicIcon, SnoozeIcon } from "../../../ui/components/MediaIcons";
 import { useAnimationsAllowed } from "../../../ui/useAnimationsAllowed";
 import { entryKey } from "../../history/ui/HistoryView";
@@ -40,6 +40,7 @@ interface AgentListProps {
 
 /** The Agents tab's list (design.md §9.3.1): the desktop's two orders, headed, and the priority order split by pin. */
 export function AgentList({ onOpen, onLongPress, onTalk, refreshing, onRefresh, empty, onLayout, woke, wokeBusyKey, onResume, onSnooze }: AgentListProps) {
+  useMobileTheme();
   const agents = useSession((s) => s.agents);
   const sessions = useSession((s) => s.sessions);
   const windows = useSession((s) => s.windows);
@@ -79,6 +80,7 @@ export function AgentList({ onOpen, onLongPress, onTalk, refreshing, onRefresh, 
 }
 
 function Item({ item, items, index, onOpen, onLongPress, onTalk, animate }: { item: AgentListItem; items: AgentListItem[]; index: number; onOpen(agent: Agent): void; onLongPress(agent: Agent): void; onTalk(agent: Agent): void; animate: boolean }) {
+  useMobileTheme();
   const afterDivider = items[index - 1]?.kind === "divider";
   switch (item.kind) {
     case "divider":
@@ -142,6 +144,7 @@ function Item({ item, items, index, onOpen, onLongPress, onTalk, animate }: { it
  * same section.
  */
 function WokeSection({ entries, busyKey, onResume, onSnooze }: { entries: HistoryEntry[]; busyKey: string | undefined; onResume(entry: HistoryEntry): void; onSnooze(entry: HistoryEntry): void }) {
+  useMobileTheme();
   const rowHeight = metrics.agentRowHeight;
   return (
     <>
@@ -181,6 +184,7 @@ function WokeSection({ entries, busyKey, onResume, onSnooze }: { entries: Histor
 }
 
 function TalkButton({ onPress, rowHeight }: { onPress(): void; rowHeight: number }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityLabel="Talk to agent"
@@ -213,6 +217,7 @@ const STATE_WORDS: Record<AgentDisplayState, string> = {
  * centred on the line.
  */
 function GroupHeading({ label, count, children, afterDivider }: { label: string; count: number; children?: React.ReactNode; afterDivider: boolean }) {
+  useMobileTheme();
   return (
     <View
       // The desktop's <h3>: reachable by heading navigation, the count spoken as a count.
@@ -248,6 +253,7 @@ function GroupHeading({ label, count, children, afterDivider }: { label: string;
  * the track's corner.
  */
 function ModeToggle({ mode, onChange }: { mode: AgentListMode; onChange(mode: AgentListMode): void }) {
+  useMobileTheme();
   return (
     <View style={styles.toggleRow}>
       <View accessibilityRole="tablist" style={styles.toggle}>
@@ -277,7 +283,7 @@ function ModeToggle({ mode, onChange }: { mode: AgentListMode; onChange(mode: Ag
 /** The pill sits this far inside the track on every side. */
 const TOGGLE_INSET = 2;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   list: { backgroundColor: colors.chromeBg, flex: 1 },
   fill: { flexGrow: 1, paddingBottom: metrics.quickCreateClearance },
   // The last row and its Talk button stay clear of the New agent | New terminal bar.
@@ -320,4 +326,4 @@ const styles = StyleSheet.create({
   talk: { alignItems: "center", height: 40, justifyContent: "center", position: "absolute", right: 16, width: 40 },
   talkSpace: { height: 40, width: 40 },
   talkPressed: { opacity: 0.7 },
-});
+}));

@@ -1,6 +1,6 @@
 import { StyleSheet, Text, TextInput, View, type KeyboardTypeOptions } from "react-native";
 
-import { colors, radii, typeScale } from "../../ui/tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 
 export interface HostFormFieldProps {
   label: string;
@@ -20,6 +20,7 @@ export function HostFormField({
   error,
   keyboardType,
 }: HostFormFieldProps) {
+  useMobileTheme();
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
@@ -40,7 +41,7 @@ export function HostFormField({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   field: { gap: 6 },
   label: { color: colors.chromeDim, fontSize: typeScale.rowSecondary },
   input: {
@@ -55,4 +56,4 @@ const styles = StyleSheet.create({
   },
   inputError: { borderColor: colors.danger },
   error: { color: colors.dangerInk, fontSize: typeScale.meta },
-});
+}));

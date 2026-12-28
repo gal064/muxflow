@@ -5,10 +5,11 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSshKey } from "../src/features/hosts/useSshKey";
 import { Button } from "../src/ui/components/Button";
 import { Dialog } from "../src/ui/components/Dialog";
-import { colors, fonts, radii, typeScale } from "../src/ui/tokens";
+import { colors, fonts, radii, typeScale, themedStyles, useMobileTheme } from "../src/ui/tokens";
 
 /** Your SSH key — design.md §9.9. */
 export default function KeyScreen() {
+  useMobileTheme();
   const { publicKey, busy, error, generate } = useSshKey();
   const [confirming, setConfirming] = useState(false);
 
@@ -77,7 +78,7 @@ export default function KeyScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   content: { gap: 20, padding: 16 },
   keyBox: { backgroundColor: colors.chromeRaised, borderRadius: radii.card, padding: 14 },
@@ -87,4 +88,4 @@ const styles = StyleSheet.create({
   error: { color: colors.dangerInk, fontSize: typeScale.rowSecondary },
   steps: { gap: 8 },
   step: { color: colors.chromeDim, fontSize: typeScale.body, lineHeight: 20 },
-});
+}));

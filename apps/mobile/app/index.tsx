@@ -12,10 +12,11 @@ import { sessionStore } from "../src/store/sessionStore";
 import { Button, Hairline } from "../src/ui/components/Button";
 import { Dialog } from "../src/ui/components/Dialog";
 import { Sheet } from "../src/ui/components/Sheet";
-import { colors, fixedChromeText, metrics, typeScale } from "../src/ui/tokens";
+import { colors, fixedChromeText, metrics, typeScale, themedStyles, useMobileTheme } from "../src/ui/tokens";
 
 /** Hosts — design.md §9.1. The first screen when no host is connected. */
 export default function HostsScreen() {
+  useMobileTheme();
   const hosts = useHosts((state) => state.hosts);
   const hydrated = useHosts((state) => state.hydrated);
   const [actionsFor, setActionsFor] = useState<SavedHost | null>(null);
@@ -112,6 +113,7 @@ function HostRow({
   onPress: () => void;
   onLongPress: () => void;
 }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityRole="button"
@@ -133,6 +135,7 @@ function HostRow({
 }
 
 function EmptyState() {
+  useMobileTheme();
   return (
     <View style={styles.empty}>
       <Text style={styles.glyph}>{">_"}</Text>
@@ -148,6 +151,7 @@ function EmptyState() {
 }
 
 function KeyLink() {
+  useMobileTheme();
   return (
     <Pressable onPress={() => router.push("/key")} accessibilityRole="link" style={styles.keyLink}>
       <Text style={styles.keyLinkLabel}>Your SSH key</Text>
@@ -156,6 +160,7 @@ function KeyLink() {
 }
 
 function SheetAction({ label, onPress, danger = false }: { label: string; onPress: () => void; danger?: boolean }) {
+  useMobileTheme();
   return (
     <Pressable onPress={onPress} accessibilityRole="button" style={styles.sheetAction}>
       <Text style={[styles.sheetActionLabel, danger ? styles.sheetActionDanger : null]}>{label}</Text>
@@ -170,7 +175,7 @@ function isLive(hostId: string): boolean {
   return state !== "idle" && state !== "failed" && state !== "incompatible";
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   row: {
     alignItems: "center",
@@ -207,4 +212,4 @@ const styles = StyleSheet.create({
   sheetAction: { paddingVertical: 16 },
   sheetActionLabel: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle },
   sheetActionDanger: { color: colors.dangerInk },
-});
+}));

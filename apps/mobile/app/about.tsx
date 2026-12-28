@@ -5,11 +5,12 @@ import { useStore } from "zustand";
 
 import { checkAppUpdate, installAppUpdate, openAppUpdates, updateStore } from "../src/features/update";
 import { Button } from "../src/ui/components/Button";
-import { colors, radii, typeScale } from "../src/ui/tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../src/ui/tokens";
 
 const appIcon = require("../assets/icon.png");
 
 export default function AboutScreen() {
+  useMobileTheme();
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <View style={styles.identity}>
@@ -28,6 +29,7 @@ export default function AboutScreen() {
 }
 
 function AndroidUpdates() {
+  useMobileTheme();
   const { update, checkStatus, downloading } = useStore(updateStore);
   const [installError, setInstallError] = useState(false);
   const checking = checkStatus === "checking";
@@ -75,6 +77,7 @@ function AndroidUpdates() {
 }
 
 function TestFlightUpdates() {
+  useMobileTheme();
   const [failed, setFailed] = useState(false);
   const error = "Couldn’t open TestFlight. Try again.";
   return (
@@ -93,7 +96,7 @@ function TestFlightUpdates() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   content: { gap: 24, padding: 16, paddingTop: 24 },
   identity: { alignItems: "center", flexDirection: "row", gap: 14 },
@@ -111,4 +114,4 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   error: { color: colors.dangerInk },
-});
+}));

@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { Button } from "../../ui/components/Button";
 import { Dialog } from "../../ui/components/Dialog";
 import { StreamingBar } from "../files/ui/parts";
-import { colors, fonts, radii, typeScale } from "../../ui/tokens";
+import { colors, fonts, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { formatBytes, provisionFraction, provisionPhaseLabel } from "./format";
 import type { VoiceController } from "./VoiceController";
 import { useVoice } from "./voiceHooks";
@@ -17,6 +17,7 @@ import type { VoiceHostStatus } from "./voiceStore";
  * progress lines re-render this card only.
  */
 export function VoiceStatusCard({ controller, connected }: { controller: VoiceController; connected: boolean }) {
+  useMobileTheme();
   const status = useVoice((s) => s.hostStatus);
   const [consent, setConsent] = useState(false);
   const size = formatBytes(status.modelDownloadBytes);
@@ -37,6 +38,7 @@ export function VoiceStatusCard({ controller, connected }: { controller: VoiceCo
 }
 
 function ReadinessCard({ status, connected, controller, size, onSetUp }: { status: VoiceHostStatus; connected: boolean; controller: VoiceController; size: string; onSetUp: () => void }) {
+  useMobileTheme();
   if (status.readiness === "ready") return null;
   if (!connected && status.readiness === "unknown") return null;
 
@@ -99,6 +101,7 @@ function ReadinessCard({ status, connected, controller, size, onSetUp }: { statu
 
 /** The consent dialog, mounted whatever the readiness so closing it is a `visible={false}` render, not an unmount mid-fade. */
 function ConsentDialog({ visible, size, onCancel, onConfirm }: { visible: boolean; size: string; onCancel: () => void; onConfirm: () => void }) {
+  useMobileTheme();
   return (
     <Dialog
       actions={[
@@ -113,7 +116,7 @@ function ConsentDialog({ visible, size, onCancel, onConfirm }: { visible: boolea
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   card: { backgroundColor: colors.chromeRaised, borderRadius: radii.card, gap: 10, marginHorizontal: 12, marginVertical: 8, padding: 16 },
   heading: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle, fontWeight: "600" },
   body: { color: colors.chromeInk, fontSize: typeScale.body },
@@ -122,4 +125,4 @@ const styles = StyleSheet.create({
   meta: { color: colors.chromeDim, fontSize: typeScale.meta },
   track: { backgroundColor: colors.chromeBorder, borderRadius: 2, height: 4, overflow: "hidden" },
   progress: { backgroundColor: colors.accent, height: 4 },
-});
+}));

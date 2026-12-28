@@ -4,6 +4,7 @@ import { HostConnection } from "../../protocol/HostConnection";
 import { EventKind, HostEventSchema, Operation, PaneResourceSchema, PaneResourceState, ResponseSchema, TerminalBytesSchema, type Envelope, type Request } from "../../protocol/gen/envelope_pb";
 import { FakeTransport, hostEnvelope, okResponse, serverHello, topologySnapshot } from "../../protocol/testing/fakeTransport";
 import { createSessionStore, type Agent } from "../../store/sessionStore";
+import { setActiveMobileTheme } from "../../ui/theme";
 import type { ToPageMessage } from "./bridgeMessages";
 import { ATTACH_RETRY_LIMIT, ATTACH_RETRY_MS, SUBMIT_DELAY_MS, TAKE_INTERVAL_MS, TerminalController, type AppForeground, type TerminalControllerOptions, type TerminalSnapshot } from "./TerminalController";
 import { TerminalRegistry } from "./terminalRegistry";
@@ -336,7 +337,10 @@ describe("TerminalController diagnostic summaries", () => {
 
 describe("TerminalController attach lifecycle (§7.6)", () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    setActiveMobileTheme("dark");
+  });
 
   it("inits the page with the chosen font size", () => {
     const h = harness({ fontSize: 17 });
@@ -356,6 +360,24 @@ describe("TerminalController attach lifecycle (§7.6)", () => {
     await h.controller.stop();
     h.store.getState().setTerminalScheme("light");
     expect(h.page).toEqual([{ t: "init", fontSize: 13, scheme: "light" }, { t: "theme", scheme: "dark" }]);
+  });
+
+  it("uses Black for dark terminals while preserving a host light scheme", () => {
+    setActiveMobileTheme("black");
+    const h = harness();
+    h.store.getState().applySnapshot(topologySnapshot());
+    h.store.setState({ agents: { codex: codexAgent("%1") } });
+    h.controller.start();
+    expect(h.page).toEqual([{ t: "init", fontSize: 13, scheme: "black" }]);
+    setActiveMobileTheme("dark");
+    setActiveMobileTheme("black");
+    h.store.getState().setTerminalScheme("light");
+    expect(h.page).toEqual([
+      { t: "init", fontSize: 13, scheme: "black" },
+      { t: "theme", scheme: "dark" },
+      { t: "theme", scheme: "black" },
+      { t: "theme", scheme: "light" },
+    ]);
   });
 
   it("goes light when Codex starts in the pane and dark again when it leaves", () => {

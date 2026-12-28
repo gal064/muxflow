@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, radii, typeScale } from "../tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../tokens";
 import { Button, type ButtonVariant } from "./Button";
 
 export interface DialogAction {
@@ -22,6 +22,7 @@ export interface DialogProps {
 
 /** A centred modal dialog: §9.10's host key prompt and every confirmation in §9.1/§9.9. */
 export function Dialog({ visible, title, message, children, actions, onDismiss }: DialogProps) {
+  useMobileTheme();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss} statusBarTranslucent>
       <Pressable style={styles.backdrop} onPress={onDismiss} accessibilityLabel="Close" />
@@ -47,7 +48,7 @@ export function Dialog({ visible, title, message, children, actions, onDismiss }
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   backdrop: { backgroundColor: "rgba(0, 0, 0, 0.5)", bottom: 0, left: 0, position: "absolute", right: 0, top: 0 },
   wrapper: { alignItems: "center", flex: 1, justifyContent: "center", padding: 24 },
   card: {
@@ -62,4 +63,4 @@ const styles = StyleSheet.create({
   message: { color: colors.chromeInk, fontSize: typeScale.body, lineHeight: 20 },
   actions: { flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 4 },
   action: { minWidth: 96 },
-});
+}));

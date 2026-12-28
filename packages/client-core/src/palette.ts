@@ -152,6 +152,33 @@ export const lightStateColors = {
   unknown: lightColors.chromeDim,
 } as const satisfies Record<keyof typeof stateColors, string>;
 
+// A true-black alternative to the blue-grey dark theme. Surfaces stay black or
+// very near black, and every border is a visible step above the black ground.
+export const blackColors = {
+  ...colors,
+  chromeBg: "#000000",
+  chromeRaised: "#0a0a0a",
+  chromeHairline: "#1a1a1a",
+  chromeBorder: "#262626",
+  chromeHover: "#141414",
+  chromeSelected: "#1f1f1f",
+  chromeSelectedEdge: "#262626",
+  accentInk: "#000000",
+} as const satisfies Record<keyof typeof colors, string>;
+
+export const blackTerminalTheme = {
+  ...terminalTheme,
+  background: "#000000",
+  cursorAccent: "#262626",
+  selectionForeground: "#000000",
+  black: "#000000",
+} as const satisfies Record<keyof typeof terminalTheme, string>;
+
+export const blackStateColors = {
+  ...stateColors,
+  unknown: blackColors.chromeDim,
+} as const satisfies Record<keyof typeof stateColors, string>;
+
 
 export const terminalCssTokens: Record<keyof typeof terminalTheme, string> = {
   background: "--term-bg",

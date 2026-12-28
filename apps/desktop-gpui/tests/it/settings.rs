@@ -24,7 +24,7 @@ use muxflow_gpui::{
     app::{self, Core},
     commands::{self, Commands, keymap::ShortcutOverrides},
     settings::{self, Prefs},
-    theme::Appearance,
+    theme::{self, Appearance},
     ui::shell::Shell,
     update::{self, Updater},
 };
@@ -434,6 +434,30 @@ fn the_theme_and_the_interface_size_apply_to_the_window_at_once(cx: &mut TestApp
     });
     let value = saved(cx, &state, |value| value["shell"]["uiScale"] == json!(1.2));
     assert_eq!(value["shell"]["theme"], json!("light"));
+}
+
+#[gpui_kit::test]
+fn black_is_a_saved_dark_palette(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = write_state(dir.path(), json!({ "theme": "dark", "uiScale": 1.0 }));
+    let handle = open_app(&state, cx);
+    open_settings(handle, Some("Appearance"), cx);
+
+    pick(handle, "settings-theme", 3, cx);
+    cx.read(|cx| {
+        let appearance = cx.global::<Appearance>();
+        assert_eq!(appearance.preference, ThemePreference::Black);
+        assert!(appearance.is_dark);
+        assert_eq!(appearance.palette, theme::black());
+        assert_eq!(
+            Theme::global(cx).background,
+            theme::black().chrome_bg.into()
+        );
+    });
+    let value = saved(cx, &state, |value| {
+        value["shell"]["theme"] == json!("black")
+    });
+    assert_eq!(value["shell"]["uiScale"], json!(1.0));
 }
 
 #[gpui_kit::test]

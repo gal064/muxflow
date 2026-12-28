@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, radii, typeScale } from "../tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../tokens";
 
 export interface SheetProps {
   visible: boolean;
@@ -14,6 +14,7 @@ export interface SheetProps {
 
 /** A bottom sheet: 12 dp corners (§10.1), tap outside to dismiss. */
 export function Sheet({ visible, onDismiss, onClosed, title, children }: SheetProps) {
+  useMobileTheme();
   return (
     <Modal visible={visible} transparent animationType="slide" onDismiss={onClosed} onRequestClose={onDismiss} statusBarTranslucent>
       <Pressable style={styles.backdrop} onPress={onDismiss} accessibilityLabel="Close" />
@@ -26,7 +27,7 @@ export function Sheet({ visible, onDismiss, onClosed, title, children }: SheetPr
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   backdrop: { backgroundColor: "rgba(0, 0, 0, 0.5)", flex: 1 },
   sheet: {
     backgroundColor: colors.chromeRaised,
@@ -51,4 +52,4 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     paddingBottom: 8,
   },
-});
+}));

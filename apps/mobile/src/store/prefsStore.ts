@@ -9,9 +9,15 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { isAgentListMode, type AgentListMode } from "../features/agents/agentListModel";
 import { DEFAULT_TERMINAL_FONT_SIZE, isTerminalFontSize, type TerminalFontSize } from "../features/terminal/sizing";
 import { secureStoreStorage, type KeyValueStorage } from "./secureStorage";
+import { setActiveMobileTheme, type MobileTheme } from "../ui/theme";
 
 export const PREFS_STORAGE_KEY = "muxflow.prefs.v1";
 export const DEFAULT_AGENT_COMMAND = "codex";
+export const DEFAULT_MOBILE_THEME: MobileTheme = "dark";
+
+export function isMobileTheme(value: unknown): value is MobileTheme {
+  return value === "dark" || value === "black";
+}
 
 export type VoicePlaybackRate = 1 | 1.5 | 2;
 export const VOICE_PLAYBACK_RATES: readonly VoicePlaybackRate[] = [1, 1.5, 2];
@@ -32,6 +38,8 @@ export interface PrefsPersisted {
   /** Android: keep playing voice replies when the phone is turned off on the Voice screen. */
   voicePlayScreenOff: boolean;
   terminalFontSize: TerminalFontSize;
+  /** Chrome and terminal palette. Dark remains the default for existing installs. */
+  theme: MobileTheme;
   /** Voice mode's card on dictating from the reply field is done: Got it, or a first dictation. */
   chatMicTipDone: boolean;
 }
@@ -51,12 +59,13 @@ export interface PrefsActions {
   setVoiceKeepAwake(keepAwake: boolean): void;
   setVoicePlayScreenOff(playScreenOff: boolean): void;
   setTerminalFontSize(size: TerminalFontSize): void;
+  setTheme(theme: MobileTheme): void;
   setChatMicTipDone(): void;
 }
 
 export type PrefsStore = StoreApi<PrefsState & PrefsActions>;
 
-export const DEFAULT_PREFS: PrefsPersisted = { agentListMode: "priority", agentCommand: DEFAULT_AGENT_COMMAND, voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE, chatMicTipDone: false };
+export const DEFAULT_PREFS: PrefsPersisted = { agentListMode: "priority", agentCommand: DEFAULT_AGENT_COMMAND, voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE, theme: DEFAULT_MOBILE_THEME, chatMicTipDone: false };
 
 /** Tolerates anything on disk: an unknown or missing field falls back to its default. */
 export function parsePersistedPrefs(raw: string | null): PrefsPersisted {
@@ -72,6 +81,7 @@ export function parsePersistedPrefs(raw: string | null): PrefsPersisted {
       voiceKeepAwake: typeof fields.voiceKeepAwake === "boolean" ? fields.voiceKeepAwake : DEFAULT_PREFS.voiceKeepAwake,
       voicePlayScreenOff: typeof fields.voicePlayScreenOff === "boolean" ? fields.voicePlayScreenOff : DEFAULT_PREFS.voicePlayScreenOff,
       terminalFontSize: isTerminalFontSize(fields.terminalFontSize) ? fields.terminalFontSize : DEFAULT_PREFS.terminalFontSize,
+      theme: isMobileTheme(fields.theme) ? fields.theme : DEFAULT_PREFS.theme,
       chatMicTipDone: typeof fields.chatMicTipDone === "boolean" ? fields.chatMicTipDone : DEFAULT_PREFS.chatMicTipDone,
     };
   } catch {
@@ -85,8 +95,8 @@ export function createPrefsStore(storage: KeyValueStorage): PrefsStore {
 
   return createStore<PrefsState & PrefsActions>((set, get) => {
     const persist = (): void => {
-      const { agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, terminalFontSize, chatMicTipDone } = get();
-      const value = JSON.stringify({ agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, terminalFontSize, chatMicTipDone } satisfies PrefsPersisted);
+      const { agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, terminalFontSize, theme, chatMicTipDone } = get();
+      const value = JSON.stringify({ agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, terminalFontSize, theme, chatMicTipDone } satisfies PrefsPersisted);
       writes = writes.then(
         () =>
           storage.setItem(PREFS_STORAGE_KEY, value).catch((error: unknown) => {
@@ -157,6 +167,12 @@ export function createPrefsStore(storage: KeyValueStorage): PrefsStore {
         persist();
       },
 
+      setTheme(theme) {
+        if (get().theme === theme && get().hydrated) return;
+        set({ theme, hydrated: true });
+        persist();
+      },
+
       setChatMicTipDone() {
         if (get().chatMicTipDone && get().hydrated) return;
         set({ chatMicTipDone: true, hydrated: true });
@@ -167,4 +183,8 @@ export function createPrefsStore(storage: KeyValueStorage): PrefsStore {
 }
 
 export const prefsStore: PrefsStore = createPrefsStore(secureStoreStorage);
+prefsStore.subscribe((state, previous) => {
+  if (state.theme !== previous.theme) setActiveMobileTheme(state.theme);
+});
+setActiveMobileTheme(prefsStore.getState().theme);
 void prefsStore.getState().hydrate();

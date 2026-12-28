@@ -2,7 +2,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useState } fro
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextLayoutEvent, type TextStyle } from "react-native";
 
 import { ChatItemKind, ChatToolKind, ChatToolStatus, type ChatItem, type ChatTool } from "../../../protocol/gen/chat_pb";
-import { chatText, colors, fonts } from "../../../ui/tokens";
+import { chatText, colors, fonts, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { ChatFilesContext } from "../markdown/ChatMarkdown";
 import type { ThoughtTime } from "../chatModel";
 import { figures, startedAt, subagentLine, thoughtLabel, toolRowText, type ToolRowText } from "../steps";
@@ -26,11 +26,11 @@ export function thoughtTook(times: Readonly<Record<string, ThoughtTime>>, id: st
  * any other row is a button only when it has more to show.
  */
 export const StepRow = memo(function StepRow({ item }: { item: ChatItem }) {
+  useMobileTheme();
   if (item.kind === ChatItemKind.REASONING) return <ThoughtRow id={item.id} text={item.text} />;
   return item.tool ? <ToolRow item={item} tool={item.tool} /> : null;
 });
 
-const TONES: Record<ToolRowText["tone"], string> = { ok: colors.okInk, failed: colors.dangerInk, working: colors.workingInk };
 // The line is slimmer than a touch target; the slop makes a row that opens 44 dp tall.
 const ROW_HEIGHT = 30;
 const ROW_SLOP = { bottom: (44 - ROW_HEIGHT) / 2, top: (44 - ROW_HEIGHT) / 2 } as const;
@@ -42,6 +42,7 @@ const ROW_SLOP = { bottom: (44 - ROW_HEIGHT) / 2, top: (44 - ROW_HEIGHT) / 2 } a
  * drawn line cannot say so itself: it reports the text it was given, whole.
  */
 function CutProbe({ children, style, onCut }: { children: string; style: StyleProp<TextStyle>; onCut: (cut: boolean) => void }) {
+  useMobileTheme();
   const onTextLayout = useCallback((event: TextLayoutEvent) => onCut(event.nativeEvent.lines.length > 1), [onCut]);
   return (
     <Text accessibilityElementsHidden importantForAccessibility="no-hide-descendants" numberOfLines={2} onTextLayout={onTextLayout} style={[style, styles.probe]}>
@@ -53,6 +54,8 @@ function CutProbe({ children, style, onCut }: { children: string; style: StylePr
 export const ToolDetailsContext = createContext<((item: ChatItem) => Promise<void>) | undefined>(undefined);
 
 function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
+  useMobileTheme();
+  const tones: Record<ToolRowText["tone"], string> = { ok: colors.okInk, failed: colors.dangerInk, working: colors.workingInk };
   const row = toolRowText(tool);
   const subagent = tool.kind === ChatToolKind.SUBAGENT;
   const running = tool.status === ChatToolStatus.RUNNING;
@@ -100,7 +103,7 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
               <Text style={styles.added}>+{row.lines.added}</Text> <Text style={styles.removed}>−{row.lines.removed}</Text>
             </Text>
           ) : (
-            <Text numberOfLines={1} style={[styles.outcome, { color: TONES[row.tone] }]}>{row.outcome}</Text>
+            <Text numberOfLines={1} style={[styles.outcome, { color: tones[row.tone] }]}>{row.outcome}</Text>
           )}
         </View>
         {/* Codex says only that its subagent runs, which the outcome has said already. */}
@@ -123,6 +126,7 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
  * stream, else "Thought", that opens on its text, as the desktop's does.
  */
 function ThoughtRow({ id, text }: { id: string; text: string }) {
+  useMobileTheme();
   const label = thoughtLabel(thoughtTook(useContext(ThoughtTimesContext), id));
   const [open, toggle] = useHeldOpen("rows", id);
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
@@ -149,7 +153,7 @@ function ThoughtRow({ id, text }: { id: string; text: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   row: { justifyContent: "center", minHeight: ROW_HEIGHT },
   pressed: { opacity: 0.6 },
   line: { alignItems: "center", flexDirection: "row", gap: 8 },
@@ -169,4 +173,4 @@ const styles = StyleSheet.create({
   note: { color: colors.chromeDim, fontSize: chatText.meta, fontStyle: "italic" },
   thought: { color: colors.chromeInk, flexShrink: 1, fontSize: chatText.secondary, lineHeight: 20 },
   thoughtText: { backgroundColor: colors.chromeRaised, borderRadius: 5, color: colors.chromeDim, fontSize: chatText.secondary, lineHeight: 20, paddingHorizontal: 8, paddingVertical: 6 },
-});
+}));

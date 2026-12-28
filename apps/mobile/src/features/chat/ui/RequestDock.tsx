@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { ChatPendingRequest } from "../../../protocol/gen/chat_pb";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { isQuestion, PendingCard, type PendingAnswer } from "./PendingCard";
 
 export interface RequestDockProps {
@@ -23,6 +23,7 @@ export interface RequestDockProps {
  * already chosen in it is kept.
  */
 export function RequestDock({ request, busy, onAnswer, folded, onFold, onUnfold }: RequestDockProps) {
+  useMobileTheme();
   const says = isQuestion(request) ? "The agent asked a question" : "The agent is asking for permission";
   return (
     <>
@@ -47,7 +48,7 @@ export function RequestDock({ request, busy, onAnswer, folded, onFold, onUnfold 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   // Half of the chat's own height, which the open keyboard has already taken its share of.
   card: { maxHeight: "50%", paddingBottom: 8, paddingHorizontal: 10 },
   hidden: { display: "none" },
@@ -56,4 +57,4 @@ const styles = StyleSheet.create({
   says: { color: colors.chromeInkStrong, flex: 1, fontSize: typeScale.rowSecondary, minWidth: 0 },
   answer: { color: colors.accent, fontSize: typeScale.rowSecondary, fontWeight: "600" },
   pressed: { opacity: 0.75 },
-});
+}));

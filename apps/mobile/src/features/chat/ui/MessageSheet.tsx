@@ -4,7 +4,7 @@ import { AccessibilityInfo, Platform, Pressable, ScrollView, StyleSheet, Text, T
 
 import { ChatItemKind, type ChatItem } from "../../../protocol/gen/chat_pb";
 import { Sheet } from "../../../ui/components/Sheet";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { useAnimationsAllowed } from "../../../ui/useAnimationsAllowed";
 import { Spinner } from "../../agents/ui/Spinner";
 import { plainText } from "../markdown/plainText";
@@ -36,6 +36,7 @@ export interface MessageSheetProps {
  * the message's plain text, where a part of it can be selected and copied.
  */
 export function MessageSheet({ item, actions: given, forking, onEdit, onFork, onDismiss, onClosed }: MessageSheetProps) {
+  useMobileTheme();
   // The sheet keeps what it showed while it slides away.
   const last = useRef({ item, actions: given });
   if (item) last.current = { item, actions: given };
@@ -130,6 +131,7 @@ export function MessageSheet({ item, actions: given, forking, onEdit, onFork, on
 }
 
 function Row({ icon, title, sub, last, busy = false, onPress, children }: { icon: ReactNode; title: string; sub?: string; last: boolean; busy?: boolean; onPress: () => void; children?: ReactNode }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityRole="button"
@@ -148,7 +150,7 @@ function Row({ icon, title, sub, last, busy = false, onPress, children }: { icon
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   row: { alignItems: "center", borderBottomColor: colors.chromeHairline, borderBottomWidth: 1, flexDirection: "row", gap: 12, minHeight: 52, paddingHorizontal: 2, paddingVertical: 8 },
   rowLast: { borderBottomWidth: 0 },
   pressed: { opacity: 0.6 },
@@ -157,4 +159,4 @@ const styles = StyleSheet.create({
   sub: { color: colors.chromeFaint, fontSize: typeScale.meta, lineHeight: 16 },
   time: { color: colors.chromeFaint, flexShrink: 0, fontSize: typeScale.meta, fontVariant: ["tabular-nums"] },
   selectable: { color: colors.chromeInk, fontSize: typeScale.body, lineHeight: 21, paddingBottom: 8, paddingHorizontal: 2 },
-});
+}));

@@ -1,11 +1,12 @@
 import { Pressable, StyleSheet, Text } from "react-native";
 
 import type { VoicePlaybackRate } from "../../store/prefsStore";
-import { colors, fixedChromeText, radii, typeScale } from "../../ui/tokens";
+import { colors, fixedChromeText, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { formatRate, nextPlaybackRate } from "./speed";
 
 /** One compact control that advances through the three supported playback rates. */
 export function SpeedButton({ rate, onChange }: { rate: VoicePlaybackRate; onChange: (rate: VoicePlaybackRate) => void }) {
+  useMobileTheme();
   const next = nextPlaybackRate(rate);
   return (
     <Pressable
@@ -21,8 +22,8 @@ export function SpeedButton({ rate, onChange }: { rate: VoicePlaybackRate; onCha
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   button: { alignItems: "center", backgroundColor: colors.chromeRaised, borderRadius: radii.card, height: 40, justifyContent: "center", minWidth: 60, paddingHorizontal: 14 },
   label: { color: colors.chromeInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },
   pressed: { opacity: 0.75 },
-});
+}));

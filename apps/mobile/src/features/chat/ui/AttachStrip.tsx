@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from "react-native";
 
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import type { AttachmentEntry } from "../attach/attachmentQueue";
 import { chipLine, isImage, uploadShare } from "../attach/attachState";
 import { CloseIcon, FileIcon, ImageIcon } from "./AttachIcons";
@@ -20,6 +20,7 @@ export interface AttachStripProps {
  * away.
  */
 export function AttachStrip({ entries, onRemove }: AttachStripProps) {
+  useMobileTheme();
   const strip = useRef<ScrollViewInstance>(null);
   // A chip just added is at the end of the row: the row is taken to it, so
   // its upload, or why it was refused, is in view.
@@ -49,6 +50,7 @@ export function AttachStrip({ entries, onRemove }: AttachStripProps) {
 }
 
 function Chip({ entry, onRemove }: { entry: AttachmentEntry; onRemove: (id: string) => void }) {
+  useMobileTheme();
   const failed = entry.status === "failed";
   const moving = entry.status === "queued" || entry.status === "uploading";
   const line = chipLine(entry);
@@ -95,7 +97,7 @@ const REMOVE = 36;
 // slop past the chip's edge would not be honoured on Android.
 const REMOVE_SLOP = { left: 44 - REMOVE } as const;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   scroll: { flexGrow: 0 },
   strip: { alignItems: "flex-start", gap: 6, paddingHorizontal: 9, paddingTop: 8 },
   pressed: { opacity: 0.6 },
@@ -110,4 +112,4 @@ const styles = StyleSheet.create({
   remove: { alignItems: "center", justifyContent: "center", width: REMOVE },
   track: { backgroundColor: colors.chromeHairline, bottom: 0, height: 4, left: 0, position: "absolute", right: 0 },
   bar: { backgroundColor: colors.accent, height: "100%" },
-});
+}));

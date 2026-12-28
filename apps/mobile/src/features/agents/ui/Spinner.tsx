@@ -4,6 +4,7 @@ import Animated, { cancelAnimation, Easing, makeMutable, ReduceMotion, useAnimat
 import Svg, { Circle } from "react-native-svg";
 
 import { SPINNER_ARC_TURNS, SPINNER_TRACK_OPACITY, SPINNER_TURN_MS } from "../spinnerSchedule";
+import { themedStyles, useMobileTheme } from "../../../ui/tokens";
 
 /**
  * The one "running" mark, docked to a working row's adapter badge: a faint
@@ -30,6 +31,7 @@ import { SPINNER_ARC_TURNS, SPINNER_TRACK_OPACITY, SPINNER_TURN_MS } from "../sp
  * price of not snapping on every screen push.
  */
 export function Spinner({ ink, ring, size, animate }: { ink: string; ring: string; size: number; animate: boolean }) {
+  useMobileTheme();
   useEffect(() => (animate ? acquireClock() : undefined), [animate]);
   const rotation = useAnimatedStyle(() => ({ transform: [{ rotate: `${clock.value}deg` }] }));
   const inner = size - 2 * RING_WIDTH;
@@ -97,6 +99,6 @@ const RADIUS = BOX / 2 - ARC_STROKE / 2;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 const ARC = CIRCUMFERENCE * SPINNER_ARC_TURNS;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   ring: { alignItems: "center", justifyContent: "center" },
-});
+}));

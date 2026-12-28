@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInpu
 
 import type { ChatCommand } from "../../../protocol/gen/chat_pb";
 import { ArrowUpIcon } from "../../../ui/components/MediaIcons";
-import { chatText, colors, fixedChromeText, fonts, typeScale } from "../../../ui/tokens";
+import { chatText, colors, fixedChromeText, fonts, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { FILES_WAITING, filesRefusal, type FilesState } from "../attach/attachState";
 import type { CommandGroup } from "../chatModel";
 import { PlusIcon, UploadIcon } from "./AttachIcons";
@@ -71,6 +71,7 @@ export interface ComposerAttach {
 
 /** The reply field: text, the mic, and Send, which is Stop while the agent works. */
 export function Composer(props: ComposerProps) {
+  useMobileTheme();
   const { draft, onDraft, commands, onPickCommand, working, stoppable, canSendMidTurn, waiting, sideQuestion, disabled, sending, editing, onCancelEdit, onSend, onStop, stopping = false, sendsNow = false, onFocus, mic } = props;
   const hasText = draft.trim() !== "";
   const attach = props.attach;
@@ -175,6 +176,7 @@ export function Composer(props: ComposerProps) {
 }
 
 function SlashList({ groups, onPick }: { groups: CommandGroup[]; onPick: (command: ChatCommand) => void }) {
+  useMobileTheme();
   return (
     <View style={styles.pop}>
       <ScrollView keyboardShouldPersistTaps="always" style={styles.popScroll}>
@@ -203,7 +205,7 @@ function SlashList({ groups, onPick }: { groups: CommandGroup[]; onPick: (comman
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   wrap: { paddingBottom: 12, paddingHorizontal: 10 },
   box: { backgroundColor: colors.chromeBg, borderColor: colors.chromeBorder, borderRadius: 16, borderWidth: 1, overflow: "hidden" },
   row: { alignItems: "flex-end", flexDirection: "row", gap: 8, paddingBottom: 7, paddingLeft: 12, paddingRight: 8, paddingTop: 7 },
@@ -234,4 +236,4 @@ const styles = StyleSheet.create({
   entryName: { color: colors.chromeInkStrong, flexShrink: 1, fontFamily: fonts.mono, fontSize: 12.5 },
   entryHint: { color: colors.chromeFaint, flexShrink: 1, fontSize: 11 },
   entryDescription: { color: colors.chromeDim, fontSize: typeScale.meta },
-});
+}));

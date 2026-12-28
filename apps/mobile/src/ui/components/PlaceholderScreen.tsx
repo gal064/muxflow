@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, fonts, typeScale } from "../tokens";
+import { colors, fonts, typeScale, themedStyles, useMobileTheme } from "../tokens";
 
 export type PlaceholderScreenProps = {
   /** The screen's title, as spelled in design.md §9. */
@@ -15,6 +15,7 @@ export type PlaceholderScreenProps = {
  * bodies one screen at a time.
  */
 export function PlaceholderScreen({ title, route }: PlaceholderScreenProps) {
+  useMobileTheme();
   return (
     <View style={styles.root}>
       <Text style={styles.title}>{title}</Text>
@@ -23,7 +24,7 @@ export function PlaceholderScreen({ title, route }: PlaceholderScreenProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: {
     alignItems: "center",
     backgroundColor: colors.chromeBg,
@@ -42,4 +43,4 @@ const styles = StyleSheet.create({
     fontFamily: fonts.mono,
     fontSize: typeScale.keyMono,
   },
-});
+}));

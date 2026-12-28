@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, fixedChromeText, stateColors, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, stateColors, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { useAnimationsAllowed } from "../../../ui/useAnimationsAllowed";
 import { Spinner } from "../../agents/ui/Spinner";
 import type { ChatStatus } from "../chatStatus";
@@ -15,6 +15,7 @@ import { useRan } from "./useRan";
  * the keyboard cannot hide it.
  */
 export function StatusLine({ status }: { status: ChatStatus }) {
+  useMobileTheme();
   const animate = useAnimationsAllowed();
   const ran = useRan(status.since);
   return (
@@ -31,7 +32,7 @@ export function StatusLine({ status }: { status: ChatStatus }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   wrap: { paddingHorizontal: 14, paddingVertical: 4 },
   line: { alignItems: "center", flexDirection: "row", gap: 8, minHeight: 22 },
   // The label gives way first: the time and the count stay whole.
@@ -40,4 +41,4 @@ const styles = StyleSheet.create({
   steps: { color: colors.chromeDim, flexShrink: 0, fontSize: typeScale.rowSecondary },
   // Under the label, past the spinner and the gap after it.
   preview: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, paddingLeft: 22 },
-});
+}));

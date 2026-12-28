@@ -1,5 +1,5 @@
 import { FolderIcon } from "../../../ui/components/MediaIcons";
-import { colors } from "../../../ui/tokens";
+import { colors, useMobileTheme } from "../../../ui/tokens";
 import { AgentHeader, HeaderButton } from "../../agents/ui/AgentHeader";
 import { headerLine } from "../chatHeader";
 import type { ChatPane } from "../chatModel";
@@ -28,6 +28,7 @@ export interface ChatHeaderProps {
  * Voice mode is the reply field's mic (mobile-voice-mock.html).
  */
 export function ChatHeader({ title, pane, connected, agent, onDetails, onFiles, onBack }: ChatHeaderProps) {
+  useMobileTheme();
   const line = headerLine(pane, connected, agent?.finished === true);
   // No state known yet (opening, connecting, not connected): the mark draws none, as for an idle agent.
   const mark = agent ? { adapterId: agent.adapterId, state: line?.state?.mark ?? "idle" } : undefined;

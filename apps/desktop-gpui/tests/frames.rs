@@ -1,5 +1,5 @@
-//! Real offscreen renders of the window: light and dark at UI scale 1.0 and
-//! 1.2, at the minimum, default and a large size, with the embedded fonts. Set
+//! Real offscreen renders of the window: light, dark and black at UI scale 1.0
+//! and 1.2, at the minimum, default and a large size, with the embedded fonts. Set
 //! `MUXFLOW_GPUI_FRAME_DIR` to keep the PNGs. The renders are Linux only,
 //! because hosted macOS has no reliable offscreen GPU path; the font check runs
 //! everywhere.
@@ -340,7 +340,11 @@ mod frames {
     }
 
     pub fn run() {
-        for (theme, palette) in [("dark", theme::dark()), ("light", theme::light())] {
+        for (theme, palette) in [
+            ("dark", theme::dark()),
+            ("light", theme::light()),
+            ("black", theme::black()),
+        ] {
             for scale in [1.0, 1.2] {
                 render_case(theme, scale, 1920, 1200, &palette);
                 render_case(theme, scale, 1280, 800, &palette);

@@ -15,10 +15,11 @@ import {
 } from "../../src/features/hosts/validation";
 import { findHost, hostsStore } from "../../src/store/hostsStore";
 import { Button } from "../../src/ui/components/Button";
-import { colors, fonts, radii, typeScale } from "../../src/ui/tokens";
+import { colors, fonts, radii, typeScale, themedStyles, useMobileTheme } from "../../src/ui/tokens";
 
 /** Add / edit host — design.md §9.2. The id is `new` when adding. */
 export default function HostEditScreen() {
+  useMobileTheme();
   const params = useLocalSearchParams<{ id: string }>();
   const id = params.id === "new" ? null : (params.id ?? null);
   const existing = useHosts((state) => findHost(state, id));
@@ -113,11 +114,11 @@ export default function HostEditScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
   content: { gap: 16, padding: 16, paddingBottom: 48 },
   card: { backgroundColor: colors.chromeRaised, borderRadius: radii.card, gap: 10, padding: 16 },
   cardTitle: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle, fontWeight: "600" },
   fingerprint: { color: colors.chromeInk, fontFamily: fonts.mono, fontSize: typeScale.keyMono },
   forget: { alignSelf: "flex-start" },
-});
+}));

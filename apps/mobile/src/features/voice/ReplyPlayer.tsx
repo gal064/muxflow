@@ -2,7 +2,7 @@ import { useCallback, useRef } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 
 import { PauseIcon, PlayIcon, StopIcon } from "../../ui/components/MediaIcons";
-import { colors, radii, typeScale } from "../../ui/tokens";
+import { colors, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { formatClock } from "./format";
 import type { VoiceController } from "./VoiceController";
 import { useVoice } from "./voiceHooks";
@@ -18,6 +18,7 @@ const SEEK_STEP_MS = 5_000;
  * position ticks re-render this row and nothing above it.
  */
 export function ReplyPlayer({ message, controller }: { message: VoiceMessage; controller: VoiceController }) {
+  useMobileTheme();
   const playback = useVoice((s) => (s.playback?.messageId === message.id ? s.playback : undefined));
   const width = useRef(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
@@ -110,7 +111,7 @@ export function ReplyPlayer({ message, controller }: { message: VoiceMessage; co
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   row: { alignItems: "center", flexDirection: "row", gap: 8, marginTop: 8 },
   playButton: { alignItems: "center", backgroundColor: colors.accent, borderRadius: 24, height: 48, justifyContent: "center", width: 48 },
   stopButton: { alignItems: "center", height: 48, justifyContent: "center", width: 48 },
@@ -127,4 +128,4 @@ const styles = StyleSheet.create({
   unavailable: { color: colors.chromeDim, flex: 1, fontSize: typeScale.rowSecondary },
   retry: { alignItems: "center", borderRadius: radii.card, height: 48, justifyContent: "center", paddingHorizontal: 12 },
   retryLabel: { color: colors.accent, fontSize: typeScale.body, fontWeight: "600" },
-});
+}));

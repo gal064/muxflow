@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 
-import { colors, typeScale } from "../../../ui/tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { displayMessageFor } from "../../files/errors";
 import { isImage, sizeLabel } from "../attach/attachState";
 import { ChatImagesContext } from "../attach/chatImages";
@@ -51,6 +51,7 @@ interface Viewing {
  * named chip that does nothing.
  */
 export function AttachmentChips({ attachments, withText = false, onLongPress }: AttachmentChipsProps) {
+  useMobileTheme();
   const images = useContext(ChatImagesContext);
   const [viewing, setViewing] = useState<Viewing | undefined>(undefined);
   const read = useRef<AbortController | undefined>(undefined);
@@ -138,6 +139,7 @@ const NONE: ReadonlySet<string> = new Set();
 
 /** A mark, the name and the size. With `onPress` it is an image that opens when tapped. */
 function NamedChip({ attachment, name, label, onPress, onLongPress }: { attachment: ShownAttachment; name: string; label: string; onPress?: () => void; onLongPress?: (() => void) | undefined }) {
+  useMobileTheme();
   const Mark = isImage(attachment) ? ImageIcon : FileIcon;
   const size = Number(attachment.sizeBytes) > 0 ? sizeLabel(attachment.sizeBytes) : "";
   const inside = (
@@ -165,7 +167,7 @@ function NamedChip({ attachment, name, label, onPress, onLongPress }: { attachme
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   // Above the message's text, against the same edge. Side by side where they
   // fit, so a message of many images is not one tall column of them.
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "flex-end", paddingVertical: 2 },
@@ -177,4 +179,4 @@ const styles = StyleSheet.create({
   chipText: { flexShrink: 1 },
   chipName: { color: colors.chromeInk, fontSize: typeScale.meta, lineHeight: 16 },
   chipSize: { color: colors.chromeFaint, fontSize: typeScale.keyMono, lineHeight: 15 },
-});
+}));

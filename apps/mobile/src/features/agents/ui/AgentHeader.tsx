@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { AgentDisplayState } from "../../../store/selectors";
 import { BackIcon } from "../../../ui/components/MediaIcons";
-import { colors, fixedChromeText, metrics, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, metrics, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { useAnimationsAllowed } from "../../../ui/useAnimationsAllowed";
 import { AgentMark } from "./AgentMark";
 
@@ -25,6 +25,7 @@ export interface AgentHeaderProps {
  * mark, the title over a line with its state, then the screen's buttons.
  */
 export function AgentHeader({ title, mark, line, onBack, onTitle, children }: AgentHeaderProps) {
+  useMobileTheme();
   const animate = useAnimationsAllowed();
   const text = (
     <>
@@ -59,6 +60,7 @@ export function AgentHeader({ title, mark, line, onBack, onTitle, children }: Ag
 
 /** A round icon button at the header's end. */
 export function HeaderButton({ label, onPress, children }: { label: string; onPress: () => void; children: ReactNode }) {
+  useMobileTheme();
   return (
     <Pressable accessibilityLabel={label} accessibilityRole="button" onPress={onPress} style={styles.iconButton}>
       <View style={styles.round}>{children}</View>
@@ -66,7 +68,7 @@ export function HeaderButton({ label, onPress, children }: { label: string; onPr
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   header: { alignItems: "center", backgroundColor: colors.chromeBg, borderBottomColor: colors.chromeHairline, borderBottomWidth: 1, flexDirection: "row", height: metrics.terminalHeaderHeight + 4, paddingHorizontal: 4 },
   iconButton: { alignItems: "center", height: 48, justifyContent: "center", width: 44 },
   titleBlock: { alignSelf: "stretch", flex: 1, gap: 1, justifyContent: "center", minWidth: 0, paddingHorizontal: 8 },
@@ -74,4 +76,4 @@ const styles = StyleSheet.create({
   title: { color: colors.chromeInkStrong, fontSize: typeScale.appBarTitle, fontWeight: "600" },
   line: { color: colors.chromeDim, fontSize: typeScale.meta },
   round: { alignItems: "center", borderRadius: 16, height: 32, justifyContent: "center", width: 32 },
-});
+}));

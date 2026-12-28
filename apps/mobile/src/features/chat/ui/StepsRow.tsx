@@ -1,7 +1,7 @@
 import { memo, useContext } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { chatText, colors, fonts } from "../../../ui/tokens";
+import { chatText, colors, fonts, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { ChatFilesContext } from "../markdown/ChatMarkdown";
 import { liveSteps, stepsChips, stepsLine } from "../steps";
 import type { StepsRow as StepsRowModel } from "../timelineRows";
@@ -18,6 +18,7 @@ import { StepRow, ThoughtTimesContext, thoughtTook } from "./ToolRow";
  * sight as chips, each opening its diff, as on the desktop.
  */
 export const StepsRow = memo(function StepsRow({ row }: { row: StepsRowModel }) {
+  useMobileTheme();
   const [open, toggle] = useHeldOpen("groups", row.key);
   const thoughts = useContext(ThoughtTimesContext);
   const line = stepsLine(row.items, row.live, (item) => thoughtTook(thoughts, item.id));
@@ -68,6 +69,7 @@ export const StepsRow = memo(function StepsRow({ row }: { row: StepsRowModel }) 
 
 /** One edited file on a closed line, or how many more there are. */
 function Chip({ label, onPress, style }: { label: string; onPress: () => void; style: object }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityLabel={label}
@@ -85,7 +87,7 @@ const LINE_HEIGHT = 30;
 // The line is slimmer than a touch target; the slop makes it 44 dp tall.
 const LINE_SLOP = { bottom: (44 - LINE_HEIGHT) / 2, top: (44 - LINE_HEIGHT) / 2 } as const;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   lineRow: { alignItems: "center", flexDirection: "row", gap: 6 },
   // It fills what the chips and the line counts leave, as the desktop's counts
   // do, and gives way before the chips when there is not room for all.
@@ -105,4 +107,4 @@ const styles = StyleSheet.create({
   removed: { color: colors.dangerInk },
   // The steps hang from a rule under the chevron.
   rows: { borderLeftColor: colors.chromeHairline, borderLeftWidth: 2, marginLeft: 6, paddingLeft: 11 },
-});
+}));

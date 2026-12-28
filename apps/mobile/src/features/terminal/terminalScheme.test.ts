@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { lightTerminalTheme, terminalTheme } from "@muxflow/client-core";
+import { blackTerminalTheme, lightTerminalTheme, terminalTheme } from "@muxflow/client-core";
 
 import type { Agent, Pane } from "../../store/sessionStore";
 import { paneTerminalScheme } from "./paneTerminalScheme";
-import { schemeForBackground, terminalThemeFor } from "./terminalScheme";
+import { effectiveTerminalScheme, schemeForBackground, terminalThemeFor } from "./terminalScheme";
 import { terminalDocument } from "./terminalDocument";
 
 function pane(chatAdapterId = ""): Pane {
@@ -56,6 +56,13 @@ describe("a pane's terminal scheme", () => {
 });
 
 describe("terminal scheme", () => {
+  it("uses Black for dark host palettes and preserves a light host palette", () => {
+    expect(effectiveTerminalScheme("dark", "black")).toBe("black");
+    expect(effectiveTerminalScheme("dark", "dark")).toBe("dark");
+    expect(effectiveTerminalScheme("light", "black")).toBe("light");
+    expect(effectiveTerminalScheme("light", "dark")).toBe("light");
+  });
+
   it("follows the brightness of the background the host reports", () => {
     expect(schemeForBackground(lightTerminalTheme.background)).toBe("light");
     expect(schemeForBackground(terminalTheme.background)).toBe("dark");
@@ -70,6 +77,7 @@ describe("terminal scheme", () => {
   it("draws each scheme in its shared palette", () => {
     expect(terminalThemeFor("light")).toBe(lightTerminalTheme);
     expect(terminalThemeFor("dark")).toBe(terminalTheme);
+    expect(terminalThemeFor("black")).toBe(blackTerminalTheme);
   });
 
   it("gives the page the terminal's own background in each scheme", () => {
@@ -77,7 +85,7 @@ describe("terminal scheme", () => {
     // the palette would be a visible strip.
     const page = readFileSync(new URL("../../../webview/terminal/index.html", import.meta.url), "utf8");
     const backgrounds = [...page.matchAll(/--page-bg: (#[0-9a-f]{6});/gi)].map((match) => match[1]);
-    expect(backgrounds).toEqual([terminalTheme.background, lightTerminalTheme.background]);
+    expect(backgrounds).toEqual([terminalTheme.background, lightTerminalTheme.background, blackTerminalTheme.background]);
   });
 
   it("puts the scheme on the page before its first paint", () => {

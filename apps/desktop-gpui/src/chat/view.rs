@@ -1746,8 +1746,8 @@ mod tests {
     /// Read, in the ink C1 gives them, and still under 4.5:1 in the light
     /// theme: the dim ink is 4.4 on a raised surface and under 4 on either
     /// wash. C1 changes no surface and no shared ink, so these are held where
-    /// they measure, and pass in the dark theme. Remove and the last three
-    /// were dim before C1.
+    /// they measure, and pass in the dark and black themes. Remove and the last
+    /// three were dim before C1.
     const SHORT_IN_LIGHT: &[(Text, f64)] = &[
         (
             text("the rest of the output is not shown", dim, raised),
@@ -1781,14 +1781,18 @@ mod tests {
 
     #[test]
     fn the_chats_text_that_must_be_read_reaches_4_5_to_1() {
-        for (theme, p) in [("dark", theme::dark()), ("light", theme::light())] {
+        for (theme, p) in [
+            ("dark", theme::dark()),
+            ("light", theme::light()),
+            ("black", theme::black()),
+        ] {
             for text in READ {
                 let ratio = contrast((text.ink)(&p), (text.ground)(&p));
                 assert!(ratio >= 4.5, "{theme}: {} is {ratio:.2}:1", text.role);
             }
             for (text, light) in SHORT_IN_LIGHT {
                 let ratio = contrast((text.ink)(&p), (text.ground)(&p));
-                let floor = if theme == "dark" { 4.5 } else { *light };
+                let floor = if theme == "light" { *light } else { 4.5 };
                 assert!(ratio >= floor, "{theme}: {} is {ratio:.2}:1", text.role);
             }
             for text in DECORATION {

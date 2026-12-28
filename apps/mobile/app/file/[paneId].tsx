@@ -5,10 +5,11 @@ import { FILE_VIEWER_COPY } from "../../src/features/files/presentation";
 import { CentredMessage } from "../../src/features/files/ui/parts";
 import { FileViewer } from "../../src/features/files/ui/FileViewer";
 import { fromRouteParam } from "../../src/navigation/routeParams";
-import { colors } from "../../src/ui/tokens";
+import { colors, themedStyles, useMobileTheme } from "../../src/ui/tokens";
 
 /** File viewer — design.md §9.7 (`?path=&name=`). */
 export default function FileViewerScreen() {
+  useMobileTheme();
   const params = useLocalSearchParams<{ paneId: string; path?: string; name?: string }>();
   const paneId = fromRouteParam(params.paneId);
   const path = fromRouteParam(params.path);
@@ -30,9 +31,9 @@ function lastSegment(path: string): string {
   return slash === -1 ? path : path.slice(slash + 1);
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: {
     backgroundColor: colors.chromeBg,
     flex: 1,
   },
-});
+}));

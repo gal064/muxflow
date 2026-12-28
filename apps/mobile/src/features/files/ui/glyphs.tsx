@@ -5,11 +5,12 @@
 
 import { StyleSheet, Text, View } from "react-native";
 
-import { colors, fonts } from "../../../ui/tokens";
+import { colors, fonts, themedStyles, useMobileTheme } from "../../../ui/tokens";
 
 export const GLYPH_COLUMN_WIDTH = 30;
 
 export function FolderGlyph() {
+  useMobileTheme();
   return (
     <View style={styles.column}>
       <View style={styles.folderTab} />
@@ -19,6 +20,7 @@ export function FolderGlyph() {
 }
 
 export function MarkdownGlyph() {
+  useMobileTheme();
   return (
     <View style={styles.column}>
       <Text style={styles.markdown} allowFontScaling={false}>
@@ -29,6 +31,7 @@ export function MarkdownGlyph() {
 }
 
 export function FileGlyph() {
+  useMobileTheme();
   return (
     <View style={styles.column}>
       <View style={styles.file}>
@@ -40,6 +43,7 @@ export function FileGlyph() {
 
 /** §9.6 step 4: symlinks are shown with a small link glyph. */
 export function SymlinkGlyph() {
+  useMobileTheme();
   return (
     <Text style={styles.symlink} allowFontScaling={false}>
       ↗
@@ -47,7 +51,7 @@ export function SymlinkGlyph() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   column: {
     alignItems: "center",
     height: 20,
@@ -95,4 +99,4 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginLeft: 6,
   },
-});
+}));

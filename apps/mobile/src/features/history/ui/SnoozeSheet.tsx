@@ -2,7 +2,7 @@ import { Pressable, StyleSheet, Text } from "react-native";
 
 import { Hairline } from "../../../ui/components/Button";
 import { Sheet } from "../../../ui/components/Sheet";
-import { colors, typeScale } from "../../../ui/tokens";
+import { colors, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { snoozeChoices } from "../historyModel";
 
 /**
@@ -11,6 +11,7 @@ import { snoozeChoices } from "../historyModel";
  * your own is the desktop's.
  */
 export function SnoozeSheet({ visible, title, now, running = true, onDismiss, onPick }: { visible: boolean; title: string | undefined; now: number; /** False for a woke session: nothing runs, so nothing closes. */ running?: boolean; onDismiss: () => void; onPick: (untilMs: number, label: string) => void }) {
+  useMobileTheme();
   const choices = snoozeChoices(now);
   return (
     <Sheet onDismiss={onDismiss} title={title ? `Snooze ${title}` : "Snooze"} visible={visible}>
@@ -25,10 +26,10 @@ export function SnoozeSheet({ visible, title, now, running = true, onDismiss, on
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   help: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, lineHeight: 18, paddingBottom: 6 },
   action: { justifyContent: "center", minHeight: 52 },
   divided: { borderTopColor: colors.chromeHairline, borderTopWidth: 1 },
   label: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle },
   pressed: { opacity: 0.75 },
-});
+}));

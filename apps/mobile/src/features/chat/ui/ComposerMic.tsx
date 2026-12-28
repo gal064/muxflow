@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Animated, type GestureResponderEvent, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { ArrowUpIcon, LockIcon, MicIcon, TrashIcon } from "../../../ui/components/MediaIcons";
-import { colors, fixedChromeText, typeScale } from "../../../ui/tokens";
+import { colors, fixedChromeText, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { horizontalVoiceGesture, previewVoiceGesture, type VoiceGestureDirection } from "../../voice/voiceGesture";
 import type { VoicePhase } from "../../voice/voiceStore";
 
@@ -59,6 +59,7 @@ export interface ComposerMicProps {
  * locks it, so the take is never left recording with nothing to end it.
  */
 export function ComposerMic({ on, onTap, dictation, sendRefusal, disabled }: ComposerMicProps) {
+  useMobileTheme();
   const phase = dictation?.phase ?? "idle";
   const recording = phase === "recording";
   const busy = phase === "canceling" || phase === "transcribing" || phase === "sending";
@@ -159,6 +160,7 @@ export function ComposerMic({ on, onTap, dictation, sendRefusal, disabled }: Com
 
 /** Laid over the reply field's row while a take is on. */
 function DictationStrip({ dictation, direction }: { dictation: ComposerDictation; direction: VoiceGestureDirection | undefined }) {
+  useMobileTheme();
   const { phase } = dictation;
   const recording = phase === "recording";
   const locked = phase === "recordingLocked";
@@ -219,7 +221,7 @@ function DictationStrip({ dictation, direction }: { dictation: ComposerDictation
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   mic: { alignItems: "center", height: 34, justifyContent: "center", width: 34 },
   /** Over the strip, which is drawn after it. */
   micAbove: { zIndex: 2 },
@@ -244,4 +246,4 @@ const styles = StyleSheet.create({
   discardEnd: { marginLeft: 42 },
   discardActive: { backgroundColor: colors.danger },
   send: { alignItems: "center", backgroundColor: colors.accent, borderRadius: 9, height: 34, justifyContent: "center", width: 34 },
-});
+}));

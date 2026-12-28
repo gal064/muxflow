@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { ChatRequestKind, type ChatPendingRequest, type ChatQuestion } from "../../../protocol/gen/chat_pb";
-import { colors, fonts, typeScale } from "../../../ui/tokens";
+import { colors, fonts, typeScale, themedStyles, useMobileTheme } from "../../../ui/tokens";
 import { ChevronDownIcon } from "./ChatIcons";
 
 /** What the user chose for one question. */
@@ -38,6 +38,7 @@ export function isQuestion(request: ChatPendingRequest): boolean {
  * needs.
  */
 export function PendingCard({ request, busy, onAnswer, onFold }: PendingCardProps) {
+  useMobileTheme();
   if (isQuestion(request)) {
     return <QuestionCard busy={busy} key={request.requestId} onAnswer={onAnswer} onFold={onFold} request={request} />;
   }
@@ -46,6 +47,7 @@ export function PendingCard({ request, busy, onAnswer, onFold }: PendingCardProp
 
 /** The header's arrow. Its drawing is small, so the touch target reaches past it. */
 function FoldButton({ onFold }: { onFold: () => void }) {
+  useMobileTheme();
   return (
     <Pressable accessibilityLabel="Collapse request" accessibilityRole="button" hitSlop={12} onPress={onFold} style={({ pressed }) => [styles.fold, pressed && styles.pressed]}>
       <ChevronDownIcon color={colors.chromeFaint} size={18} />
@@ -55,6 +57,7 @@ function FoldButton({ onFold }: { onFold: () => void }) {
 
 /** Auto mode declined to decide: a plain Allow / Deny so the turn does not hang. */
 function PermissionCard({ request, busy, onAnswer, onFold }: PendingCardProps) {
+  useMobileTheme();
   return (
     <View accessibilityLabel={`${request.title || "Permission request"}${request.detail ? `: ${request.detail}` : ""}, waiting for you`} style={[styles.card, styles.askCard]}>
       <View style={[styles.head, styles.askHead]}>
@@ -74,6 +77,7 @@ function PermissionCard({ request, busy, onAnswer, onFold }: PendingCardProps) {
 
 /** One question at a time, "1 of 2"; Submit answers them all together. */
 function QuestionCard({ request, busy, onAnswer, onFold }: PendingCardProps) {
+  useMobileTheme();
   const questions = request.questions;
   const [step, setStep] = useState(0);
   const [choices, setChoices] = useState<QuestionChoice[]>(() => questions.map(() => ({ optionIds: [], other: "", otherOn: false })));
@@ -162,6 +166,7 @@ export function allAnswered(questions: ChatQuestion[], choices: QuestionChoice[]
 }
 
 function OptionRow({ label, description, on, multi, onPress }: { label: string; description: string; on: boolean; multi: boolean; onPress: () => void }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityLabel={description ? `${label}. ${description}` : label}
@@ -180,6 +185,7 @@ function OptionRow({ label, description, on, multi, onPress }: { label: string; 
 }
 
 function CardButton({ label, onPress, disabled, primary, ghost }: { label: string; onPress: () => void; disabled?: boolean; primary?: boolean; ghost?: boolean }) {
+  useMobileTheme();
   return (
     <Pressable
       accessibilityRole="button"
@@ -193,7 +199,7 @@ function CardButton({ label, onPress, disabled, primary, ghost }: { label: strin
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
   // Shrinks to the room it is given; the body scrolls then.
   card: { backgroundColor: colors.chromeBg, borderColor: colors.chromeBorder, borderRadius: 9, borderWidth: 1, flexShrink: 1, overflow: "hidden" },
@@ -224,4 +230,4 @@ const styles = StyleSheet.create({
   optionLabel: { color: colors.chromeInkStrong, fontSize: typeScale.body, fontWeight: "500" },
   optionDescription: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, lineHeight: 18 },
   other: { backgroundColor: colors.chromeRaised, borderColor: colors.chromeBorder, borderRadius: 7, borderWidth: 1, color: colors.chromeInkStrong, fontSize: typeScale.body, minHeight: 44, paddingHorizontal: 10, paddingVertical: 8 },
-});
+}));

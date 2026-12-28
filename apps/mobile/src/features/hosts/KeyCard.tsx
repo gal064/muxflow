@@ -2,7 +2,7 @@ import * as Clipboard from "expo-clipboard";
 import { StyleSheet, Text, View } from "react-native";
 
 import { Button } from "../../ui/components/Button";
-import { colors, fonts, radii, typeScale } from "../../ui/tokens";
+import { colors, fonts, radii, typeScale, themedStyles, useMobileTheme } from "../../ui/tokens";
 import type { SshKeyHandle } from "./useSshKey";
 
 export interface KeyCardProps {
@@ -14,6 +14,7 @@ export interface KeyCardProps {
  * or a `Generate key` button when this phone has no key yet.
  */
 export function KeyCard({ keyHandle }: KeyCardProps) {
+  useMobileTheme();
   const { publicKey, busy, error, generate } = keyHandle;
   return (
     <View style={styles.card}>
@@ -44,7 +45,7 @@ export function KeyCard({ keyHandle }: KeyCardProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   card: {
     backgroundColor: colors.chromeRaised,
     borderRadius: radii.card,
@@ -64,4 +65,4 @@ const styles = StyleSheet.create({
   },
   copy: { alignSelf: "flex-start" },
   error: { color: colors.dangerInk, fontSize: typeScale.rowSecondary },
-});
+}));
