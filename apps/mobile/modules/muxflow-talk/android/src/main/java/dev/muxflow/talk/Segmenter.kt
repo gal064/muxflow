@@ -25,13 +25,33 @@ internal data class Detection(
   val playbackThresholdBoost: Float = 0.15f,
   /** Speech is ignored for this long after a reply stops, for the room's echo of it. */
   val postPlaybackGuardMs: Int = 300,
+  /** Speech must be this many dB over the sound around it to open an utterance ([LoudnessScreen]). 0: no such rule. */
+  val overDb: Float = 0f,
+)
+
+/** What an utterance measured: numbers for the log, nothing of what was said. */
+internal data class Heard(
+  val speechMs: Int,
+  /** The detector's highest and mean answer over its speech frames. */
+  val peak: Float,
+  val mean: Float,
+  /** The mean square of its speech frames. */
+  val power: Double,
 )
 
 /**
- * What the reply player is doing, as the detector needs it. [screened]: the sound is too quiet to
- * be the user over a car's music ([MusicScreen]), so it opens nothing for now.
+ * What the reply player is doing, as the detector needs it. Two answers of [LoudnessScreen]'s:
+ * [screened], the sound is too quiet to be the user over a car's music, so it opens nothing for
+ * now, though it may yet; [turnedAway], it does not stand out from the surroundings (the threshold
+ * setting), so it is somebody else's and is let go: what the user says after it starts without it.
  */
-internal data class PlaybackView(val playing: Boolean, val playingForMs: Long, val sinceEndMs: Long, val screened: Boolean = false)
+internal data class PlaybackView(
+  val playing: Boolean,
+  val playingForMs: Long,
+  val sinceEndMs: Long,
+  val screened: Boolean = false,
+  val turnedAway: Boolean = false,
+)
 
 /**
  * Cuts the microphone stream into utterances, one 32 ms frame at a time. No Android in it.
@@ -50,10 +70,10 @@ internal class Segmenter(private val listener: Listener) {
     /** An utterance opened while a reply was playing. The reply is to pause now. */
     fun onBargeIn()
 
-    fun onSpeechEnd(pcm: ShortArray, samples: Int, speechMs: Int, duringPlayback: Boolean, peak: Float)
+    fun onSpeechEnd(pcm: ShortArray, samples: Int, heard: Heard, duringPlayback: Boolean)
 
     /** An utterance came to nothing: too short to be speech, or ([dropped]) cut off by a mute or a restart. */
-    fun onSpeechDiscarded(speechMs: Int, duringPlayback: Boolean, dropped: Boolean)
+    fun onSpeechDiscarded(heard: Heard, duringPlayback: Boolean, dropped: Boolean)
   }
 
   companion object {
@@ -73,12 +93,17 @@ internal class Segmenter(private val listener: Listener) {
   private val preRoll = ArrayDeque<ShortArray>()
   private var run = 0
   private var dip = 0
+  /** The run's speech answers and frame powers, summed: an utterance that opens starts with them. */
+  private var runSpeech = 0f
+  private var runPower = 0.0
   private var lastPlaying = false
 
   @Volatile private var open = false
   private var clip = ShortArray(0)
   private var clipSamples = 0
   private var speechFrames = 0
+  private var speechSum = 0f
+  private var speechPower = 0.0
   private var silenceFrames = 0
   private var openedDuringPlayback = false
   private var peak = 0f
@@ -97,28 +122,31 @@ internal class Segmenter(private val listener: Listener) {
   fun reset() {
     val wasOpen = open
     preRoll.clear()
-    run = 0
-    dip = 0
+    endRun()
     open = false
     clip = ShortArray(0)
     clipSamples = 0
-    if (wasOpen) listener.onSpeechDiscarded(speechFrames * FRAME_MS, openedDuringPlayback, dropped = true)
+    if (wasOpen) listener.onSpeechDiscarded(heard(), openedDuringPlayback, dropped = true)
   }
 
-  /** `frame` holds [FRAME_SAMPLES] samples and is not kept. `speech` is the detector's answer for it, 0 to 1. */
-  fun process(frame: ShortArray, speech: Float, playback: PlaybackView, config: Detection) {
+  /**
+   * `frame` holds [FRAME_SAMPLES] samples and is not kept. `speech` is the detector's answer for
+   * it, 0 to 1, and `power` its mean square.
+   */
+  fun process(frame: ShortArray, speech: Float, power: Double, playback: PlaybackView, config: Detection) {
     if (playback.playing != lastPlaying) {
       // A run that began under a reply is as likely the reply as the user: it does not carry past
       // the reply's end (its tail on a slow Bluetooth output), nor a quiet run into a reply.
       lastPlaying = playback.playing
-      run = 0
-      dip = 0
+      endRun()
     }
     val startThreshold = min(MAX_THRESHOLD, config.threshold + if (playback.playing) config.playbackThresholdBoost else 0f)
     if (open) {
       append(frame)
       if (speech >= max(0.05f, startThreshold - HYSTERESIS)) {
         speechFrames += 1
+        speechSum += speech
+        speechPower += power
         silenceFrames = 0
         peak = max(peak, speech)
       } else {
@@ -133,20 +161,23 @@ internal class Segmenter(private val listener: Listener) {
     keep(frame, config.preRollMs + max(max(config.startMs, config.bargeMinMs), (run + dip + 1) * FRAME_MS))
     if (speech < startThreshold) {
       dip += 1
-      if (run == 0 || dip > MAX_DIP_FRAMES) {
-        run = 0
-        dip = 0
-      }
+      if (run == 0 || dip > MAX_DIP_FRAMES) endRun()
       return
     }
     dip = 0
     run += 1
+    runSpeech += speech
+    runPower += power
     peak = if (run == 1) speech else max(peak, speech)
     if (run * FRAME_MS < needMs) return
+    if (playback.turnedAway) {
+      endRun()
+      return
+    }
     val ignored =
       (playback.playing && playback.playingForMs < config.bargeGuardMs) ||
         (!playback.playing && playback.sinceEndMs < config.postPlaybackGuardMs) ||
-        (!playback.playing && playback.screened)
+        playback.screened
     // The run is kept, so speech that outlasts the guard still opens.
     if (ignored) return
     open(playback.playing)
@@ -163,25 +194,38 @@ internal class Segmenter(private val listener: Listener) {
     }
     preRoll.clear()
     speechFrames = run
+    speechSum = runSpeech
+    speechPower = runPower
     silenceFrames = 0
-    run = 0
-    dip = 0
+    endRun()
     listener.onSpeechStart(duringPlayback)
     if (duringPlayback) listener.onBargeIn()
   }
 
   private fun close(config: Detection) {
-    val speechMs = speechFrames * FRAME_MS
+    val heard = heard()
     val trim = max(0, silenceFrames - TAIL_KEEP_MS / FRAME_MS) * FRAME_SAMPLES
     val samples = max(0, clipSamples - trim)
     val pcm = clip
     val duringPlayback = openedDuringPlayback
-    val loudest = peak
     open = false
     clip = ShortArray(0)
     clipSamples = 0
-    if (speechMs < config.minUtteranceMs) listener.onSpeechDiscarded(speechMs, duringPlayback, dropped = false)
-    else listener.onSpeechEnd(pcm, samples, speechMs, duringPlayback, loudest)
+    if (heard.speechMs < config.minUtteranceMs) listener.onSpeechDiscarded(heard, duringPlayback, dropped = false)
+    else listener.onSpeechEnd(pcm, samples, heard, duringPlayback)
+  }
+
+  private fun endRun() {
+    run = 0
+    dip = 0
+    runSpeech = 0f
+    runPower = 0.0
+  }
+
+  /** The open utterance's numbers. */
+  private fun heard(): Heard {
+    val frames = max(1, speechFrames)
+    return Heard(speechFrames * FRAME_MS, peak, speechSum / frames, speechPower / frames)
   }
 
   private fun append(frame: ShortArray) {

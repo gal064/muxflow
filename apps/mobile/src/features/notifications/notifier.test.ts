@@ -53,7 +53,7 @@ function fakeHost() {
 }
 
 /** A store stand-in: the state is set outright and `emit()` is the subscription. */
-function harness(options: { foreground?: boolean; viewedAgentId?: string | (() => string | undefined); log?: (line: string) => void } = {}) {
+function harness(options: { foreground?: boolean; viewedAgentId?: string | (() => string | undefined); talkPaneId?: string; log?: (line: string) => void } = {}) {
   const platform = fakeHost();
   let state: SessionState = { ...initialSessionState(), connection: { state: "connected", attempt: 0 }, serverIdentity: "tmux:/s:1" };
   // A virtual clock: the post-settle guard is asserted, never waited on.
@@ -73,6 +73,7 @@ function harness(options: { foreground?: boolean; viewedAgentId?: string | (() =
       return () => transitionListeners.delete(listener);
     },
     appInForeground: () => options.foreground ?? false,
+    talkingWith: (paneId) => paneId === options.talkPaneId,
     viewedAgentId: () => typeof options.viewedAgentId === "function" ? options.viewedAgentId() : options.viewedAgentId,
     now: () => clock,
     log: options.log,
@@ -275,6 +276,37 @@ describe("agent notifier (§13)", () => {
 
       expect(voice.presented).toHaveLength(1);
       expect(voice.presented[0]?.body).toBe("Finished");
+    });
+  });
+
+  describe("step 6, the agent a talk is with", () => {
+    it("does not post Finished for it, with the phone locked or the app in front", async () => {
+      for (const foreground of [false, true]) {
+        const talk = harness({ foreground, talkPaneId: "%1" });
+        await talk.transition(agent({ attentionGeneration: 1n }), completed({ attentionGeneration: 2n }));
+        expect(talk.presented).toHaveLength(0);
+      }
+    });
+
+    it("still posts when it needs the user's input", async () => {
+      const talk = harness({ talkPaneId: "%1" });
+      await talk.transition(agent(), blocked());
+      expect(talk.presented.map((posted) => posted.body)).toEqual(["Needs your input"]);
+    });
+
+    it("still posts Finished for every other agent", async () => {
+      const talk = harness({ talkPaneId: "%9" });
+      await talk.transition(agent({ attentionGeneration: 1n }), completed({ attentionGeneration: 2n }));
+      expect(talk.presented.map((posted) => posted.body)).toEqual(["Finished"]);
+    });
+
+    it("posts the next Finished once the talk has ended", async () => {
+      let talkPaneId: string | undefined = "%1";
+      const talk = harness({ get talkPaneId() { return talkPaneId; } });
+      await talk.transition(agent({ attentionGeneration: 1n }), completed({ attentionGeneration: 2n }));
+      talkPaneId = undefined;
+      await talk.transition(completed({ attentionGeneration: 2n }), completed({ attentionGeneration: 3n }));
+      expect(talk.presented.map((posted) => posted.body)).toEqual(["Finished"]);
     });
   });
 

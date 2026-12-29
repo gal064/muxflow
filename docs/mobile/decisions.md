@@ -1616,13 +1616,23 @@ the protocol or on the desktop.
   resumes (nothing said, a listening noise, or the microphone heard the reply
   itself) or is dropped and the words are sent. "Stop" and "wait" only silence
   it.
-- **Standard audio, not a call.** The default path leaves the phone in its
-  normal audio mode with replies on media volume, so Bluetooth stays on its
-  music profile. The test phone (Pixel 9a) cancelled the reply's echo this way
-  as well as in communication mode. Settings → Talk audio → Phone call uses
-  communication mode for the whole talk, for cars and headsets that only carry
-  calls, so a headset's microphone is the one that listens. In a car with a
-  call link it uses the link for each reply instead, as Auto does (below).
+- **Media audio by default, not a call.** The default path (Settings → Talk
+  audio → Music-friendly) leaves the phone in its normal audio mode with
+  replies on media volume, so Bluetooth stays on its music profile and the
+  phone's own microphone listens, with earbuds in too. The test phone (Pixel
+  9a) cancelled the reply's echo this way as well as in communication mode.
+- **Best voice, no music (2026-12-28).** The other choice makes the whole talk
+  a phone call, in a car too: communication mode with the Bluetooth call
+  device (else a wired headset, else the phone's speaker), so the headset's or
+  the car's microphone listens from the first word, and no reply waits for a
+  link. Other apps' audio is paused for the whole talk, since between turns it
+  would play through the call; one the user starts during it is paused again.
+  A car is not looked for while a Bluetooth call device has the microphone:
+  the phone's routes are the call's then.
+  Until this build the choice was "Phone call" and in a car used the link per
+  reply, as the default does. Not yet tried on a real car or headset in this
+  form. "Standard" (never the link) is gone: it differed from the default only
+  in a car with a call link, and the default falls back to it by itself.
 - **In a car (Android Auto), 2026-12-26.** Measured on one car and one phone
   (Pixel 9a), over five test builds:
   - The car's music channel stays silent for 2 to 4 s after music stops, and a
@@ -1635,20 +1645,19 @@ the protocol or on the desktop.
     real interruption.
   - Over the car's Bluetooth call link the microphone is the car's, the reply
     is not heard in it (-60 dB), and a voice interrupts it.
-  So Talk audio has three choices. **Auto** (the default): in a car with a
-  call link, each reply goes over the link (about 1.2 s before it starts),
-  music plays in between, and a voice can interrupt. **Standard** never uses
-  the link: in a car replies and tones play as assistant audio, a voice cannot
-  interrupt a reply (a tap does, and the screen says so), and speech is
-  ignored for 0.9 s after a reply for its echo. Auto falls back to this when
-  the car has no call link or it does not come up in 3 s. A car is known by
+  So with **Music-friendly** audio (the default), in a car with a call link,
+  each reply goes over the link (about 1.2 s before it starts), music plays in
+  between, and a voice can interrupt. When the car has no call link or it
+  does not come up in 3 s, replies and tones play as assistant audio, a voice
+  cannot interrupt a reply (a tap does, and the screen says so), and speech is
+  ignored for 0.9 s after a reply for its echo. A car is known by
   media going to Android Auto's capture path (`TYPE_REMOTE_SUBMIX`), which
   Android 13 and later can be asked about: on older phones none of this
   applies. A screen recording with sound looks the same and is treated as a
   car. Not handled yet: when the user speaks while a reply waits for the link,
   the reply still plays once they finish, although their message supersedes
   it; a voice or a tap stops it.
-- **Music in a car is screened by loudness** (`MusicScreen.kt`). The detector
+- **Music in a car is screened by loudness** (`LoudnessScreen.kt`). The detector
   takes sung words for speech; each would pause the music and could be sent.
   While music plays and the phone's own microphone listens in a car, a sound
   opens an utterance only if its last quarter second is at -20 dB or more and
@@ -1660,11 +1669,22 @@ the protocol or on the desktop.
   repeated at once after a missed one is compared with the missed one, so it
   has to be louder or wait about 3 s; the levels are from one car.
 - **Other apps' audio follows the turns.** Music plays while nobody talks,
-  pauses from the user's first word until 3 s after their last, and pauses
-  while a reply plays (transient audio focus, taken and given back per turn).
-  On the phone's own speaker it is asked to play quietly in between
-  (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), because at full volume it hid the
-  user's voice in testing. Not a setting.
+  pauses from the user's first word to their last, and pauses while a reply
+  plays (transient audio focus, taken and given back per turn). It comes back
+  as the utterance closes, while the host transcribes (2026-12-28; it waited
+  3 s before). In a car it still waits 3 s: there it would hide a second
+  sentence from the phone's microphone. On the phone's own speaker it is
+  asked to play quietly in between (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`),
+  because at full volume it hid the user's voice in testing.
+- **A tone marks listening (2026-12-28).** One short tone
+  (`talk_tone_listen`) plays when an utterance opens and again when it closes,
+  sent on or too short (not when a mute or the talk's end cuts it off), on
+  the reply's audio path and without audio focus: with no
+  music to pause and return, nothing else says that the talk picked the user
+  up, or that it stopped mid-sentence. It plays for a noise that opens an
+  utterance too. The sent tone still marks the message's acknowledgement, and
+  a reply needs none. On a loudspeaker the microphone hears the tone: the
+  opening one is inside the clip that is transcribed.
 - **Off screen.** A foreground service of the microphone type
   (`TalkService`) keeps the microphone in the background and shows the
   ongoing notification: who the talk is with, what it is doing, Mute and End.
@@ -1688,6 +1708,35 @@ the protocol or on the desktop.
   words from earlier in it. Speech from other people nearby,
   a TV, or sung words through a car's speakers can still be sent: telling the
   user's voice from others is the next step ("Only listen to me").
+- **Talk threshold (2026-12-28).** A setting with four levels, because two
+  messages were sent from other people's speech on a noisy street and the
+  detector scores "speech", not "this speaker". Each level asks for a higher
+  score held for longer, and 150 ms longer again over a reply; High and Extra
+  high also ask that the speech's last quarter second be 6 or 12 dB over what
+  was not speech in the 3 s before it (`LoudnessScreen.kt`, the surroundings'
+  instance), which is what can tell a voice nearby from one farther off.
+  Frames the detector scores 0.35 or more, the app's tones and a reply's echo
+  are kept out of that background, so a false start of the user's own does
+  not raise the bar for their next words. A sound the rule turns away is let
+  go, not kept as a car's music is, so what the user says after it does not
+  start with it. It leaves no line in the log. Low 0.5 / 200 ms, Medium
+  0.6 / 250 ms (what talks used before), High 0.7 / 350 ms / 6 dB, Extra high
+  0.8 / 450 ms / 12 dB. These are first values and unproven: a higher level
+  also misses quiet speech, the microphone is behind a noise suppressor that
+  may flatten the background the rule compares with, and no level tells two
+  voices at the same distance apart.
+- **The log measures each utterance (2026-12-28).** For every utterance sent,
+  dropped or too short: how long its speech was, the detector's mean and peak
+  score, its level, its level as it opened and the background's level in dB,
+  and whether it opened over a reply; the settings in use at the start and at each change;
+  and whether sound comes out of the phone itself. Numbers only. They are
+  there to set the threshold levels from real use.
+- **No "Finished" for the agent a talk is with (2026-12-28).** The talk reads
+  that reply aloud, so the notification said nothing new, and it arrived with
+  the phone locked. Skipped in the foreground and off screen alike
+  (`decide.ts`, reason `talking`); "Needs your input" and other agents'
+  notifications are as before. Decided at the moment the completion arrives:
+  one that lands after the talk ended is posted. The desktop has no talk.
 - **Size.** ONNX Runtime adds about 30 MB to the installed app.
 
 ## Voice mode and other apps' audio on Android (2026-12-26)

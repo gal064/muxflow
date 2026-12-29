@@ -1671,6 +1671,9 @@ simplified to the fields the phone has):
 4. If `next.attentionGeneration <= notificationWatermark` → no notification (already notified before this connection).
 5. If the same `(agentId, attentionGeneration)` was already notified in this process → no notification.
 6. If `focusedPaneId === next.route.paneId` and the app is in the foreground → no notification.
+   Nor for a `completed` event of the agent a talk is on with (Android), in
+   the foreground or not: the talk reads its reply aloud. `blocked` still
+   notifies.
 7. Otherwise post: title `"{workspace} · {agentTitle}"`, where `agentTitle`
    is the same status-glyph-stripped terminal/task name shown beside the
    agent's status mark (falling back to its assigned or adapter name); body

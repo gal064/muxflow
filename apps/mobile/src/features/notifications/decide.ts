@@ -16,6 +16,8 @@ export interface NotificationContext {
   /** Agent shown by a focused agent-specific screen, such as Voice. */
   viewedAgentId: string | undefined;
   appInForeground: boolean;
+  /** A talk is on with this agent: its reply is read aloud, wherever the app is. */
+  talking: boolean;
   /** `agentWorkspaceName(state, next)` — the caller resolves it from the store. */
   workspaceName: string;
   /** The canonical task/tab name shown beside this agent's status mark. */
@@ -34,7 +36,7 @@ export interface NotificationToPost {
 
 export type NotificationDecision =
   | NotificationToPost
-  | { kind: "skip"; reason: "noEvent" | "belowWatermark" | "alreadyNotified" | "focused" };
+  | { kind: "skip"; reason: "noEvent" | "belowWatermark" | "alreadyNotified" | "focused" | "talking" };
 
 export function decideAgentNotification(
   prev: Agent | undefined,
@@ -60,6 +62,8 @@ export function decideAgentNotification(
   if (context.appInForeground && (viewingAgent || viewingTerminal)) {
     return { kind: "skip", reason: "focused" };
   }
+  // The user hears the reply, so "Finished" says nothing new, in front or off screen. A question still notifies.
+  if (event === "completed" && context.talking) return { kind: "skip", reason: "talking" };
   // 7.
   return {
     kind: "post",

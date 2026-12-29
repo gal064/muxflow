@@ -27,17 +27,16 @@ import kotlin.math.max
 /** How the phone's audio is set up for a talk. Changing it restarts the microphone. */
 internal data class AudioPath(
   /**
-   * False (standard): the echo-cancelled microphone, with replies on media volume and Bluetooth on
-   * its music profile. True (phone call): communication mode as well, so call volume, call routing
-   * and Bluetooth's call profile, for cars that only carry calls.
+   * False (music-friendly): the echo-cancelled microphone, with replies on media volume and
+   * Bluetooth on its music profile, so other apps' audio plays between turns. In a car with a
+   * Bluetooth call link each reply goes over that link, opened for it and closed after it: the one
+   * path there where the microphone does not hear the reply, so where a voice can interrupt it.
+   *
+   * True (best voice): the whole talk is a call, in a car too. Communication mode, so call volume,
+   * call routing and Bluetooth's call profile: a headset's or a car's microphone listens, and
+   * other apps' audio stays paused to the talk's end.
    */
   val call: Boolean = false,
-  /**
-   * In a car with a Bluetooth call link, each reply goes over that link although [call] is false:
-   * it opens for the reply and closes after it. It is the one path in a car where the microphone
-   * does not hear the reply, so the one where a voice can interrupt it.
-   */
-  val carLink: Boolean = false,
 )
 
 /** What other apps' audio is asked to do. */
@@ -48,20 +47,23 @@ private enum class Music { PLAYING, QUIET, PAUSED }
  * player that an utterance can interrupt. Everything it learns goes to JavaScript through [emit].
  *
  * Other apps' audio (music, podcasts) plays while nobody talks and pauses for each turn: from the
- * user's first word until a few seconds after their last, and for as long as a reply plays. On the
- * phone's own speaker it plays quietly in between, because at full volume it hides the user's voice
- * from the microphone.
+ * user's first word to their last, and for as long as a reply plays. On the phone's own speaker it
+ * plays quietly in between, because at full volume it hides the user's voice from the microphone.
+ * A short tone marks an utterance's opening and its close, which the music's pause and return
+ * cannot do when none plays. With phone-call audio ([AudioPath.call]) other apps stay paused for
+ * the whole talk.
  *
  * In a car (Android Auto, Android 13 and later) the phone's own microphone hears the car's speakers
  * as loud as the user, and the car's music channel stays silent for a few seconds after music
- * stops. So there:
- *  - With a Bluetooth call link ([AudioPath.carLink], or phone-call audio), each reply plays over
- *    the link, which is opened for it and closed after it. The microphone is the car's while it
- *    plays, and a voice can interrupt it.
+ * stops. So there, unless the whole talk is a call:
+ *  - With a Bluetooth call link, each reply plays over the link, which is opened for it and closed
+ *    after it. The microphone is the car's while it plays, and a voice can interrupt it.
  *  - Without one, replies and tones play as assistant audio, which the car carries at once, and a
  *    voice cannot interrupt a reply: only a tap does.
  *  - While music plays, a sound opens an utterance only when it is loud enough to be the user
- *    ([MusicScreen]), and the music is not touched for one that is not.
+ *    ([LoudnessScreen]), and the music is not touched for one that is not.
+ *  - Music comes back a few seconds after the user's last word, not at it: it would hide a second
+ *    sentence from the phone's microphone.
  *
  * Voice mode plays its replies and tones here too while no talk is on ([load], [play],
  * [playTone]): other apps then pause only while a reply plays.
@@ -91,10 +93,17 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         AudioDeviceInfo.TYPE_BLE_SPEAKER,
         AudioDeviceInfo.TYPE_HEARING_AID,
       )
-    /** Other apps stay paused this long after the user's last word: a second sentence usually follows within it. */
+    /** In a car, other apps stay paused this long after the user's last word: a second sentence usually follows within it. */
     const val MUSIC_BACK_AFTER_SPEECH_MS = 3_000L
-    /** And this long after a reply ends, or after a sound that turned out not to be speech. */
+    /** And this long after a reply ends, or in a car after a sound that turned out not to be speech. */
     const val MUSIC_BACK_AFTER_REPLY_MS = 700L
+    /**
+     * Over a car's music a sound is the user's at this level or more, and this much over the music.
+     * One car and one phone were measured: the music reached -18 dB and the user spoke at -13 to
+     * -17 dB, so the margins are a few dB.
+     */
+    const val CAR_MUSIC_FLOOR_DB = -20.0
+    const val CAR_MUSIC_OVER_DB = 12.0
     /** In a car a reply goes on sounding about 0.6 s after its player stops. */
     const val CAR_POST_REPLY_GUARD_MS = 900
     /** Music goes on sounding in a car about a second after it is asked to pause. */
@@ -111,6 +120,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
      */
     const val LINK_LINGER_MS = 1_500L
     const val MIC_CHECK_EVERY_FRAMES = 8
+    /** A frame the detector scores under this is not speech, whatever the threshold setting: it is the surroundings. */
+    const val NOT_SPEECH = 0.35f
+    /** The longest tone is 170 ms, and a Bluetooth output sounds it some 200 ms late. */
+    const val TONE_HEARD_MS = 500L
     val CALL_LINK_TYPES = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
   }
 
@@ -170,8 +183,14 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   private var playerOnLink = false
   /** The capture thread opens the microphone again: the call link came up or went. */
   @Volatile private var reopenMic = false
-  /** Capture thread only. */
-  private val musicScreen = MusicScreen()
+  // Capture thread only: a car's music, and whatever sounds around the user.
+  private val carMusic = LoudnessScreen()
+  private val surroundings = LoudnessScreen()
+  /** The utterance being heard: its last quarter second as it opened, and the surroundings' level then. */
+  private var utteranceOpenDb = LoudnessScreen.SILENT_DB
+  private var utteranceBackgroundDb = Double.NaN
+  /** A tone of this app's may be sounding until then. */
+  @Volatile private var toneUntil = 0L
   @Volatile private var musicPausedAt = 0L
   /** Outside a talk: the request that pauses other apps while a reply of voice mode's plays. Player thread. */
   private var soloFocus: AudioFocusRequest? = null
@@ -191,13 +210,18 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   @Volatile private var phoneSpeaker = true
   /** Another app was playing when last looked, while this one was not holding it paused. */
   @Volatile private var otherAudio = false
-  /** A phone call has the phone's audio, and the pause request waits in Android's queue behind it. */
+  /**
+   * Something else has the phone's audio for now (a phone call, as a rule) and the pause request
+   * waits behind it: Android kept it in its queue when it was made, or took the audio from it since.
+   */
   @Volatile private var pauseWaits = false
   @Volatile private var error: String? = null
   private var echoCanceler: AcousticEchoCanceler? = null
   private var noiseSuppressor: NoiseSuppressor? = null
   private var autoGain: AutomaticGainControl? = null
   @Volatile private var inputDevice = ""
+  /** The audio mode the last status event said. Android applies a mode a moment after it is set. */
+  @Volatile private var reportedMode = AudioManager.MODE_INVALID
 
   private val deviceCallback =
     object : AudioDeviceCallback() {
@@ -295,7 +319,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     perExchange = wantsLink(carRoute) && callLinkDevice() != null
     micOnCall = false
     resetLink()
-    audioManager.mode = if (path.call && !perExchange) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+    audioManager.mode = if (path.call) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
     runCatching { applyRoute() }
     audioManager.registerAudioDeviceCallback(deviceCallback, playerHandler)
     phoneSpeaker = onPhoneSpeaker()
@@ -325,7 +349,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     audioManager.mode = AudioManager.MODE_NORMAL
   }
 
-  /** Phone-call audio only: a headset when there is one, else the speaker. Standard audio follows the media route. */
+  /** Phone-call audio only: a headset when there is one, else the speaker. Otherwise replies follow the media route. */
   private fun applyRoute() {
     if (perExchange) {
       // The call link, only while a reply needs it.
@@ -366,8 +390,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     synchronized(lock) {
       if (!sessionApplied) return
       phoneSpeaker = onPhoneSpeaker()
-      // While the link is up the phone's routes are the call's: the car is not looked for then.
-      val car = if (linkRaised) carRoute else onCarRoute()
+      val car = if (routesAreCalls()) carRoute else onCarRoute()
       val exchange = wantsLink(car) && callLinkDevice() != null
       if (car != carRoute || exchange != perExchange) {
         // What replies play as has changed: the player and the requests are made again for it.
@@ -381,7 +404,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         quietFocus = focusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, ::onQuietFocusChange)
         music = Music.PLAYING
         pauseWaits = false
-        audioManager.mode = if (path.call && !perExchange) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+        audioManager.mode = if (path.call) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
       }
       runCatching { applyRoute() }
     }
@@ -403,6 +426,12 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     return runCatching { audioManager.getAudioDevicesForAttributes(media).any { it.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX } }.getOrDefault(false)
   }
 
+  /**
+   * The phone's routes are a call's and say nothing of a car, which is not looked for then: the
+   * link is up, or the whole talk is a call and a Bluetooth call device has the microphone.
+   */
+  private fun routesAreCalls(): Boolean = linkRaised || (path.call && micOnCall)
+
   /** Media goes to a car now, talk or no talk. */
   fun inCar(): Boolean = onCarRoute()
 
@@ -414,17 +443,16 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   }
 
   /**
-   * In a car, replies go over its Bluetooth call link, one reply at a time, when there is one,
-   * unless standard audio was chosen. Away from a car phone-call audio is a call for the whole
-   * talk, so a headset's microphone is the one that listens.
+   * In a car, replies go over its Bluetooth call link, one reply at a time, when there is one.
+   * Not with phone-call audio: the whole talk is a call then, and the link stays up for it.
    */
-  private fun wantsLink(car: Boolean): Boolean = car && (path.call || path.carLink)
+  private fun wantsLink(car: Boolean): Boolean = car && !path.call
 
   private fun replyUsage(): Int =
     when {
       // Outside a session the phone is in its normal mode, where call-usage audio would go to the earpiece.
       !sessionApplied -> if (onCarRoute()) AudioAttributes.USAGE_ASSISTANT else AudioAttributes.USAGE_MEDIA
-      linkUp || (path.call && !perExchange) -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+      linkUp || path.call -> AudioAttributes.USAGE_VOICE_COMMUNICATION
       carRoute -> AudioAttributes.USAGE_ASSISTANT
       else -> AudioAttributes.USAGE_MEDIA
     }
@@ -586,8 +614,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   /**
    * Asks other apps for what this moment needs: paused while either side talks (and a little after),
-   * quiet between turns on the phone's own speaker, left alone otherwise. `aboutToPlay`: a reply
-   * starts right after this returns.
+   * quiet between turns on the phone's own speaker, left alone otherwise. With phone-call audio
+   * they are paused for the whole talk: between turns they would play through the call. One the
+   * user starts then is paused again. `aboutToPlay`: a reply starts right after this returns.
    */
   private fun syncMusic(aboutToPlay: Boolean = false) {
     syncLink(aboutToPlay)
@@ -601,11 +630,11 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       val talking = hearing || playing || aboutToPlay || startPending || pausedForSpeech || pausedForFocus
       val want =
         when {
-          talking || now < musicBackAt -> Music.PAUSED
+          talking || now < musicBackAt || path.call -> Music.PAUSED
           phoneSpeaker && !carRoute && !muted -> Music.QUIET
           else -> Music.PLAYING
         }
-      if (want == Music.PAUSED && !talking) playerHandler.postDelayed(musicSync, musicBackAt - now)
+      if (!talking && now < musicBackAt) playerHandler.postDelayed(musicSync, musicBackAt - now)
       if (want == music) return
       // Looked at before it is paused: afterwards nothing says whether anything was playing.
       if (music != Music.PAUSED) otherAudio = audioManager.isMusicActive && !playing
@@ -667,6 +696,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     } else {
       val comesBack = change != AudioManager.AUDIOFOCUS_LOSS
       // Something else has the phone's audio (a call, a navigation prompt): a reply does not talk over it.
+      // Nor does one start before it is over, when it is a call or another sound that takes the audio whole.
+      if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pauseWaits = true
       if (playing) {
         pauseNow("paused")
         pausedForFocus = comesBack
@@ -726,7 +757,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       val detector = vad ?: SileroVad(context).also { vad = it }
       detector.reset()
       segmenter.reset()
-      musicScreen.reset()
+      carMusic.reset()
+      surroundings.reset()
       emitStatus()
 
       val frame = ShortArray(FRAME)
@@ -759,6 +791,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
           record.release()
           opened = null
           record = openRecord()
+          // Another microphone hears the same room at another level.
+          surroundings.reset()
           // Onto the link, a sound that began on the phone's microphone does not carry over: it may
           // be the music's tail. Back from it, one does: it is the user answering the reply, held
           // back so far by the guard after it, and its first words are theirs.
@@ -777,7 +811,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         if (!live()) break
         frames += 1
         val probability = detector.process(frame)
-        if ((carRoute || perExchange) && frames % MIC_CHECK_EVERY_FRAMES == 0L) {
+        if ((carRoute || perExchange || path.call) && frames % MIC_CHECK_EVERY_FRAMES == 0L) {
           val onCall = (record.routedDevice?.type ?: -1) in CALL_LINK_TYPES
           if (onCall != micOnCall) {
             micOnCall = onCall
@@ -787,7 +821,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         var squares = 0.0
         for (sample in frame) squares += sample.toDouble() * sample
         val power = squares / frame.size
-        musicScreen.hear(power)
+        carMusic.hear(power)
+        surroundings.hear(power)
         // In a car, on the phone's own microphone, the car's speakers are as loud as the user: a
         // voice cannot be told from a reply, and a reply's echo is still heard after it stops.
         val carEcho = carRoute && !micOnCall
@@ -799,11 +834,22 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
             else -> config
           }
         val overMusic = carEcho && musicHeard()
-        val tooQuiet = musicScreen.tooQuiet(soundUnderWay = segmenter.running || segmenter.inSpeech)
-        val view = playbackView(screened = overMusic && tooQuiet)
-        segmenter.process(frame, probability, view, rules)
-        if (segmenter.inSpeech) musicScreen.opened()
-        else if (overMusic && !view.playing) musicScreen.music(power, inSound = segmenter.running)
+        val sound = segmenter.running || segmenter.inSpeech
+        val underMusic = carMusic.tooQuiet(sound, CAR_MUSIC_FLOOR_DB, CAR_MUSIC_OVER_DB)
+        // Asked on every frame, whatever the setting: it also keeps the background level the log reports.
+        val underSurroundings = surroundings.tooQuiet(sound, LoudnessScreen.SILENT_DB, rules.overDb.toDouble())
+        val view = playbackView(screened = overMusic && underMusic, turnedAway = rules.overDb > 0 && underSurroundings)
+        segmenter.process(frame, probability, power, view, rules)
+        if (segmenter.inSpeech) {
+          carMusic.opened()
+        } else if (!view.playing) {
+          // Not while a reply plays: what the microphone hears of it is not the surroundings.
+          if (overMusic) carMusic.background(power, inSound = segmenter.running)
+          // Nor this app's own sounds, a reply's echo just after it or a tone. And nothing speech-like:
+          // the user's own false start would raise what their next words are held against.
+          val own = view.sinceEndMs < rules.postPlaybackGuardMs || SystemClock.elapsedRealtime() < toneUntil
+          if (probability < NOT_SPEECH && !own) surroundings.background(power, inSound = false)
+        }
         if (levels && frames % LEVEL_EVERY_FRAMES == 0L) emit(mapOf("type" to "level", "probability" to probability.toDouble()))
         if (frames % WATCHDOG_EVERY_FRAMES == 0L) watchdog(record)
       }
@@ -849,18 +895,19 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE || mode == 4) {
       // A phone call has the phone. It is not fought for the audio mode, and a reply does not talk over it.
       if (playing) playerHandler.post { pauseNow("paused") }
-    } else if (((path.call && !perExchange) || linkRaised) && mode != AudioManager.MODE_IN_COMMUNICATION) {
+    } else if ((path.call || linkRaised) && mode != AudioManager.MODE_IN_COMMUNICATION) {
       audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
       runCatching { applyRoute() }
       changed = true
     }
+    if (mode != reportedMode) changed = true
     val device = deviceLabel(record.routedDevice)
     if (device != inputDevice) {
       inputDevice = device
       changed = true
     }
     // The car was connected or went, without a device this app is told about.
-    if (!linkRaised && onCarRoute() != carRoute) playerHandler.post { devicesChanged() }
+    if (!routesAreCalls() && onCarRoute() != carRoute) playerHandler.post { devicesChanged() }
     // While this app holds other audio paused, or plays itself, nothing says whether another app would be playing.
     if (!playing && music != Music.PAUSED) {
       val others = audioManager.isMusicActive
@@ -891,10 +938,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     autoGain = null
   }
 
-  private fun playbackView(screened: Boolean = false): PlaybackView {
+  private fun playbackView(screened: Boolean, turnedAway: Boolean): PlaybackView {
     val now = SystemClock.elapsedRealtime()
     val isPlaying = playing
-    return PlaybackView(isPlaying, if (isPlaying) now - playStartedAt else 0, if (isPlaying) 0 else now - playEndedAt, screened)
+    return PlaybackView(isPlaying, if (isPlaying) now - playStartedAt else 0, if (isPlaying) 0 else now - playEndedAt, screened, turnedAway)
   }
 
   /**
@@ -908,7 +955,11 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   override fun onSpeechStart(duringPlayback: Boolean) {
     utterance += 1
     hearing = true
+    utteranceOpenDb = surroundings.recentDb
+    utteranceBackgroundDb = surroundings.backgroundDb
     playerHandler.post(musicSync)
+    // Over a reply the tone waits for [onBargeIn]: the reply pauses first.
+    if (!duringPlayback) playTone("listen")
     emit(mapOf("type" to "speechStart", "id" to utterance, "duringPlayback" to duringPlayback))
   }
 
@@ -918,15 +969,19 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     playing = false
     playEndedAt = SystemClock.elapsedRealtime()
     playerHandler.post { pauseNow("bargeIn") }
+    playTone("listen")
     emit(mapOf("type" to "bargeIn", "afterMs" to position.toDouble()))
   }
 
-  override fun onSpeechEnd(pcm: ShortArray, samples: Int, speechMs: Int, duringPlayback: Boolean, peak: Float) {
+  override fun onSpeechEnd(pcm: ShortArray, samples: Int, heard: Heard, duringPlayback: Boolean) {
     val durationMs = samples * 1000L / SAMPLE_RATE
     val id = utterance
     val said = epoch
+    val measured = measures(heard)
     hearing = false
-    musicBackIn(MUSIC_BACK_AFTER_SPEECH_MS)
+    // Other apps come back with the tone, while the host transcribes: both say the utterance closed.
+    musicBackIn(if (carRoute) MUSIC_BACK_AFTER_SPEECH_MS else 0)
+    playTone("listen")
     encoder.execute {
       val file = File(context.cacheDir, "talk-${SystemClock.elapsedRealtimeNanos()}.m4a")
       try {
@@ -934,7 +989,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         if (said == epoch) ClipWriter.writeM4a(pcm, samples, SAMPLE_RATE, file)
         if (said != epoch) {
           file.delete()
-          emit(mapOf("type" to "speechDiscarded", "id" to id, "speechMs" to speechMs, "duringPlayback" to duringPlayback, "dropped" to true))
+          emit(mapOf("type" to "speechDiscarded", "id" to id, "duringPlayback" to duringPlayback, "dropped" to true) + measured)
           return@execute
         }
         emit(
@@ -943,10 +998,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
             "id" to id,
             "uri" to Uri.fromFile(file).toString(),
             "durationMs" to durationMs.toDouble(),
-            "speechMs" to speechMs,
             "duringPlayback" to duringPlayback,
-            "peak" to peak.toDouble(),
-          ),
+          ) + measured,
         )
       } catch (failure: Throwable) {
         file.delete()
@@ -955,11 +1008,24 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     }
   }
 
-  override fun onSpeechDiscarded(speechMs: Int, duringPlayback: Boolean, dropped: Boolean) {
+  override fun onSpeechDiscarded(heard: Heard, duringPlayback: Boolean, dropped: Boolean) {
     hearing = false
-    musicBackIn(MUSIC_BACK_AFTER_REPLY_MS)
-    emit(mapOf("type" to "speechDiscarded", "id" to utterance, "speechMs" to speechMs, "duringPlayback" to duringPlayback, "dropped" to dropped))
+    musicBackIn(if (carRoute) MUSIC_BACK_AFTER_REPLY_MS else 0)
+    // Not when a mute, a restart or the talk's end cut it off: the user did that, and the talk's audio path may be gone.
+    if (!dropped) playTone("listen")
+    emit(mapOf("type" to "speechDiscarded", "id" to utterance, "duringPlayback" to duringPlayback, "dropped" to dropped) + measures(heard))
   }
+
+  /** An utterance's numbers, for the log: how sure the detector was, and how loud it was against what sounded before it. */
+  private fun measures(heard: Heard): Map<String, Any?> =
+    mapOf(
+      "speechMs" to heard.speechMs,
+      "peak" to heard.peak.toDouble(),
+      "mean" to heard.mean.toDouble(),
+      "levelDb" to LoudnessScreen.decibels(heard.power),
+      "openDb" to utteranceOpenDb,
+      "backgroundDb" to utteranceBackgroundDb.takeUnless { it.isNaN() },
+    )
 
   // ---- reply player ---------------------------------------------------------------
 
@@ -992,13 +1058,18 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   fun release() = playerHandler.post { releasePlayer() }
 
-  /** One of the three short acknowledgement tones, on the session's own audio path. */
-  fun playTone(name: String) =
+  /**
+   * One of the short tones, on the session's own audio path: the three acknowledgements, and
+   * "listen", which marks an utterance's opening and its close.
+   */
+  fun playTone(name: String) {
+    toneUntil = SystemClock.elapsedRealtime() + TONE_HEARD_MS
     playerHandler.post {
       val resource =
         when (name) {
           "sent" -> R.raw.talk_tone_sent
           "working" -> R.raw.talk_tone_working
+          "listen" -> R.raw.talk_tone_listen
           else -> R.raw.talk_tone_failed
         }
       val tone = MediaPlayer()
@@ -1014,6 +1085,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         tone.start()
       }.onFailure { tone.release() }
     }
+  }
 
   /** Remembers what to play. The player itself is made when it first plays, on the audio path of that moment. */
   private fun setSource(source: String, setter: (MediaPlayer) -> Unit) {
@@ -1090,8 +1162,8 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   }
 
   /**
-   * A phone call has the phone's audio: a talk's reply does not start over it. It waits, and
-   * [onPauseFocusChange] starts it when Android says the call is over.
+   * A phone call (or another sound that will end) has the phone's audio: a talk's reply does not
+   * start over it. It waits, and [onPauseFocusChange] starts it when Android says it is over.
    */
   private fun waitsForCall(): Boolean {
     if (!sessionApplied || !pauseWaits) return false
@@ -1169,12 +1241,15 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   }
 
   private fun markStopped() {
-    if (playing) {
+    val sounding = playing
+    if (sounding) {
       playing = false
       playEndedAt = SystemClock.elapsedRealtime()
     }
     playerHandler.removeCallbacks(tick)
-    musicBackIn(if (carRoute) MUSIC_BACK_AFTER_SPEECH_MS else MUSIC_BACK_AFTER_REPLY_MS)
+    // Other apps wait a moment after a reply that was sounding. One that was not (let go as the next
+    // message is sent, or dropped after an interruption) does not pause them again.
+    if (sounding) musicBackIn(if (carRoute) MUSIC_BACK_AFTER_SPEECH_MS else MUSIC_BACK_AFTER_REPLY_MS) else playerHandler.post(musicSync)
   }
 
   /** Lets the player go and forgets what it was playing. */
@@ -1222,8 +1297,10 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   // ---- status ---------------------------------------------------------------------
 
   private fun emitStatus() {
+    val current = audioManager.mode
+    reportedMode = current
     val mode =
-      when (val current = audioManager.mode) {
+      when (current) {
         AudioManager.MODE_NORMAL -> "normal"
         AudioManager.MODE_IN_COMMUNICATION -> "communication"
         AudioManager.MODE_IN_CALL -> "phone call"
@@ -1239,6 +1316,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         "music" to music.name.lowercase(),
         "inputDevice" to inputDevice,
         "otherAudio" to otherAudio,
+        "phoneSpeaker" to phoneSpeaker,
         "car" to carRoute,
         "replyAs" to
           when (replyUsage()) {

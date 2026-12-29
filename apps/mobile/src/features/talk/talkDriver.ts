@@ -11,7 +11,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { BackgroundTimer, BackgroundTimerHandle } from "../../protocol/backgroundTimer";
 import type { PlayerStatus, VoicePlayer } from "../voice/audioPorts";
-import type { NativeTalkModule, TalkConfig, TalkEvent, TalkStatus } from "./native";
+import type { NativeTalkModule, TalkConfig, TalkEvent, TalkMeasures, TalkStatus } from "./native";
 import { classifyTranscript, joinUtterances, replyAround, type TranscriptVerdict } from "./talkTurns";
 
 export interface TalkTarget {
@@ -146,11 +146,13 @@ export class TalkDriver {
     return this.owner !== undefined;
   }
 
-  /** The audio preference changed: a changed audio path restarts the microphone. */
+  /** A Talk setting changed: a changed audio path restarts the microphone, a threshold applies at once. */
   configChanged(): void {
     // Also while the microphone is still starting: the engine keeps what it is given for when it runs.
     if (this.owner === undefined) return;
-    this.deps.engine()?.update(this.deps.config());
+    const config = this.deps.config();
+    this.deps.engine()?.update(config);
+    this.note(`settings ${settingsLine(config)}`);
   }
 
   setMuted(muted: boolean): void {
@@ -252,15 +254,16 @@ export class TalkDriver {
       return;
     }
     // A mute belongs to the talk it was tapped in.
+    const config = this.deps.config();
     try {
       engine.setMuted(false);
-      engine.start(this.deps.config());
+      engine.start(config);
     } catch (error) {
       this.note(`start failed ${errorName(error)}`);
       this.deps.live.setState({ error: "Talk could not start." });
       return;
     }
-    this.note(`listening call=${this.deps.config().call} carLink=${this.deps.config().carLink}`);
+    this.note(`listening ${settingsLine(config)}`);
   }
 
   /** Public for tests, which feed it the engine's events. */
@@ -309,7 +312,7 @@ export class TalkDriver {
       case "speechDiscarded":
       case "speechFailed": {
         this.heardEnd(event.id);
-        this.note(event.type === "speechFailed" ? "clip failed" : event.dropped ? "utterance dropped" : `too short to be speech (${event.speechMs} ms)`);
+        this.note(event.type === "speechFailed" ? "clip failed" : `${event.dropped ? "utterance dropped" : "too short to be speech"}: ${measuresLine(event)}`);
         // Through the chain, so it is settled after the clips said before it.
         this.enqueue(async () => this.afterUtterance());
         return;
@@ -319,13 +322,13 @@ export class TalkDriver {
         // A short sound the detector was never sure of is a noise, and hosts make phrases nobody said out of those.
         if (event.speechMs < SHORT_CLIP_MS && event.peak < SHORT_CLIP_SURE) {
           this.deps.deleteClip(event.uri);
-          this.note(`too faint to be speech (${Math.round(event.speechMs)} ms)`);
+          this.note(`too faint to be speech: ${measuresLine(event)}`);
           this.enqueue(async () => this.afterUtterance());
           return;
         }
         this.pendingClips += 1;
         const generation = this.generation;
-        this.enqueue(() => this.handleClip(event.uri, event.durationMs, generation));
+        this.enqueue(() => this.handleClip(event.uri, event.durationMs, generation, measuresLine(event)));
         return;
       }
     }
@@ -360,7 +363,7 @@ export class TalkDriver {
     this.chain = this.chain.then(work).catch((error: unknown) => this.note(`error ${errorName(error)}`));
   }
 
-  private async handleClip(uri: string, durationMs: number, generation: number): Promise<void> {
+  private async handleClip(uri: string, durationMs: number, generation: number, measured: string): Promise<void> {
     const live = this.deps.live;
     try {
       const target = this.target;
@@ -373,7 +376,7 @@ export class TalkDriver {
         text = await target.transcribe(audio, durationMs);
       } catch (error) {
         failed = true;
-        this.note(`transcription failed ${errorName(error)}`);
+        this.note(`transcription failed ${errorName(error)}: ${measured}`);
       }
       if (generation !== this.generation) return;
       if (failed) {
@@ -385,7 +388,7 @@ export class TalkDriver {
         overReply: this.replyPaused,
         replyText: replyAround(target.replyText(), this.replyAt.positionMs, this.replyAt.durationMs),
       });
-      this.note(`heard ${Math.round(durationMs / 100) / 10} s: ${verdict}`);
+      this.note(`heard ${Math.round(durationMs / 100) / 10} s: ${verdict}: ${measured}`);
       this.settle(verdict, text);
     } finally {
       this.deps.deleteClip(uri);
@@ -483,7 +486,7 @@ export class TalkDriver {
   /** Where the talk's audio goes, logged when it changes: a pasted log then says which path a reply took. */
   private noteAudio(status: TalkStatus): void {
     const mic = status.inputDevice || "?";
-    const line = `audio car=${status.car} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${mic} mode=${status.mode}`;
+    const line = `audio car=${status.car} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${mic} out=${status.phoneSpeaker ? "phone" : "other"} mode=${status.mode}`;
     if (!status.running || line === this.audioLine) return;
     this.audioLine = line;
     this.note(line);
@@ -492,6 +495,17 @@ export class TalkDriver {
   private note(line: string): void {
     this.deps.log?.(`talk ${line}`);
   }
+}
+
+/** The settings a talk listens with, for the log: a pasted log then says what each utterance was judged by. */
+function settingsLine(config: TalkConfig): string {
+  return `call=${config.call} threshold=${config.threshold} startMs=${config.startMs} overDb=${config.overDb}`;
+}
+
+/** An utterance's numbers, for the log: how long and how sure the detector was, and how loud against the sound before it. */
+function measuresLine(event: TalkMeasures & { duringPlayback: boolean }): string {
+  const background = event.backgroundDb === null ? "?" : `${Math.round(event.backgroundDb)} dB`;
+  return `speech=${Math.round(event.speechMs)} ms score=${event.mean.toFixed(2)}/${event.peak.toFixed(2)} level=${Math.round(event.levelDb)} dB opening=${Math.round(event.openDb)} dB background=${background} overReply=${event.duringPlayback}`;
 }
 
 /** Errors carry what the host or the file system said, which can quote what was heard: only their kind is logged. */

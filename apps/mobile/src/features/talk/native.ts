@@ -3,27 +3,46 @@
 // payloads in `TalkEngine.kt`.
 
 /**
- * Where a talk's replies play (Settings → Talk audio).
- * - `auto`: the phone's media path; in a car with a Bluetooth call link, each
- *   reply goes over that link, so a voice can interrupt it.
- * - `standard`: the media path everywhere. In a car replies play as assistant
- *   audio and only a tap interrupts them.
- * - `call`: phone-call audio (call volume, Bluetooth's call profile), for cars
- *   and headsets that only carry calls. In a car it uses the link per reply,
- *   as `auto` does; elsewhere the whole talk is a call.
+ * A talk's audio path (Settings → Talk audio).
+ * - `auto` ("Music-friendly"): the phone's media path, so other apps' audio
+ *   plays between turns; in a car with a Bluetooth call link, each reply goes
+ *   over that link, so a voice can interrupt it.
+ * - `call` ("Best voice, no music"): the whole talk is a phone call (call
+ *   volume, Bluetooth's call profile), in a car too. A headset's or a car's
+ *   microphone listens, and other apps' audio stays paused to its end.
  */
-export type TalkAudio = "auto" | "standard" | "call";
+export type TalkAudio = "auto" | "call";
 
 export function isTalkAudio(value: unknown): value is TalkAudio {
-  return value === "auto" || value === "standard" || value === "call";
+  return value === "auto" || value === "call";
 }
 
-/** What the engine is told. `call` and `carLink` are the audio path: changing either restarts the microphone. */
+/**
+ * How sure the engine must be that a sound is the user speaking before it
+ * listens (Settings → Talk threshold). Each level asks for a higher speech
+ * score held for longer, and the upper two also for speech that stands out
+ * from the sound around it, which is what tells a voice nearby from one
+ * farther off. `medium` is what talks used before there was a setting. The
+ * numbers are first values: the log's per-utterance measurements are there to
+ * correct them.
+ */
+export type TalkThreshold = "low" | "medium" | "high" | "extra";
+
+export const TALK_THRESHOLDS: Record<TalkThreshold, { threshold: number; startMs: number; overDb: number }> = {
+  low: { threshold: 0.5, startMs: 200, overDb: 0 },
+  medium: { threshold: 0.6, startMs: 250, overDb: 0 },
+  high: { threshold: 0.7, startMs: 350, overDb: 6 },
+  extra: { threshold: 0.8, startMs: 450, overDb: 12 },
+};
+
+export function isTalkThreshold(value: unknown): value is TalkThreshold {
+  return typeof value === "string" && Object.hasOwn(TALK_THRESHOLDS, value);
+}
+
+/** What the engine is told. `call` is the audio path: changing it restarts the microphone. */
 export interface TalkConfig {
-  /** Phone-call audio (call volume, Bluetooth's call profile) instead of the standard media path. */
+  /** The whole talk is a phone call (call volume, Bluetooth's call profile) instead of the media path. */
   call: boolean;
-  /** In a car, each reply goes over the car's call link although `call` is false. */
-  carLink: boolean;
   threshold: number;
   startMs: number;
   endSilenceMs: number;
@@ -34,29 +53,32 @@ export interface TalkConfig {
   bargeGuardMs: number;
   playbackThresholdBoost: number;
   postPlaybackGuardMs: number;
+  /** Speech must be this many dB over what was not speech in the 3 s before it to open an utterance. 0: no such rule. */
+  overDb: number;
 }
 
 /**
- * The engine's settings. Speech must hold for a quarter of a second to open
- * an utterance, and 1.3 s of silence ends it: a pause to think does not send
- * half a sentence. While a reply plays, speech must be surer and longer to
- * interrupt it, and the reply's first second is not interruptible (echo
- * cancellers leak at the onset).
+ * The engine's settings. At the medium threshold speech must hold for a
+ * quarter of a second to open an utterance. 1.3 s of silence ends it: a pause
+ * to think does not send half a sentence. While a reply plays, speech must be
+ * surer and 150 ms longer to interrupt it, and the reply's first second is
+ * not interruptible (echo cancellers leak at the onset).
  */
-export function talkConfig(audio: TalkAudio): TalkConfig {
+export function talkConfig(audio: TalkAudio, level: TalkThreshold): TalkConfig {
+  const { threshold, startMs, overDb } = TALK_THRESHOLDS[level];
   return {
     call: audio === "call",
-    carLink: audio === "auto",
-    threshold: 0.6,
-    startMs: 250,
+    threshold,
+    startMs,
     endSilenceMs: 1300,
     preRollMs: 400,
     minUtteranceMs: 300,
     maxUtteranceMs: 60_000,
-    bargeMinMs: 400,
+    bargeMinMs: startMs + 150,
     bargeGuardMs: 1000,
     playbackThresholdBoost: 0.15,
     postPlaybackGuardMs: 300,
+    overDb,
   };
 }
 
@@ -72,6 +94,8 @@ export interface TalkStatus {
   inputDevice: string;
   /** Another app was playing when the engine last looked, while it was not holding it paused. */
   otherAudio: boolean;
+  /** No headphones, headset or other output is connected: sound comes out of the phone itself. */
+  phoneSpeaker: boolean;
   /** Media goes to a car (Android Auto). */
   car: boolean;
   /** What a reply would play as now. */
@@ -82,6 +106,21 @@ export interface TalkStatus {
   voiceInterrupt: boolean;
 }
 
+/** What the engine measured of an utterance. Numbers only: they go to the log. */
+export interface TalkMeasures {
+  /** How much of it the detector took for speech. */
+  speechMs: number;
+  /** The detector's highest and mean answer over that speech, 0 to 1. */
+  peak: number;
+  mean: number;
+  /** How loud that speech was, in dB against full scale. */
+  levelDb: number;
+  /** How loud its last quarter second was as it opened: what the threshold's loudness rule compares. */
+  openDb: number;
+  /** How loud what was not speech in the 3 s before it was; null when too little had been heard. */
+  backgroundDb: number | null;
+}
+
 export type TalkEvent =
   | TalkStatus
   /** The detector's answer for the newest frame, a few times a second while the app is in front. */
@@ -89,9 +128,9 @@ export type TalkEvent =
   // `id` counts utterances: an utterance's end can arrive after the next one's start (its clip is encoded first).
   | { type: "speechStart"; id: number; duringPlayback: boolean }
   | { type: "bargeIn"; afterMs: number }
-  | { type: "speechEnd"; id: number; uri: string; durationMs: number; speechMs: number; duringPlayback: boolean; peak: number }
+  | ({ type: "speechEnd"; id: number; uri: string; durationMs: number; duringPlayback: boolean } & TalkMeasures)
   /** Too short to be speech, or (`dropped`) cut off by a mute, a restart or a stop. */
-  | { type: "speechDiscarded"; id: number; speechMs: number; duringPlayback: boolean; dropped: boolean }
+  | ({ type: "speechDiscarded"; id: number; duringPlayback: boolean; dropped: boolean } & TalkMeasures)
   | { type: "speechFailed"; id: number; duringPlayback: boolean; message: string }
   | { type: "playback"; state: "playing" | "paused" | "stopped" | "finished" | "failed"; source: string; positionMs: number; durationMs: number; message: string | null }
   /** A button of the talk's notification. "mute" is a toggle. */

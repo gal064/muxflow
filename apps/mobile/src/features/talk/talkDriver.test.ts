@@ -67,7 +67,7 @@ function setup(transcripts: (string | Error)[] = []) {
   const actions: string[] = [];
   const driver = new TalkDriver({
     engine: () => native.engine,
-    config: () => talkConfig("auto"),
+    config: () => talkConfig("auto", "medium"),
     live,
     timer: () => jsBackgroundTimer,
     readClip: async () => new Uint8Array([1, 2, 3]),
@@ -81,11 +81,11 @@ function setup(transcripts: (string | Error)[] = []) {
 }
 
 const status = (running: boolean, error: string | null = null): TalkEvent => ({
-  type: "status", running, error, mode: "normal", music: "playing", inputDevice: "phone mic", otherAudio: false, car: false, replyAs: "media", link: "off", voiceInterrupt: true,
+  type: "status", running, error, mode: "normal", music: "playing", inputDevice: "phone mic", otherAudio: false, phoneSpeaker: true, car: false, replyAs: "media", link: "off", voiceInterrupt: true,
 });
 // One utterance at a time unless a test numbers them itself.
 const speechStart = (duringPlayback = false, id = 1): TalkEvent => ({ type: "speechStart", id, duringPlayback });
-const speechEnd = (uri: string, duringPlayback = false, id = 1): TalkEvent => ({ type: "speechEnd", id, uri, durationMs: 2000, speechMs: 1500, duringPlayback, peak: 0.9 });
+const speechEnd = (uri: string, duringPlayback = false, id = 1): TalkEvent => ({ type: "speechEnd", id, uri, durationMs: 2000, speechMs: 1500, duringPlayback, peak: 0.9, mean: 0.8, levelDb: -30, openDb: -28, backgroundDb: -50 });
 const playback = (state: "playing" | "paused" | "stopped" | "finished", source = "file:///reply.mp3"): TalkEvent => ({ type: "playback", state, source, positionMs: 500, durationMs: 4000, message: null });
 
 /** Lets the driver's clip chain and its awaits run. */
@@ -115,7 +115,7 @@ describe("TalkDriver", () => {
   it("says why when the microphone is refused, and starts nothing", async () => {
     const native = fakeEngine();
     const live = createTalkLiveStore();
-    const driver = new TalkDriver({ engine: () => native.engine, config: () => talkConfig("auto"), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => false });
+    const driver = new TalkDriver({ engine: () => native.engine, config: () => talkConfig("auto", "medium"), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => false });
     driver.attach(Symbol("refused"), fakeTarget([]).target);
     await settle();
     expect(native.calls).not.toContain("start");
@@ -175,7 +175,7 @@ describe("TalkDriver", () => {
 
     made.emit(speechStart(true));
     made.emit({ type: "bargeIn", afterMs: 2500 });
-    made.emit({ type: "speechDiscarded", id: 1, speechMs: 120, duringPlayback: true, dropped: false });
+    made.emit({ type: "speechDiscarded", id: 1, speechMs: 120, duringPlayback: true, dropped: false, peak: 0.7, mean: 0.8, levelDb: -30, openDb: -28, backgroundDb: -50 });
     await settle();
     expect(made.voice.calls).toEqual(["pause", "resume", "pause", "resume"]);
     expect(made.voice.sent).toEqual([]);
@@ -296,7 +296,7 @@ describe("TalkDriver", () => {
     made.emit(playback("playing"));
     made.emit(speechStart(true));
     made.emit({ type: "bargeIn", afterMs: 1500 });
-    made.emit({ type: "speechEnd", id: 1, uri: "file:///bump.m4a", durationMs: 900, speechMs: 350, duringPlayback: true, peak: 0.7 });
+    made.emit({ type: "speechEnd", id: 1, uri: "file:///bump.m4a", durationMs: 900, speechMs: 350, duringPlayback: true, peak: 0.7, mean: 0.8, levelDb: -30, openDb: -28, backgroundDb: -50 });
     await settle();
     vi.advanceTimersByTime(MERGE_WINDOW_MS);
     await settle();
@@ -308,7 +308,7 @@ describe("TalkDriver", () => {
   it("sends a short word said clearly", async () => {
     const made = await attached(["Yes."]);
     made.emit(speechStart());
-    made.emit({ type: "speechEnd", id: 1, uri: "file:///yes.m4a", durationMs: 700, speechMs: 350, duringPlayback: false, peak: 0.97 });
+    made.emit({ type: "speechEnd", id: 1, uri: "file:///yes.m4a", durationMs: 700, speechMs: 350, duringPlayback: false, peak: 0.97, mean: 0.8, levelDb: -30, openDb: -28, backgroundDb: -50 });
     await settle();
     vi.advanceTimersByTime(MERGE_WINDOW_MS);
     await settle();
@@ -380,7 +380,7 @@ describe("TalkDriver", () => {
     made.emit(speechStart(true, 7));
     made.emit({ type: "bargeIn", afterMs: 1500 });
     made.driver.setMuted(true);
-    made.emit({ type: "speechDiscarded", id: 7, speechMs: 900, duringPlayback: true, dropped: true });
+    made.emit({ type: "speechDiscarded", id: 7, speechMs: 900, duringPlayback: true, dropped: true, peak: 0.9, mean: 0.8, levelDb: -30, openDb: -28, backgroundDb: -50 });
     await settle();
     expect(made.voice.calls).toEqual(["pause", "resume"]);
     // Nothing is held any more: the next reply plays at once.
@@ -512,9 +512,55 @@ describe("TalkDriver", () => {
 
 describe("talkConfig", () => {
   it("maps the Talk audio setting to the engine's audio path", () => {
-    expect(talkConfig("auto")).toMatchObject({ call: false, carLink: true });
-    expect(talkConfig("standard")).toMatchObject({ call: false, carLink: false });
-    expect(talkConfig("call")).toMatchObject({ call: true, carLink: false });
+    expect(talkConfig("auto", "medium").call).toBe(false);
+    expect(talkConfig("call", "medium").call).toBe(true);
+  });
+
+  it("asks for surer, longer and louder speech at each threshold level", () => {
+    const levels = (["low", "medium", "high", "extra"] as const).map((level) => talkConfig("auto", level));
+    expect(levels.map((config) => [config.threshold, config.startMs, config.bargeMinMs, config.overDb])).toEqual([
+      [0.5, 200, 350, 0],
+      // What talks listened with before there was a setting.
+      [0.6, 250, 400, 0],
+      [0.7, 350, 500, 6],
+      [0.8, 450, 600, 12],
+    ]);
+  });
+});
+
+describe("TalkDriver's log of what it heard", () => {
+  function logged() {
+    const made = fakeEngine();
+    const lines: string[] = [];
+    let config = talkConfig("auto", "medium");
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => config, live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true, log: (line) => lines.push(line) });
+    return { ...made, lines, driver, set: (next: typeof config) => (config = next) };
+  }
+
+  it("says the settings a talk listens with, and again when one changes", async () => {
+    const made = logged();
+    made.driver.attach(Symbol("owner"), fakeTarget([]).target);
+    await settle();
+    made.set(talkConfig("auto", "extra"));
+    made.driver.configChanged();
+    expect(made.lines).toEqual(["talk listening call=false threshold=0.6 startMs=250 overDb=0", "talk settings call=false threshold=0.8 startMs=450 overDb=12"]);
+    expect(made.calls.at(-1)).toBe("update");
+  });
+
+  it("gives each utterance's numbers and none of its words", async () => {
+    const made = logged();
+    made.driver.attach(Symbol("owner"), fakeTarget(["Run the tests again."]).target);
+    await settle();
+    made.emit(status(true));
+    made.emit(speechStart());
+    made.emit({ type: "speechEnd", id: 1, uri: "file:///a.m4a", durationMs: 2000, speechMs: 1504, duringPlayback: false, peak: 0.97, mean: 0.826, levelDb: -31.4, openDb: -28.6, backgroundDb: -52.7 });
+    await settle();
+    made.emit(speechStart(false, 2));
+    made.emit({ type: "speechDiscarded", id: 2, speechMs: 128, duringPlayback: false, dropped: false, peak: 0.7, mean: 0.66, levelDb: -40, openDb: -41, backgroundDb: null });
+    await settle();
+    expect(made.lines).toContain("talk heard 2 s: message: speech=1504 ms score=0.83/0.97 level=-31 dB opening=-29 dB background=-53 dB overReply=false");
+    expect(made.lines).toContain("talk too short to be speech: speech=128 ms score=0.66/0.70 level=-40 dB opening=-41 dB background=? overReply=false");
+    expect(made.lines.join("\n")).not.toContain("tests");
   });
 });
 
@@ -522,20 +568,20 @@ describe("TalkDriver's log of the audio path", () => {
   it("says the path when it changes", () => {
     const made = fakeEngine();
     const lines: string[] = [];
-    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true, log: (line) => lines.push(line) });
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto", "medium"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true, log: (line) => lines.push(line) });
     driver.attach(Symbol("owner"), fakeTarget([]).target);
     const car = { ...status(true), car: true, replyAs: "call", link: "up", voiceInterrupt: true, inputDevice: "Bluetooth call" } as TalkEvent;
     made.emit(car);
     made.emit(car);
     const audio = lines.filter((line) => line.startsWith("talk audio "));
-    expect(audio).toEqual(["talk audio car=true replyAs=call link=up voiceInterrupt=true mic=Bluetooth call mode=normal"]);
+    expect(audio).toEqual(["talk audio car=true replyAs=call link=up voiceInterrupt=true mic=Bluetooth call out=phone mode=normal"]);
   });
 });
 
 describe("TalkDriver's player with no talk on", () => {
   it("reports a reply that could not play as over, not as still playing", () => {
     const made = fakeEngine();
-    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true });
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto", "medium"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true });
     const heard: Array<[boolean, boolean]> = [];
     driver.player.onStatus((state) => heard.push([state.playing, state.finished]));
     driver.player.load("file:///reply.mp3");
@@ -547,7 +593,7 @@ describe("TalkDriver's player with no talk on", () => {
   it("reports a reply's progress, so voice mode can play a car's replies on the engine", () => {
     const made = fakeEngine();
     const live = createTalkLiveStore();
-    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto"), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true });
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto", "medium"), live, timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true });
     const heard: boolean[] = [];
     driver.player.onStatus((status) => heard.push(status.finished));
     driver.player.load("file:///reply.mp3");

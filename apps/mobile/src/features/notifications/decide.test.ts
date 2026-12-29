@@ -29,6 +29,7 @@ function context(overrides: Partial<NotificationContext> = {}): NotificationCont
     focusedPaneId: undefined,
     viewedAgentId: undefined,
     appInForeground: false,
+    talking: false,
     workspaceName: "dev-app",
     agentName: "Fix tests",
     ...overrides,
@@ -84,6 +85,16 @@ describe("notification decision rule (§13), one case per step", () => {
       .toEqual({ kind: "skip", reason: "focused" });
     expect(decideAgentNotification(agent({ attentionGeneration: 1n }), blocked(2n), context({ viewedAgentId: "a2", appInForeground: true })))
       .toMatchObject({ kind: "post" });
+  });
+
+  it("step 6: a talk with the agent reads its reply aloud, so Finished is quiet wherever the app is", () => {
+    for (const appInForeground of [true, false]) {
+      expect(decideAgentNotification(agent({ attentionGeneration: 1n }), completed(2n), context({ talking: true, appInForeground })))
+        .toEqual({ kind: "skip", reason: "talking" });
+      // A question is not read as a reply: it still needs the user.
+      expect(decideAgentNotification(agent({ attentionGeneration: 1n }), blocked(2n), context({ talking: true, appInForeground })))
+        .toMatchObject({ kind: "post", event: "blocked" });
+    }
   });
 
   it("step 7: exact title, body, tag and data", () => {

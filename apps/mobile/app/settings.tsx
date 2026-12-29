@@ -19,6 +19,7 @@ export default function SettingsScreen() {
   const voiceKeepAwake = useStore(prefsStore, (state) => state.voiceKeepAwake);
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
   const talkAudio = useStore(prefsStore, (state) => state.talkAudio);
+  const talkThreshold = useStore(prefsStore, (state) => state.talkThreshold);
   const connected = useSession((state) => state.connection.state === "connected");
   const agentMode = useSession((state) => state.agentMode);
   const connectedHostId = useSession((state) => (state.connection.state === "connected" ? state.connection.host?.id : undefined));
@@ -108,10 +109,10 @@ export default function SettingsScreen() {
         <View style={[styles.settingRow, styles.settingStack]}>
           <View style={styles.stackCopy}>
             <Text {...fixedChromeText} style={styles.label}>Talk audio</Text>
-            <Text style={styles.help}>Auto: in a car, each reply uses the car's call link, so you can interrupt by voice. Standard never uses the link. Phone call is for cars and headsets that only carry calls.</Text>
+            <Text style={styles.help}>Music-friendly: your music plays between turns. Best voice, no music: the whole talk is a phone call, so your headset's or car's microphone listens and other audio stays paused.</Text>
           </View>
           <View style={styles.sizeOptions}>
-            {([["auto", "Auto"], ["standard", "Standard"], ["call", "Phone call"]] as const).map(([audio, name]) => (
+            {([["auto", "Music-friendly"], ["call", "Best voice, no music"]] as const).map(([audio, name]) => (
               <Pressable
                 accessibilityLabel={`Talk audio: ${name}`}
                 accessibilityRole="button"
@@ -119,6 +120,28 @@ export default function SettingsScreen() {
                 key={name}
                 onPress={() => prefsStore.getState().setTalkAudio(audio)}
                 style={[styles.sizeOption, styles.audioOption, audio === talkAudio && styles.sizeOptionSelected]}
+              >
+                <Text {...fixedChromeText} style={styles.audioLabel}>{name}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ) : null}
+      {talkNative() !== null ? (
+        <View style={[styles.settingRow, styles.settingStack]}>
+          <View style={styles.stackCopy}>
+            <Text {...fixedChromeText} style={styles.label}>Talk threshold</Text>
+            <Text style={styles.help}>How clear, long and loud speech must be before Talk listens. Raise it if other voices or noise get picked up. Lower it if Talk misses you.</Text>
+          </View>
+          <View style={styles.sizeOptions}>
+            {([["low", "Low"], ["medium", "Medium"], ["high", "High"], ["extra", "Extra high"]] as const).map(([threshold, name]) => (
+              <Pressable
+                accessibilityLabel={`Talk threshold: ${name}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: threshold === talkThreshold }}
+                key={name}
+                onPress={() => prefsStore.getState().setTalkThreshold(threshold)}
+                style={[styles.sizeOption, styles.audioOption, threshold === talkThreshold && styles.sizeOptionSelected]}
               >
                 <Text {...fixedChromeText} style={styles.audioLabel}>{name}</Text>
               </Pressable>
