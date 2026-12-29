@@ -67,6 +67,12 @@ private enum class Music { PLAYING, QUIET, PAUSED }
  *
  * Voice mode plays its replies and tones here too while no talk is on ([load], [play],
  * [playTone]): other apps then pause only while a reply plays.
+ *
+ * A Bluetooth speaker, a car's own Bluetooth among them, is heard by the phone's microphone as a
+ * car under Android Auto is, and Android tells no speaker from a headset. The user is asked which
+ * a device is, once ([DeviceKinds]). On one they called a speaker, unless the whole talk is a
+ * call: replies stay media audio, a voice cannot interrupt one, and the two rules for music above
+ * hold. Nothing goes over a call link there.
  */
 internal class TalkEngine(private val context: Context, private val emit: (Map<String, Any?>) -> Unit) : Segmenter.Listener {
   private companion object {
@@ -125,6 +131,17 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     /** The longest tone is 170 ms, and a Bluetooth output sounds it some 200 ms late. */
     const val TONE_HEARD_MS = 500L
     val CALL_LINK_TYPES = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+    /** Bluetooth outputs. Of the first three nothing says whether one is a headset or a speaker: the user does. */
+    val BLUETOOTH_OUTPUTS =
+      setOf(
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        AudioDeviceInfo.TYPE_HEARING_AID,
+      )
+    const val NO_BLUETOOTH = "none"
+    const val UNKNOWN_BLUETOOTH = "unknown"
   }
 
   private val audioManager = context.getSystemService(AudioManager::class.java)
@@ -165,6 +182,17 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   /** Media goes to a car (Android Auto's capture path). */
   @Volatile private var carRoute = false
+  /** The Bluetooth device media plays on, as last looked at, and what it is: none, a headset, a speaker, or unknown until the user says. */
+  @Volatile private var bluetoothDevice: AudioDeviceInfo? = null
+  @Volatile private var bluetooth = NO_BLUETOOTH
+  /** Media plays on a Bluetooth speaker (a car's own too) and the talk is not a call. */
+  @Volatile private var speakerRoute = false
+  /** The reply comes out of speakers that the phone's own microphone hears as loud as the user. */
+  private val loud: Boolean
+    get() = carRoute || speakerRoute
+  private val deviceKinds = DeviceKinds(context)
+  /** Answers for devices that give no name, by the id Android gave this connection: asked again when one next connects. */
+  private val unnamedKinds = java.util.concurrent.ConcurrentHashMap<Int, String>()
   /** The open microphone is a Bluetooth call link's, not the phone's own. */
   @Volatile private var micOnCall = false
   /** In a car with a Bluetooth call device: the link is opened for each reply. */
@@ -317,6 +345,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     sessionApplied = true
     carRoute = onCarRoute()
     perExchange = wantsLink(carRoute) && callLinkDevice() != null
+    bluetoothDevice = if (carRoute) null else bluetoothOutput()
+    bluetooth = kindOf(bluetoothDevice)
+    speakerRoute = bluetooth == DeviceKinds.SPEAKER && !path.call
     micOnCall = false
     resetLink()
     audioManager.mode = if (path.call) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
@@ -335,6 +366,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
   private fun restoreSession() {
     sessionApplied = false
     resetLink()
+    bluetoothDevice = null
+    bluetooth = NO_BLUETOOTH
+    speakerRoute = false
     audioManager.unregisterAudioDeviceCallback(deviceCallback)
     playerHandler.removeCallbacks(musicSync)
     pauseFocus?.let(audioManager::abandonAudioFocusRequest)
@@ -390,8 +424,13 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     synchronized(lock) {
       if (!sessionApplied) return
       phoneSpeaker = onPhoneSpeaker()
-      val car = if (routesAreCalls()) carRoute else onCarRoute()
+      val calls = routesAreCalls()
+      val car = if (calls) carRoute else onCarRoute()
       val exchange = wantsLink(car) && callLinkDevice() != null
+      // Asked again of the device already seen too: the user may have said what it is, or had it forgotten.
+      if (!calls) bluetoothDevice = if (car) null else bluetoothOutput()
+      bluetooth = kindOf(bluetoothDevice)
+      speakerRoute = bluetooth == DeviceKinds.SPEAKER && !path.call
       if (car != carRoute || exchange != perExchange) {
         // What replies play as has changed: the player and the requests are made again for it.
         resume = suspendPlayer(report = false)
@@ -424,6 +463,50 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
     val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     return runCatching { audioManager.getAudioDevicesForAttributes(media).any { it.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX } }.getOrDefault(false)
+  }
+
+  /**
+   * The Bluetooth device media plays on, if it plays on one. Android 13 and later can be asked. On
+   * older phones nothing says which connected output media goes to, nor finds a car: no device is
+   * asked about there, and each is as a headset.
+   */
+  private fun bluetoothOutput(): AudioDeviceInfo? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+    val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    return runCatching { audioManager.getAudioDevicesForAttributes(media).firstOrNull { it.type in BLUETOOTH_OUTPUTS } }.getOrNull()
+  }
+
+  /** A device's name, to remember it by. Null when Android gives none of its own (it then gives the phone's). */
+  private fun nameOf(device: AudioDeviceInfo): String? =
+    device.productName?.toString()?.trim()?.takeUnless { it.isEmpty() || it == Build.MODEL }
+
+  private fun kindOf(device: AudioDeviceInfo?): String =
+    when (device?.type) {
+      null -> NO_BLUETOOTH
+      AudioDeviceInfo.TYPE_BLE_SPEAKER -> DeviceKinds.SPEAKER
+      AudioDeviceInfo.TYPE_HEARING_AID -> DeviceKinds.HEADSET
+      else -> nameOf(device)?.let(deviceKinds::kind) ?: unnamedKinds[device.id] ?: UNKNOWN_BLUETOOTH
+    }
+
+  /** The user said what the Bluetooth device media plays on is. Kept for the next talks when the device has a name. */
+  fun setDeviceKind(kind: String) {
+    if (kind != DeviceKinds.HEADSET && kind != DeviceKinds.SPEAKER) return
+    playerHandler.post {
+      synchronized(lock) {
+        val device = bluetoothDevice ?: return@post
+        if (bluetooth != UNKNOWN_BLUETOOTH) return@post
+        val name = nameOf(device)
+        if (name != null) deviceKinds.set(name, kind) else unnamedKinds[device.id] = kind
+      }
+      devicesChanged()
+    }
+  }
+
+  /** Every answer is forgotten: each Bluetooth device is asked about again. */
+  fun forgetDevices() {
+    deviceKinds.clear()
+    unnamedKinds.clear()
+    playerHandler.post { devicesChanged() }
   }
 
   /**
@@ -811,7 +894,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         if (!live()) break
         frames += 1
         val probability = detector.process(frame)
-        if ((carRoute || perExchange || path.call) && frames % MIC_CHECK_EVERY_FRAMES == 0L) {
+        if ((loud || perExchange || path.call) && frames % MIC_CHECK_EVERY_FRAMES == 0L) {
           val onCall = (record.routedDevice?.type ?: -1) in CALL_LINK_TYPES
           if (onCall != micOnCall) {
             micOnCall = onCall
@@ -823,9 +906,9 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         val power = squares / frame.size
         carMusic.hear(power)
         surroundings.hear(power)
-        // In a car, on the phone's own microphone, the car's speakers are as loud as the user: a
-        // voice cannot be told from a reply, and a reply's echo is still heard after it stops.
-        val carEcho = carRoute && !micOnCall
+        // In a car or by a speaker, on the phone's own microphone, the speakers are as loud as the
+        // user: a voice cannot be told from a reply, and a reply's echo is still heard after it stops.
+        val carEcho = loud && !micOnCall
         val config = detection
         val rules =
           when {
@@ -907,7 +990,11 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
       changed = true
     }
     // The car was connected or went, without a device this app is told about.
-    if (!routesAreCalls() && onCarRoute() != carRoute) playerHandler.post { devicesChanged() }
+    // Or media moved to another Bluetooth device, or off one, with both still connected.
+    if (!routesAreCalls()) {
+      val car = onCarRoute()
+      if (car != carRoute || (if (car) null else bluetoothOutput())?.id != bluetoothDevice?.id) playerHandler.post { devicesChanged() }
+    }
     // While this app holds other audio paused, or plays itself, nothing says whether another app would be playing.
     if (!playing && music != Music.PAUSED) {
       val others = audioManager.isMusicActive
@@ -980,7 +1067,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     val measured = measures(heard)
     hearing = false
     // Other apps come back with the tone, while the host transcribes: both say the utterance closed.
-    musicBackIn(if (carRoute) MUSIC_BACK_AFTER_SPEECH_MS else 0)
+    musicBackIn(if (loud) MUSIC_BACK_AFTER_SPEECH_MS else 0)
     playTone("listen")
     encoder.execute {
       val file = File(context.cacheDir, "talk-${SystemClock.elapsedRealtimeNanos()}.m4a")
@@ -1010,7 +1097,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
 
   override fun onSpeechDiscarded(heard: Heard, duringPlayback: Boolean, dropped: Boolean) {
     hearing = false
-    musicBackIn(if (carRoute) MUSIC_BACK_AFTER_REPLY_MS else 0)
+    musicBackIn(if (loud) MUSIC_BACK_AFTER_REPLY_MS else 0)
     // Not when a mute, a restart or the talk's end cut it off: the user did that, and the talk's audio path may be gone.
     if (!dropped) playTone("listen")
     emit(mapOf("type" to "speechDiscarded", "id" to utterance, "duringPlayback" to duringPlayback, "dropped" to dropped) + measures(heard))
@@ -1249,7 +1336,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
     playerHandler.removeCallbacks(tick)
     // Other apps wait a moment after a reply that was sounding. One that was not (let go as the next
     // message is sent, or dropped after an interruption) does not pause them again.
-    if (sounding) musicBackIn(if (carRoute) MUSIC_BACK_AFTER_SPEECH_MS else MUSIC_BACK_AFTER_REPLY_MS) else playerHandler.post(musicSync)
+    if (sounding) musicBackIn(if (loud) MUSIC_BACK_AFTER_SPEECH_MS else MUSIC_BACK_AFTER_REPLY_MS) else playerHandler.post(musicSync)
   }
 
   /** Lets the player go and forgets what it was playing. */
@@ -1318,6 +1405,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
         "otherAudio" to otherAudio,
         "phoneSpeaker" to phoneSpeaker,
         "car" to carRoute,
+        "bluetooth" to bluetooth,
         "replyAs" to
           when (replyUsage()) {
             AudioAttributes.USAGE_VOICE_COMMUNICATION -> "call"
@@ -1325,7 +1413,7 @@ internal class TalkEngine(private val context: Context, private val emit: (Map<S
             else -> "media"
           },
         "link" to (if (!perExchange) "off" else if (linkUp) "up" else if (linkRaised) "opening" else "closed"),
-        "voiceInterrupt" to !(carRoute && !micOnCall),
+        "voiceInterrupt" to !(loud && !micOnCall),
       ),
     )
   }

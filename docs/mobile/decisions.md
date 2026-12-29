@@ -1668,6 +1668,36 @@ the protocol or on the desktop.
   limits: speech that stays under -20 dB over music is not heard; a word
   repeated at once after a missed one is compared with the missed one, so it
   has to be louder or wait about 3 s; the levels are from one car.
+- **Bluetooth speakers, a car's own Bluetooth among them (2026-12-29).** In a
+  car connected by Bluetooth only (no Android Auto), Music-friendly replies
+  sounded clear but the talk took the agent's reply for the user's speech, and
+  the car's call link (Best voice) made replies sound much worse. The phone's
+  microphone hears any loudspeaker so, and Android gives a speaker and a
+  headset the same device type. So the user is asked: the first time a talk's
+  media plays on a Bluetooth device, a card above the talk's surface asks
+  "What is this Bluetooth device?", Headset or Speaker, and a car's speakers
+  count as a speaker. The talk goes on meanwhile as on a headset, which is
+  what every Bluetooth device got before. The engine keeps the answer
+  (`DeviceKinds.kt`) under a digest of the device's name, in a file Android
+  does not back up, so no name is stored and none reaches JavaScript or the
+  log; a device that gives no name is asked about each time it connects.
+  Android 13 and later only, as a car is: older phones do not say which
+  output media plays on, so no device is asked about there. Android's own LE speaker type is a speaker and
+  a hearing aid a headset, unasked. Settings → Talk Bluetooth devices forgets
+  every answer at once; there is no list to edit, since a wrong answer is one
+  tap to give again.
+  On a speaker, with Music-friendly audio: replies stay media audio (nothing
+  goes over a call link, unlike Android Auto), a voice cannot interrupt a
+  reply (a tap does, and the screen says so), speech is ignored for 0.9 s
+  after a reply, music is screened by loudness as in a car, and music comes
+  back 3 s after the user's last word. With Best voice a speaker changes
+  nothing. Android Auto is still found by itself and is never asked about.
+  The 0.9 s and the loudness levels are Android Auto's from one car: not yet
+  tried on a real Bluetooth car or speaker, whose sound arrives later.
+  Known limit, as in a car: a sentence begun while the reply still sounds, or
+  in the 0.9 s after it, is heard from the end of that guard, so its first
+  word or two are not sent.
+  Voice mode with no talk on is unchanged.
 - **Other apps' audio follows the turns.** Music plays while nobody talks,
   pauses from the user's first word to their last, and pauses while a reply
   plays (transient audio focus, taken and given back per turn). It comes back
@@ -1684,7 +1714,9 @@ the protocol or on the desktop.
   up, or that it stopped mid-sentence. It plays for a noise that opens an
   utterance too. The sent tone still marks the message's acknowledgement, and
   a reply needs none. On a loudspeaker the microphone hears the tone: the
-  opening one is inside the clip that is transcribed.
+  opening one is inside the clip that is transcribed. The tone was raised
+  5 dB on 2026-12-29 (to a peak of -17.7 dB), having been barely heard; it is
+  still quieter than the sent tone (-14.9 dB), which is unchanged.
 - **Off screen.** A foreground service of the microphone type
   (`TalkService`) keeps the microphone in the background and shows the
   ongoing notification: who the talk is with, what it is doing, Mute and End.

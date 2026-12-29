@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { colors, fixedChromeText, radii, typeScale } from "../../../ui/tokens";
-import { TalkSurface } from "../../talk/TalkSurface";
+import { TalkDeviceQuestion, TalkSurface } from "../../talk/TalkSurface";
 import { MicButton } from "../../voice/MicButton";
 import { ReplyPlayer } from "../../voice/ReplyPlayer";
 import type { VoiceController } from "../../voice/VoiceController";
@@ -135,6 +135,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
           </Pressable>
         </View>
       ) : null}
+      {talking ? <TalkDeviceQuestion /> : null}
       <View style={fullScreen && styles.fill}>
         {talking ? <TalkSurface fill={fullScreen} hint={hint} working={working} /> : (
         <MicButton

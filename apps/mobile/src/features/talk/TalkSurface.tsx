@@ -4,7 +4,8 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { useStore } from "zustand";
 
 import { MicIcon } from "../../ui/components/MediaIcons";
-import { colors, fixedChromeText, stateColors, typeScale } from "../../ui/tokens";
+import { colors, fixedChromeText, radii, stateColors, typeScale } from "../../ui/tokens";
+import type { TalkDeviceKind } from "./native";
 import { talkPhase, type TalkPhase } from "./talkDriver";
 import { talkDriver, talkLiveStore } from "./talkRuntime";
 import { setTalkMuted } from "./talkSession";
@@ -29,9 +30,9 @@ export function TalkSurface({ hint, working, fill }: {
   const lastSent = useStore(talkLiveStore, (s) => s.lastSent);
   // Only when another app was playing: "Music paused" over silence would be a lie.
   const music = useStore(talkLiveStore, (s) => (s.status?.otherAudio ? (s.status.music === "paused" ? "Music paused" : "Music is playing") : ""));
-  // In a car on the phone's own microphone, a voice cannot interrupt a reply.
-  const voiceInterrupt = useStore(talkLiveStore, (s) => s.status?.voiceInterrupt !== false);
-  const { title, detail } = hint !== "" && phase !== "muted" ? { title: hint, detail: hint === "Not connected" ? "What you say is sent when the connection is back." : "" } : copy(phase, working, voiceInterrupt);
+  // In a car or on a Bluetooth speaker, on the phone's own microphone, a voice cannot interrupt a reply.
+  const tapOnly = useStore(talkLiveStore, (s) => (s.status?.voiceInterrupt !== false ? "" : s.status.car ? "On car speakers a voice cannot interrupt." : "On a speaker a voice cannot interrupt."));
+  const { title, detail } = hint !== "" && phase !== "muted" ? { title: hint, detail: hint === "Not connected" ? "What you say is sent when the connection is back." : "" } : copy(phase, working, tapOnly);
   const tap = phase === "speaking" ? "Stops the reply" : phase === "muted" ? "Turns the microphone on" : "Turns the microphone off";
   // A tap meant to stop a reply that lands just after it ended must not mute instead.
   const spokeAt = useRef(0);
@@ -74,6 +75,36 @@ export function TalkSurface({ hint, working, fill }: {
   );
 }
 
+/**
+ * Asked once for each Bluetooth device a talk plays on: Android tells no
+ * speaker from a headset, and Talk listens differently on the two. Shown
+ * above the talk's surface until answered; the talk goes on meanwhile, as on
+ * a headset.
+ */
+export function TalkDeviceQuestion() {
+  const asking = useStore(talkLiveStore, (s) => s.running && s.status?.bluetooth === "unknown");
+  if (!asking) return null;
+  return (
+    <View style={styles.question}>
+      <Text style={styles.questionTitle}>What is this Bluetooth device?</Text>
+      <Text style={styles.questionText}>Talk asks once for each device. A car's speakers count as a speaker.</Text>
+      <View style={styles.questionOptions}>
+        {([["headset", "Headset"], ["speaker", "Speaker"]] as const satisfies readonly (readonly [TalkDeviceKind, string])[]).map(([kind, name]) => (
+          <Pressable
+            accessibilityLabel={`This Bluetooth device is a ${kind}`}
+            accessibilityRole="button"
+            key={kind}
+            onPress={() => talkDriver.setDeviceKind(kind)}
+            style={({ pressed }) => [styles.questionOption, pressed && styles.pressed]}
+          >
+            <Text {...fixedChromeText} style={styles.questionOptionLabel}>{name}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 const BARS = [0.5, 0.8, 1, 0.6, 0.9, 1, 0.7, 0.85, 0.45];
 
 /** The detector's answer for the last frames as a row of bars. Its own component: it updates several times a second. */
@@ -90,7 +121,7 @@ function TalkMeter({ phase }: { phase: TalkPhase }) {
   );
 }
 
-function copy(phase: TalkPhase, working: boolean, voiceInterrupt: boolean): { title: string; detail: string } {
+function copy(phase: TalkPhase, working: boolean, tapOnly: string): { title: string; detail: string } {
   switch (phase) {
     case "off":
     case "starting":
@@ -103,7 +134,7 @@ function copy(phase: TalkPhase, working: boolean, voiceInterrupt: boolean): { ti
     case "sending":
       return { title: "Sending…", detail: "" };
     case "speaking":
-      return { title: "Agent is talking", detail: voiceInterrupt ? "Talk over it to interrupt, or tap to stop it." : "Tap to stop it. On car speakers a voice cannot interrupt." };
+      return { title: "Agent is talking", detail: tapOnly === "" ? "Talk over it to interrupt, or tap to stop it." : `Tap to stop it. ${tapOnly}` };
     case "listening":
       return { title: "Listening", detail: working ? "Say more and the agent gets it at once." : "Just talk. Tap here to mute." };
   }
@@ -164,4 +195,11 @@ const styles = StyleSheet.create({
   detail: { color: colors.chromeDim, fontSize: typeScale.rowSecondary, textAlign: "center" },
   music: { alignItems: "center", flexDirection: "row", gap: 5, marginTop: 2 },
   musicLabel: { color: colors.chromeFaint, fontSize: typeScale.meta },
+  // As voice mode's tip card, in the same place.
+  question: { backgroundColor: colors.chromeHairline, borderColor: colors.chromeBorder, borderRadius: radii.card, borderWidth: 1, gap: 2, marginBottom: 10, marginHorizontal: 12, paddingBottom: 10, paddingHorizontal: 12, paddingTop: 10 },
+  questionTitle: { color: colors.chromeInkStrong, fontSize: typeScale.rowSecondary, fontWeight: "600" },
+  questionText: { color: colors.chromeInk, fontSize: typeScale.meta },
+  questionOptions: { flexDirection: "row", gap: 8, marginTop: 8 },
+  questionOption: { alignItems: "center", borderColor: colors.accent, borderRadius: radii.card, borderWidth: 1, flex: 1, justifyContent: "center", minHeight: 44 },
+  questionOptionLabel: { color: colors.accent, fontSize: typeScale.rowSecondary, fontWeight: "600" },
 });

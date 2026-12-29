@@ -11,7 +11,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { BackgroundTimer, BackgroundTimerHandle } from "../../protocol/backgroundTimer";
 import type { PlayerStatus, VoicePlayer } from "../voice/audioPorts";
-import type { NativeTalkModule, TalkConfig, TalkEvent, TalkMeasures, TalkStatus } from "./native";
+import type { NativeTalkModule, TalkConfig, TalkDeviceKind, TalkEvent, TalkMeasures, TalkStatus } from "./native";
 import { classifyTranscript, joinUtterances, replyAround, type TranscriptVerdict } from "./talkTurns";
 
 export interface TalkTarget {
@@ -160,6 +160,13 @@ export class TalkDriver {
     this.deps.engine()?.setMuted(muted);
     this.deps.live.setState({ muted });
     this.note(muted ? "muted" : "unmuted");
+  }
+
+  /** The user said what the Bluetooth device in use is. */
+  setDeviceKind(kind: TalkDeviceKind): void {
+    if (this.owner === undefined) return;
+    this.deps.engine()?.setDeviceKind(kind);
+    this.note(`bluetooth device said to be a ${kind}`);
   }
 
   /** A tap on the talk surface while a reply plays, or is paused for an interruption: the reply stops. */
@@ -486,7 +493,7 @@ export class TalkDriver {
   /** Where the talk's audio goes, logged when it changes: a pasted log then says which path a reply took. */
   private noteAudio(status: TalkStatus): void {
     const mic = status.inputDevice || "?";
-    const line = `audio car=${status.car} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${mic} out=${status.phoneSpeaker ? "phone" : "other"} mode=${status.mode}`;
+    const line = `audio car=${status.car} bluetooth=${status.bluetooth} replyAs=${status.replyAs} link=${status.link} voiceInterrupt=${status.voiceInterrupt} mic=${mic} out=${status.phoneSpeaker ? "phone" : "other"} mode=${status.mode}`;
     if (!status.running || line === this.audioLine) return;
     this.audioLine = line;
     this.note(line);

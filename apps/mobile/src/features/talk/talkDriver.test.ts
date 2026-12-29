@@ -29,6 +29,8 @@ function fakeEngine() {
     release: record("release"),
     playTone: record("playTone"),
     carAudio: () => false,
+    setDeviceKind: record("setDeviceKind"),
+    forgetDevices: record("forgetDevices"),
     addListener: (_event, next) => {
       listener = next;
       return { remove: () => { listener = undefined; } };
@@ -81,7 +83,7 @@ function setup(transcripts: (string | Error)[] = []) {
 }
 
 const status = (running: boolean, error: string | null = null): TalkEvent => ({
-  type: "status", running, error, mode: "normal", music: "playing", inputDevice: "phone mic", otherAudio: false, phoneSpeaker: true, car: false, replyAs: "media", link: "off", voiceInterrupt: true,
+  type: "status", running, error, mode: "normal", music: "playing", inputDevice: "phone mic", otherAudio: false, phoneSpeaker: true, car: false, bluetooth: "none", replyAs: "media", link: "off", voiceInterrupt: true,
 });
 // One utterance at a time unless a test numbers them itself.
 const speechStart = (duringPlayback = false, id = 1): TalkEvent => ({ type: "speechStart", id, duringPlayback });
@@ -574,7 +576,26 @@ describe("TalkDriver's log of the audio path", () => {
     made.emit(car);
     made.emit(car);
     const audio = lines.filter((line) => line.startsWith("talk audio "));
-    expect(audio).toEqual(["talk audio car=true replyAs=call link=up voiceInterrupt=true mic=Bluetooth call out=phone mode=normal"]);
+    expect(audio).toEqual(["talk audio car=true bluetooth=none replyAs=call link=up voiceInterrupt=true mic=Bluetooth call out=phone mode=normal"]);
+  });
+
+  it("passes on what the user said a Bluetooth device is, and logs the kind only", () => {
+    const made = fakeEngine();
+    const lines: string[] = [];
+    const driver = new TalkDriver({ engine: () => made.engine, config: () => talkConfig("auto", "medium"), live: createTalkLiveStore(), timer: () => jsBackgroundTimer, readClip: async () => new Uint8Array(), deleteClip: () => undefined, micPermission: async () => true, log: (line) => lines.push(line) });
+    // No talk is on: there is no device to say it of.
+    driver.setDeviceKind("speaker");
+    expect(made.calls).not.toContain("setDeviceKind:speaker");
+    driver.attach(Symbol("owner"), fakeTarget([]).target);
+    made.emit({ ...status(true), phoneSpeaker: false, bluetooth: "unknown" } as TalkEvent);
+    driver.setDeviceKind("speaker");
+    expect(made.calls).toContain("setDeviceKind:speaker");
+    made.emit({ ...status(true), phoneSpeaker: false, bluetooth: "speaker", voiceInterrupt: false } as TalkEvent);
+    expect(lines.filter((line) => line.includes("bluetooth"))).toEqual([
+      "talk audio car=false bluetooth=unknown replyAs=media link=off voiceInterrupt=true mic=phone mic out=other mode=normal",
+      "talk bluetooth device said to be a speaker",
+      "talk audio car=false bluetooth=speaker replyAs=media link=off voiceInterrupt=false mic=phone mic out=other mode=normal",
+    ]);
   });
 });
 

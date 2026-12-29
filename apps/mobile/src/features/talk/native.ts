@@ -39,6 +39,13 @@ export function isTalkThreshold(value: unknown): value is TalkThreshold {
   return typeof value === "string" && Object.hasOwn(TALK_THRESHOLDS, value);
 }
 
+/**
+ * What a Bluetooth device is, as the user said when asked: Android tells no
+ * speaker from a headset. A car's own Bluetooth is a speaker. On a speaker
+ * the phone's microphone hears the reply, so only a tap interrupts one.
+ */
+export type TalkDeviceKind = "headset" | "speaker";
+
 /** What the engine is told. `call` is the audio path: changing it restarts the microphone. */
 export interface TalkConfig {
   /** The whole talk is a phone call (call volume, Bluetooth's call profile) instead of the media path. */
@@ -98,11 +105,13 @@ export interface TalkStatus {
   phoneSpeaker: boolean;
   /** Media goes to a car (Android Auto). */
   car: boolean;
+  /** The Bluetooth device media plays on: none, what the user said it is, or "unknown" until they say. Never its name. */
+  bluetooth: "none" | "unknown" | TalkDeviceKind;
   /** What a reply would play as now. */
   replyAs: "media" | "assistant" | "call";
   /** The call link opened for each reply: "off" when replies do not use one. */
   link: "off" | "closed" | "opening" | "up";
-  /** False in a car on the phone's own microphone, which hears the reply as loud as the user: only a tap interrupts. */
+  /** False in a car or on a Bluetooth speaker, on the phone's own microphone, which hears the reply as loud as the user: only a tap interrupts. */
   voiceInterrupt: boolean;
 }
 
@@ -155,6 +164,10 @@ export interface NativeTalkModule {
   playTone(name: "sent" | "working" | "failed"): void;
   /** Media goes to a car now (Android Auto). */
   carAudio(): boolean;
+  /** The user's answer for the Bluetooth device media plays on. The engine remembers it by the device. */
+  setDeviceKind(kind: TalkDeviceKind): void;
+  /** Every such answer is forgotten. */
+  forgetDevices(): void;
   addListener(event: "onTalkEvent", listener: (event: TalkEvent) => void): { remove(): void };
 }
 

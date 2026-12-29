@@ -20,6 +20,7 @@ export default function SettingsScreen() {
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
   const talkAudio = useStore(prefsStore, (state) => state.talkAudio);
   const talkThreshold = useStore(prefsStore, (state) => state.talkThreshold);
+  const [devicesForgotten, setDevicesForgotten] = useState(false);
   const connected = useSession((state) => state.connection.state === "connected");
   const agentMode = useSession((state) => state.agentMode);
   const connectedHostId = useSession((state) => (state.connection.state === "connected" ? state.connection.host?.id : undefined));
@@ -149,6 +150,27 @@ export default function SettingsScreen() {
           </View>
         </View>
       ) : null}
+      {talkNative() !== null ? (
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text {...fixedChromeText} style={styles.label}>Talk Bluetooth devices</Text>
+            <Text style={styles.help}>Talk asks once whether a Bluetooth device is a headset or a speaker. Forget the answers to be asked again.</Text>
+          </View>
+          <Pressable
+            accessibilityLabel="Forget Talk's Bluetooth device answers"
+            accessibilityRole="button"
+            accessibilityState={{ disabled: devicesForgotten }}
+            disabled={devicesForgotten}
+            onPress={() => {
+              talkNative()?.forgetDevices();
+              setDevicesForgotten(true);
+            }}
+            style={[styles.sizeOption, styles.audioOption, devicesForgotten && styles.forgotten]}
+          >
+            <Text {...fixedChromeText} style={styles.audioLabel}>{devicesForgotten ? "Forgotten" : "Forget"}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <Link href="/about" asChild>
         <Pressable accessibilityRole="link" style={styles.settingRow}>
           <Text {...fixedChromeText} style={[styles.label, styles.settingCopy]}>About</Text>
@@ -231,6 +253,7 @@ const styles = StyleSheet.create({
   sizeOptionSelected: { backgroundColor: colors.accentWash, borderColor: colors.accent },
   sizeLabel: { color: colors.chromeInkStrong, fontSize: typeScale.body },
   audioOption: { paddingHorizontal: 10 },
+  forgotten: { opacity: 0.5 },
   audioLabel: { color: colors.chromeInkStrong, fontSize: typeScale.rowSecondary },
   readOnlyValue: { color: colors.chromeDim, fontSize: typeScale.body },
   chevron: { color: colors.chromeDim, fontSize: 22, lineHeight: 22 },

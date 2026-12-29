@@ -127,6 +127,11 @@ class MuxflowTalkModule : Module() {
     // Voice mode asks before it plays a reply with no talk on: in a car the engine plays it.
     Function("carAudio") { engine().inCar() }
 
+    // The user's answer to what the Bluetooth device in use is ("headset" or "speaker"), and all answers forgotten.
+    Function("setDeviceKind") { kind: String -> engine().setDeviceKind(kind) }
+
+    Function("forgetDevices") { engine().forgetDevices() }
+
     // The microphone level is for the screen: off it, it would only wake JavaScript eight times a second.
     OnActivityEntersForeground { engine?.levels = true }
 
