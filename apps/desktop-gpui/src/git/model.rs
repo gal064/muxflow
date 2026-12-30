@@ -335,8 +335,8 @@ struct WireDiff {
     path: Vec<u8>,
     original_path: Vec<u8>,
     display_path: String,
-    old_content: Vec<u8>,
-    new_content: Vec<u8>,
+    old_content: String,
+    new_content: String,
     source_generation: String,
     binary: bool,
     too_large: bool,
@@ -352,8 +352,8 @@ struct WireDiff {
 #[serde(rename_all = "camelCase", default)]
 struct WireCommand {
     exit_code: i32,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    stdout: String,
+    stderr: String,
     status: Option<WireStatus>,
     refresh_failed: bool,
     refresh_error: String,
@@ -537,6 +537,12 @@ fn content_ref(value: Option<WireContentRef>) -> Result<Option<ContentRef>, Stri
     }))
 }
 
+fn decode_bytes(value: &str) -> Result<Vec<u8>, String> {
+    BASE64
+        .decode(value)
+        .map_err(|_| "Malformed base64 in Git response.".into())
+}
+
 /// What a diff request asked for, which its answer must name back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffRequest {
@@ -566,8 +572,8 @@ pub(super) fn response_diff(
         original_path: (!value.original_path.is_empty())
             .then(|| BASE64.encode(&value.original_path)),
         display_path: value.display_path,
-        old_content: value.old_content,
-        new_content: value.new_content,
+        old_content: decode_bytes(&value.old_content)?,
+        new_content: decode_bytes(&value.new_content)?,
         old_ref: content_ref(value.old_content_ref)?,
         new_ref: content_ref(value.new_content_ref)?,
         source_generation: value.source_generation,
@@ -576,9 +582,7 @@ pub(super) fn response_diff(
         old_missing: value.old_missing,
         new_missing: value.new_missing,
         hunk_count: value.hunk_count,
-        patch: BASE64
-            .decode(&value.patch)
-            .map_err(|_| "Host returned a malformed Git patch.".to_owned())?,
+        patch: decode_bytes(&value.patch)?,
     };
     if diff.repository.id != request.repository_id
         || diff.path != request.path
@@ -623,8 +627,8 @@ pub(super) fn response_command(response: WireResponse) -> Result<CommandResult, 
     }
     Ok(CommandResult {
         exit_code: value.exit_code,
-        stdout: output_text(value.stdout),
-        stderr: output_text(value.stderr),
+        stdout: output_text(decode_bytes(&value.stdout)?),
+        stderr: output_text(decode_bytes(&value.stderr)?),
         refresh_failed: value.refresh_failed,
         refresh_error: value.refresh_error,
         outcome: match value.outcome.as_str() {

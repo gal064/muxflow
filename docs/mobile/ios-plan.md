@@ -304,9 +304,10 @@ Android's `SshSession.kt` as the behavior reference:
 - Detect lost links using keepalives equivalent to the current 15-second
   interval and three unanswered probes, without timing out a healthy idle
   bridge. Treat this as a detection policy, not an exact 45-second wall clock.
-- Emit all seven close reasons accurately: `hostKeyNotTrusted`,
-  `hostKeyMismatch`, `authFailed`, `connectFailed`, `exited`,
-  `closedByClient` and `networkLost`.
+- Emit `noKey` when authentication fails without a phone key and
+  `authFailed` when the phone has a key. Preserve `hostKeyNotTrusted`,
+  `hostKeyMismatch`, `connectFailed`, `exited`, `closedByClient` and
+  `networkLost`.
 - Deliver stderr diagnostics and exit status, including command-not-found
   status 127 and a null status when none was obtained, without mixing stderr
   into the binary stdout stream or dropping it before the close event.

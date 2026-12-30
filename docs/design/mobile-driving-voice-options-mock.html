@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muxflow phone: full-screen driving view for voice mode</title>
+<style>
+:root{--pg:#f6f6f7;--card:#fff;--ink:#1c1c20;--dim:#5d5d68;--line:#dcdce1;--acc:#2f6fe0;--bad:#b91c1c;--good:#15803d;--warn:#b45309;--tag:#ececf0}
+@media (prefers-color-scheme:dark){:root{--pg:#17191d;--card:#1f2228;--ink:#e8e8ea;--dim:#a0a4ad;--line:#343842;--acc:#7aa6da;--bad:#e79596;--good:#5fd27a;--warn:#f0c674;--tag:#2a2e36}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 0 96px}
+main{max-width:1180px;margin:0 auto;padding:28px 20px}
+h1{font-size:26px;margin:0 0 6px}
+h2{font-size:20px;margin:0 0 6px}
+h3{font-size:15px;margin:14px 0 4px}
+p{margin:0 0 10px;max-width:80ch}
+code{font:12.5px ui-monospace,"JetBrains Mono",Menlo,monospace;background:var(--tag);padding:1px 5px;border-radius:4px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px;margin:22px 0}
+.tag{display:inline-block;font-size:11px;font-weight:600;border-radius:4px;padding:1px 6px;margin-left:6px;background:var(--tag);color:var(--dim);white-space:nowrap}
+.tag.y{color:var(--good)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--line)}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim)}
+ul.plain{margin:0 0 10px;padding-left:20px;max-width:82ch}
+ul.plain li{margin:3px 0}
+.stage{display:flex;flex-wrap:wrap;gap:22px;margin:16px 0 4px;align-items:flex-start}
+figure{margin:0;width:300px}
+figcaption{font-size:13px;color:var(--dim);margin-top:8px;line-height:1.4}
+figcaption b{color:var(--ink)}
+.lab{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;border-radius:4px;padding:1px 7px;margin-bottom:6px}
+.lab.now{background:rgba(204,101,102,.18);color:var(--bad)}
+.lab.new{background:rgba(40,200,64,.16);color:var(--good)}
+.side{flex:1;min-width:300px}
+.jump{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0;width:300px}
+.jump button{font:600 12px system-ui;border:1px solid var(--line);background:var(--pg);color:var(--ink);border-radius:6px;padding:3px 8px;cursor:pointer}
+.jump button.on{border-color:var(--acc);color:var(--acc)}
+.thumbs{display:flex;flex-wrap:wrap;gap:12px}
+.thumb{width:150px}
+.thumb .sc{width:150px;height:310px;overflow:hidden}
+.thumb .sc .phone{transform:scale(.5);transform-origin:0 0;pointer-events:none}
+.thumb small{display:block;font-size:12px;color:var(--dim);margin-top:4px}
+
+/* ---- the phone, in the app's own colours ---- */
+.phone{--bg:#282c34;--rs:#2c313a;--hl:#313640;--bd:#3e4451;--k:#c4c8c6;--ks:#fff;--dm:#a4abb6;--ft:#7f8794;--ac:#7aa6da;--ai:#282c34;--wash:rgba(122,166,218,.12);--dg:#cc6566;--dgi:#e79596;--dgw:rgba(204,101,102,.13);--ok:#28c840;--wk:#f0c674;
+  width:300px;height:620px;border-radius:26px;border:1px solid var(--bd);background:var(--bg);color:var(--k);overflow:hidden;display:flex;flex-direction:column;position:relative;font:12.5px/1.45 Roboto,system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+.phone svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sb{height:22px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 16px;font-size:10.5px;color:var(--ks)}
+.hd{height:46px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--hl)}
+.hd .ib{width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--ks);border-radius:16px}
+.hd .tt{flex:1;min-width:0}
+.hd .t1{color:var(--ks);font-weight:600;font-size:14.5px}
+.hd .t2{color:var(--dm);font-size:11px;display:flex;align-items:center;gap:5px}
+.dot{width:7px;height:7px;border-radius:4px;background:var(--ft);flex:none;display:inline-block}.dot.w{background:var(--wk)}.dot.r{background:var(--dg)}
+.tl{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:9px;padding:10px}
+.u{align-self:flex-end;max-width:86%;background:var(--rs);border:1px solid var(--hl);border-radius:11px 11px 3px 11px;padding:6px 10px;color:var(--ks)}
+.a code{font:11.5px ui-monospace,Menlo,monospace;background:var(--rs);color:var(--ks);padding:0 3px;border-radius:3px}
+.rp{border:1px solid var(--hl);border-radius:8px;display:flex;align-items:center;gap:8px;padding:6px 8px}
+.pl{width:28px;height:28px;border-radius:14px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;flex:none}
+.pl svg{width:13px;height:13px;fill:currentColor}
+.trk{flex:1;height:3px;border-radius:2px;background:var(--bd);position:relative}.trk i{position:absolute;left:0;top:0;height:3px;width:40%;border-radius:2px;background:var(--ac)}
+.rp small{color:var(--ft);font-size:10.5px}
+.vp{flex:none;border-top:1px solid var(--hl)}
+.vc{display:flex;align-items:center;gap:7px;padding:7px 10px}
+.vc .cp{color:var(--ft);font-size:11px}
+.pb{height:30px;border-radius:8px;background:var(--rs);display:flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;font-weight:600;font-size:11.5px;color:var(--k);flex:none}
+.pb.on{background:var(--ac);color:var(--ai)}
+.pb.ic{padding:0;width:34px}
+.pb.hot{outline:2px solid #28c840;outline-offset:2px}
+.vc .sp{flex:1}
+.hold{height:200px;background:var(--rs);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.disc{width:72px;height:72px;border-radius:36px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;margin-bottom:6px}
+.disc svg{width:32px;height:32px}
+.h1{color:var(--ks);font-weight:600;font-size:13px}
+.h2{color:var(--ft);font-size:10.5px}
+
+/* ---- the driving view ---- */
+.dv{flex:1;position:relative;display:flex;flex-direction:column;cursor:pointer;transition:background .25s}
+.dv .sb{opacity:.45}
+.mini{position:absolute;top:28px;right:10px;width:44px;height:44px;border-radius:22px;display:flex;align-items:center;justify-content:center;color:var(--dm);border:1px solid var(--bd);background:rgba(0,0,0,.18);z-index:3;cursor:default}
+.mini svg{width:18px;height:18px}
+.mini::after{content:"";position:absolute;inset:-14px;border-radius:36px;border:1px dashed rgba(255,255,255,.12)}
+.who{position:absolute;top:36px;left:16px;right:64px;color:var(--dm);font-size:11.5px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden}
+.flash{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.55);color:#fff;font-weight:700;font-size:18px;border-radius:12px;padding:10px 18px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:4}
+.flash.on{opacity:1}
+
+/* A: colour field */
+.va .body{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:0 20px;text-align:center}
+.va .ico{width:92px;height:92px;border-radius:46px;display:flex;align-items:center;justify-content:center;border:3px solid currentColor}
+.va .ico svg{width:44px;height:44px}
+.va .big{font-size:38px;font-weight:700;line-height:1.1;letter-spacing:-.01em}
+.va .sub{font-size:14px;color:var(--dm);min-height:20px;font-variant-numeric:tabular-nums}
+.va .foot{flex:none;padding:0 18px 22px;color:var(--ft);font-size:11px;text-align:center;min-height:38px}
+
+/* B: big disc */
+.vb .top{flex:none;display:flex;align-items:center;gap:8px;padding:6px 64px 0 14px;height:56px}
+.vb .top .nm{color:var(--ks);font-weight:600;font-size:13px;display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.vb .spdc{border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-weight:700;font-size:12px;color:var(--k);cursor:default}
+.vb .body{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+.vb .bd{width:190px;height:190px;border-radius:95px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;position:relative;transition:background .2s}
+.vb .bd svg{width:76px;height:76px}
+.vb .bd.rec{background:var(--dg);color:#fff;box-shadow:0 0 0 18px rgba(204,101,102,.22),0 0 0 36px rgba(204,101,102,.09)}
+.vb .bd.work{background:transparent;border:6px solid var(--bd);border-top-color:var(--wk);color:var(--wk)}
+.vb .bd.say{background:transparent;border:4px solid var(--ac);color:var(--ac)}
+.vb .bd.att{background:transparent;border:4px solid var(--wk);color:var(--wk)}
+.vb .bd.off{background:var(--rs);color:var(--ft)}
+.vb .big{font-size:24px;font-weight:700;color:var(--ks)}
+.vb .sub{font-size:13px;color:var(--dm);min-height:18px;font-variant-numeric:tabular-nums}
+.vb .foot{flex:none;padding:0 18px 22px;color:var(--ft);font-size:11px;text-align:center;min-height:38px}
+
+/* C: talk + replay zones */
+.vc3 .talk{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 20px}
+.vc3 .talk .big{font-size:34px;font-weight:700;line-height:1.1}
+.vc3 .talk .ico{width:80px;height:80px;border-radius:40px;display:flex;align-items:center;justify-content:center;border:3px solid currentColor}
+.vc3 .talk .ico svg{width:38px;height:38px}
+.vc3 .talk .sub{font-size:13px;color:var(--dm);min-height:18px;font-variant-numeric:tabular-nums}
+.vc3 .rz{flex:none;height:150px;border-top:2px solid var(--bd);display:flex;align-items:center;justify-content:center;gap:12px;font-size:20px;font-weight:700;color:var(--ac);background:rgba(122,166,218,.06)}
+.vc3 .rz svg{width:30px;height:30px}
+.vc3 .rz.dim{color:var(--ft);background:transparent}
+.vc3 .rz .prog{position:absolute;left:0;bottom:0;height:4px;background:var(--ac)}
+
+/* answers */
+.q{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0;background:var(--pg)}
+.qt{display:flex;gap:10px;align-items:baseline;margin-bottom:8px}
+.qid{font-weight:700;color:var(--acc);flex:none}.qq{flex:1;font-weight:600}
+.q label{display:flex;gap:9px;padding:5px 0;cursor:pointer;align-items:flex-start}
+.q label input{margin-top:4px}
+.q .od{display:block;color:var(--dim);font-size:13px}
+textarea{width:100%;margin-top:6px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);font:13px/1.4 system-ui;padding:6px 8px;resize:vertical}
+.abar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px 20px;display:flex;gap:10px;align-items:center;z-index:5}
+.abar .pr{flex:1;font-size:13px;color:var(--dim)}
+.abar button{font:inherit;border:1px solid var(--acc);background:var(--acc);color:#fff;font-weight:600;border-radius:8px;padding:7px 13px;cursor:pointer}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 8v8M19 11v2"/></symbol>
+  <symbol id="i-hour" viewBox="0 0 24 24"><path d="M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2zM12 10v5M12 18v.5"/></symbol>
+  <symbol id="i-off" viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0M12 19v.5M3 3l18 18"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
+</svg>
+
+<main>
+<h1>Phone voice mode: a full-screen driving view</h1>
+<p>Voice mode stays as it is, and you go into it as you do today. A new expand button in the voice mode controls row opens a full-screen driving view. The driving view shows no agent text. A tap anywhere starts a take, and the next tap stops it and sends it. The minimize button in the top-right corner goes back to voice mode, with the same session and the same take.</p>
+<p>The phones below are drawings in the app's colours. <b>The driving phones work.</b> Click to start and stop a take, and drag sideways while it records to discard it. The buttons under each phone go to the other states. Nothing is implemented yet. Answer the questions at the bottom, then press <b>Copy answers</b> and paste the result to Claude.</p>
+
+<section>
+  <h2>The way in: voice mode, with one more button</h2>
+  <div class="stage">
+    <figure><span class="lab now">Now</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Does the suite pass now?</div>
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="rp"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="trk"><i></i></span><small>0:04 / 0:11</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="cp">Speed</span><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>Voice mode today.</b> Speed, Autoplay, Stop (only while the agent works) and Keyboard sit above the hold surface.</figcaption></figure>
+
+    <figure><span class="lab new">Proposed</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Does the suite pass now?</div>
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="rp"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="trk"><i></i></span><small>0:04 / 0:11</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="cp">Speed</span><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb ic hot"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>Expand, next to Keyboard</b> (green outline). It is the same size as Keyboard and sits in the controls row, outside the hold surface, so a hold never opens it. The row still fits on a 360 dp phone while Stop shows: the spacer gets narrower.</figcaption></figure>
+
+    <div class="side">
+      <h3>Why the controls row</h3>
+      <p>The hold surface cannot hold a button. It is the hold target, and a thumb that lands on a button there would not start a take. The header is the other place, but it is a reach on a large phone, and it is the screen's header, not voice mode's. In the controls row, the button is next to the other voice mode controls and goes away when voice mode is off.</p>
+      <h3>What carries over into the driving view</h3>
+      <ul class="plain">
+        <li>The session, the take and the reply that is playing. Expand or minimize during a take and the take continues.</li>
+        <li>The screen stays on in the driving view, whatever "Keep screen on" says. A take stops when the screen goes off.</li>
+        <li>Replies play when they arrive in the driving view, even if Autoplay is off. The saved setting does not change.</li>
+        <li>Back on Android minimizes, the same as the corner button.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>A · Colour field <span class="tag y">Recommended</span></h2>
+  <p>The whole screen is one colour per state, with a large icon and a word or two. You can see the state from the corner of your eye without reading. The colours are dark tints, not full red or blue, because a bright screen at night in a car is dazzling. There are no controls apart from minimize. Swipe up when nothing is happening to hear the last reply again.</p>
+  <div class="stage">
+    <figure><div id="pa"></div><div class="jump" id="ja"></div></figure>
+    <div class="side"><div class="thumbs" id="ta"></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>B · Big disc</h2>
+  <p>The voice mode hold surface, made bigger. A 190 dp disc shows the state, and the agent's name and status dot are at the top with the Speed chip. It looks most like the screen you already know, and you can change the speed without leaving. But a disc reads as "press here", and the screen still has text and a control that a driver can be pulled into.</p>
+  <div class="stage">
+    <figure><div id="pb"></div><div class="jump" id="jb"></div></figure>
+    <div class="side"><div class="thumbs" id="tb"></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>C · Talk and replay zones</h2>
+  <p>The screen is in two parts. The top three quarters is the talk area, which you tap to start and stop. The bottom quarter is a separate Replay band: a tap there replays the last reply, or stops it while it plays. Replay is easy to find, but "tap anywhere" is no longer true. A tap that misses by a thumb's width does the wrong thing, and the agent hears silence or a reply plays.</p>
+  <div class="stage">
+    <figure><div id="pc"></div><div class="jump" id="jc"></div></figure>
+    <div class="side"><div class="thumbs" id="tc"></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>The current controls in the driving view</h2>
+  <table>
+    <tr><th>Voice mode control</th><th>Driving view</th><th>Why</th></tr>
+    <tr><td>Hold to talk</td><td><b>Replaced</b> by tap to start, tap to send</td><td>You cannot hold a phone in a mount while you drive. A hold that ends when the thumb slips sends half a sentence.</td></tr>
+    <tr><td>Swipe left to lock</td><td><b>Removed</b></td><td>A tap-started take is already locked. The lock only kept a hold going without a thumb on the screen.</td></tr>
+    <tr><td>Swipe right to discard</td><td><b>Kept</b>, and either direction works</td><td>The only way to stop a bad take before the agent acts on it. Either direction, because you cannot aim while you drive.</td></tr>
+    <tr><td>Autoplay</td><td><b>Always on</b>, the saved setting is unchanged</td><td>A reply that waits for Play is a reply you have to look for.</td></tr>
+    <tr><td>Speed</td><td><b>Hidden</b>, the voice mode speed applies (B shows it)</td><td>Set it before you drive. It is one more thing to touch while you drive.</td></tr>
+    <tr><td>Stop the agent / Send now</td><td><b>Removed</b></td><td>A blind tap on Stop ends the agent's turn and you lose the work. Minimize first if you need it.</td></tr>
+    <tr><td>Keyboard</td><td><b>Removed</b></td><td>Minimize goes back to voice mode, and Keyboard is there.</td></tr>
+    <tr><td>Reply player (play, pause, seek)</td><td><b>Replaced</b> by "tap to talk over it" and replay (A: swipe up, C: the band)</td><td>Seeking needs your eyes.</td></tr>
+    <tr><td>Dictation tip and note</td><td><b>Removed</b></td><td>Text to read.</td></tr>
+    <tr><td>Agent text, your transcripts</td><td><b>Not shown</b></td><td>That is the point of the view.</td></tr>
+    <tr><td>Question or permission card from the agent</td><td><b>"Check when parked"</b> state, with the failed tone</td><td>It cannot be answered without reading. The take still goes to the agent if it takes messages.</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Risks to decide on</h2>
+  <ul class="plain">
+    <li><b>A haptic you cannot feel.</b> Today the start of a take is haptic only, because a tone would be in the recording. A phone in a mount gives no haptic you can feel, so you do not know if the tap took. Proposed: in the driving view, a short tick plays, then the recorder starts when the tick ends (about 120 ms later). This changes a recorded decision, so it is question D4.</li>
+    <li><b>A bump stops a take.</b> A pothole or a hand that misses can stop a take, and the take goes straight to the agent. The swipe to discard only helps before the tap. A two-second "sending…" window, where a tap keeps recording, prevents this but makes every send two seconds slower. That is question D5.</li>
+    <li><b>Bluetooth in the car.</b> Voice mode already holds the microphone, so the car's audio stays in its call profile. This is good, because a profile switch at each tap would cut off your first words. But replies then play in call quality through the car. Check this in a real car before release.</li>
+    <li><b>"The rest of the reply is on screen."</b> The host adds this to a reply that is too long. In the driving view, that is not true. The words can change to "…the rest is in the chat", and the host does not change.</li>
+    <li><b>You still touch the phone.</b> A tap is better than a hold, but the safest way is not to touch the phone at all. Your steering wheel and your headset already have a play/pause button. Using it to start and stop a take needs native media-session work on both platforms. It is a good second PR, not part of this mock (question D6).</li>
+  </ul>
+</section>
+
+<section>
+  <h2>What changes in the code (after a variant is chosen)</h2>
+  <ul class="plain">
+    <li><code>ChatVoicePane</code> gets the expand button. The chat and the terminal both use it, so both get the driving view.</li>
+    <li>New <code>DrivingVoiceView</code>: a full-screen overlay over the agent screen. It is not a new route, so the controller, its take and its focus stay where they are. It keeps the screen awake and forces autoplay.</li>
+    <li><code>VoiceController</code> already has what a toggle needs: <code>beginUtterance</code> then <code>lockUtterance</code>, <code>endUtterance</code>, <code>cancelUtterance</code>, <code>play</code>. The start tick is new in <code>tones.ts</code>.</li>
+    <li>The host and the protocol do not change.</li>
+  </ul>
+</section>
+
+<section id="answers">
+  <h2>Questions</h2>
+  <div id="qs"></div>
+  <textarea id="notes" rows="3" placeholder="Anything else"></textarea>
+</section>
+</main>
+
+<div class="abar"><span class="pr" id="pr"></span><button id="copy">Copy answers</button></div>
+
+<script>
+(function(){
+  function svg(id){return '<svg><use href="#i-'+id+'"/></svg>'}
+  var AGENT='fix-wrap · Claude Code';
+  /* state -> look. tint is the field colour in A and C; fg is the icon/word colour. */
+  var S={
+    idle:{tint:'#282c34',fg:'#7aa6da',ico:'mic',word:'Tap to talk',sub:'',foot:'',dot:''},
+    rec:{tint:'#3d2326',fg:'#e79596',ico:'mic',word:'Listening',sub:'0:00',foot:'Tap to send · swipe to discard',dot:'r'},
+    send:{tint:'#2c313a',fg:'#c4c8c6',ico:'hour',word:'Sending',sub:'',foot:'',dot:''},
+    work:{tint:'#332f24',fg:'#f0c674',ico:'hour',word:'Working',sub:'Tap to talk',foot:'',dot:'w'},
+    say:{tint:'#22303f',fg:'#7aa6da',ico:'wave',word:'Speaking',sub:'0:04 / 0:11',foot:'Tap to talk over it',dot:''},
+    att:{tint:'#3a3120',fg:'#f0c674',ico:'alert',word:'Check when parked',sub:'The agent has a question',foot:'',dot:'w'},
+    off:{tint:'#24262b',fg:'#7f8794',ico:'off',word:'Not connected',sub:'Reconnecting…',foot:'',dot:''}
+  };
+  var NAMES={idle:'Idle',rec:'Listening',send:'Sending',work:'Working',say:'Speaking',att:'Needs you',off:'Offline'};
+  var ORDER=['idle','rec','send','work','say','att','off'];
+
+  function frame(v,s,t,replay){
+    var L=S[s];var h='<div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div><div class="mini" title="Minimize">'+svg('shrink')+'</div>';
+    if(v==='a'){
+      var foot=L.foot||(s==='idle'?'Swipe up to hear the last reply':'');
+      h+='<div class="who"><i class="dot '+L.dot+'"></i>'+AGENT+'</div><div class="body" style="color:'+L.fg+'"><div class="ico">'+svg(L.ico)+'</div><div class="big">'+L.word+'</div><div class="sub">'+subText(s,t)+'</div></div><div class="foot">'+foot+'</div>';
+    }else if(v==='b'){
+      var cls={rec:'rec',work:'work',say:'say',att:'att',off:'off',send:'off'}[s]||'';
+      h+='<div class="top"><span class="nm"><i class="dot '+L.dot+'"></i>'+AGENT+'</span><span class="spdc">1.5×</span></div><div class="body"><div class="bd '+cls+'">'+svg(s==='rec'?'stop':L.ico)+'</div><div class="big">'+L.word+'</div><div class="sub">'+subText(s,t)+'</div></div><div class="foot">'+(L.foot||'')+'</div>';
+    }else{
+      var rz=s==='say'?'<div class="rz" data-zone="replay">'+svg('stop')+'Stop reply</div>':s==='rec'||s==='send'||s==='off'?'<div class="rz dim" data-zone="replay">'+svg('replay')+'Replay</div>':'<div class="rz" data-zone="replay">'+svg('replay')+'Replay last reply</div>';
+      var word=s==='say'?'Tap to talk':L.word;
+      h+='<div class="who"><i class="dot '+L.dot+'"></i>'+AGENT+'</div><div class="talk" style="color:'+(s==='say'?'#7aa6da':L.fg)+'"><div class="ico">'+svg(s==='say'?'mic':L.ico)+'</div><div class="big">'+word+'</div><div class="sub">'+(s==='say'?'Speaking 0:04 / 0:11':subText(s,t))+'</div></div>'+rz;
+    }
+    return h+'<div class="flash"></div>';
+  }
+  function subText(s,t){if(s==='rec'){var x=Math.floor(t||0);return Math.floor(x/60)+':'+('0'+x%60).slice(-2)}return S[s].sub}
+
+  function phone(v,s){var p=document.createElement('div');p.className='phone';var d=document.createElement('div');d.className='dv v'+(v==='c'?'c3':v);d.style.background=v==='b'?'#282c34':S[s].tint;d.innerHTML=frame(v,s,0);p.appendChild(d);return p}
+
+  function live(v){
+    var host=document.getElementById('p'+v),jump=document.getElementById('j'+v),thumbs=document.getElementById('t'+v);
+    var p=phone(v,'idle');host.appendChild(p);var dv=p.firstChild;
+    var st='idle',t0=0,timers=[],tick=null;
+    function clear(){timers.forEach(clearTimeout);timers=[];if(tick){clearInterval(tick);tick=null}}
+    function later(ms,f){timers.push(setTimeout(f,ms))}
+    function draw(){dv.style.background=v==='b'?'#282c34':S[st].tint;dv.innerHTML=frame(v,st,(Date.now()-t0)/1000);
+      Array.prototype.forEach.call(jump.children,function(b){b.classList.toggle('on',b.dataset.s===st)})}
+    function flash(msg){var f=dv.querySelector('.flash');f.textContent=msg;f.classList.add('on');later(900,function(){var g=dv.querySelector('.flash');if(g)g.classList.remove('on')})}
+    function go(s){clear();st=s;draw();
+      if(s==='rec'){t0=Date.now();tick=setInterval(draw,500)}
+      if(s==='send')later(900,function(){go('work')});
+      if(s==='work')later(3000,function(){go('say')});
+      if(s==='say')later(5000,function(){go('idle')});
+    }
+    function tap(zone){
+      if(v==='c'&&zone==='replay'){if(st==='say'){go('idle');flash('Reply stopped')}else if(st==='idle'||st==='work'||st==='att'){go('say');flash('Replaying')}return}
+      if(st==='off'||st==='send')return;
+      if(st==='rec'){go('send');return}
+      go('rec');
+    }
+    var down=null;
+    dv.addEventListener('pointerdown',function(e){if(e.target.closest('.mini'))return;down={x:e.clientX,y:e.clientY,zone:(e.target.closest('[data-zone]')||{}).dataset}});
+    dv.addEventListener('pointerup',function(e){if(!down)return;var dx=e.clientX-down.x,dy=e.clientY-down.y,z=down.zone&&down.zone.zone;down=null;
+      if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)){if(st==='rec'){go('idle');flash('Discarded')}return}
+      if(dy<-50&&Math.abs(dy)>Math.abs(dx)){if(v==='a'&&(st==='idle'||st==='work')){go('say');flash('Replaying')}return}
+      if(Math.abs(dx)<12&&Math.abs(dy)<12)tap(z)});
+    dv.addEventListener('click',function(e){if(e.target.closest('.mini'))flash('Back to voice mode')});
+    ORDER.forEach(function(s){var b=document.createElement('button');b.textContent=NAMES[s];b.dataset.s=s;b.onclick=function(){go(s)};jump.appendChild(b)});
+    draw();
+    ['idle','rec','work','say','att'].forEach(function(s){var w=document.createElement('div');w.className='thumb';var sc=document.createElement('div');sc.className='sc';sc.appendChild(phone(v,s));if(s==='rec')sc.querySelector('.sub').textContent='0:12';w.appendChild(sc);var c=document.createElement('small');c.textContent=NAMES[s];w.appendChild(c);thumbs.appendChild(w)});
+  }
+  ['a','b','c'].forEach(live);
+
+  var KEY='muxflow-mobile-driving-voice-mock-v1';
+  var QS=[
+    ['D1','Which driving view',[['a','A · Colour field','No controls, state shown by colour, swipe up to replay.'],['b','B · Big disc','Looks like voice mode, keeps Speed and the agent name.'],['c','C · Talk and replay zones','Replay is easy to find, but a tap is not "anywhere" any more.']]],
+    ['D2','Phone only?',[['phone','Phone only, in the chat and the terminal voice mode','The desktop has no voice mode to put it in.'],['both','The desktop too']]],
+    ['D3','Minimize in the driving view',[['hold','Hold for half a second (a ring fills)','A bump cannot take you out of the view while you drive. When you are parked, half a second costs nothing.'],['tap','A tap, with a dead zone round the button','Faster. A tap by accident leaves you in voice mode, where a tap does nothing.']]],
+    ['D4','How you know a take started',[['tick','A short tick, then recording starts when it ends','You hear it through the car. The tick is not in the recording, and it adds about 120 ms.'],['haptic','Haptic only, as today','Nothing in the recording, but you do not feel it on a mount.']]],
+    ['D5','A tap that stops a take',[['now','Send it straight away, as today','Swipe to discard is the safety net.'],['grace','A two-second "sending…" window where a tap keeps recording','Stops a bump from sending half a sentence. Every send is two seconds slower.']]],
+    ['D6','Steering-wheel and headset play/pause starts and stops a take',[['later','Yes, in a second PR','Native media-session work on Android and iOS.'],['now','Yes, in this PR'],['no','No']]],
+    ['D7','Tap while a reply is speaking',[['talk','Stop the reply and start a take','You usually tap to answer.'],['stop','Only stop the reply','Then tap again to talk.']]]
+  ];
+  var state={answers:{},notes:''};
+  try{var sv=JSON.parse(localStorage.getItem(KEY)||'null');if(sv&&sv.answers)state=sv}catch(e){}
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}}
+  function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+  var box=document.getElementById('qs');
+  QS.forEach(function(q){
+    var d=el('div','q');var qt=el('div','qt');qt.appendChild(el('span','qid',q[0]));qt.appendChild(el('span','qq',q[1]));d.appendChild(qt);
+    q[2].concat([['other','Something else']]).forEach(function(o,i){
+      var lab=el('label');var inp=el('input');inp.type='radio';inp.name=q[0];inp.checked=state.answers[q[0]]===o[0];
+      inp.addEventListener('change',function(){state.answers[q[0]]=o[0];save();refresh()});
+      var t=el('span');t.appendChild(el('span',null,o[1]));if(i===0)t.appendChild(el('span','tag y','Recommended'));if(o[2])t.appendChild(el('span','od',o[2]));
+      lab.appendChild(inp);lab.appendChild(t);d.appendChild(lab);
+    });
+    box.appendChild(d);
+  });
+  var notes=document.getElementById('notes');notes.value=state.notes||'';
+  notes.addEventListener('input',function(){state.notes=notes.value;save()});
+  function refresh(){var n=QS.filter(function(q){return state.answers[q[0]]}).length;document.getElementById('pr').textContent=n+' of '+QS.length+' answered'}
+  refresh();
+  document.getElementById('copy').addEventListener('click',function(){
+    var lines=['Driving view mock answers:'];
+    QS.forEach(function(q){var a=state.answers[q[0]];var o=q[2].filter(function(x){return x[0]===a})[0];lines.push(q[0]+' '+q[1]+': '+(o?o[1]:a==='other'?'Something else':'(not answered)'))});
+    if(state.notes)lines.push('Notes: '+state.notes);
+    var txt=lines.join('\n');
+    (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(function(){document.getElementById('copy').textContent='Copied'},function(){prompt('Copy:',txt)});
+  });
+})();
+</script>
+</body>
+</html>

@@ -191,7 +191,7 @@ async fn run() -> anyhow::Result<()> {
         #[cfg(debug_assertions)]
         Some("phase1-client") => phase1_client::run(std::env::args().skip(2).collect()),
         _ => bail!(
-            "usage: muxflow-host <daemon|daemon-stop [--force]|protocol-check|bridge --stdio|chat-pipe [--env FILE] [--socket PATH] -- COMMAND|chat send [--socket PATH] PANE MESSAGE|hook <ingest|status|install|uninstall>|hooks-status|host-naming|helper|version|doctor [--json]|support-bundle --output PATH|discover|voice <status|provision --yes|transcribe FILE|speak TEXT --out FILE>>"
+            "usage: muxflow-host <daemon|daemon-stop [--force]|protocol-check|bridge --stdio|chat-pipe [--env FILE] [--socket PATH] -- COMMAND|chat <send PANE MESSAGE|pending PANE|answer PANE REQUEST ANSWERS> [--socket PATH]|hook <ingest|status|install|uninstall>|hooks-status|host-naming|helper|version|doctor [--json]|support-bundle --output PATH|discover|voice <status|provision --yes|transcribe FILE|speak TEXT --out FILE>>"
         ),
     }
 }

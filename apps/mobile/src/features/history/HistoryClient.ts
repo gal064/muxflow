@@ -1,6 +1,5 @@
 // Session history and snooze (docs/design/chat-plan.md §4, history.proto).
-// The phone lists for as long as it is connected, and again after every
-// SESSION_HISTORY event; search is local.
+// Only History and Agents consume the list. Wake notifications stay live.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Request, Response } from "../../protocol/gen/envelope_pb";
@@ -46,6 +45,7 @@ export interface ResumedAt {
 
 export class HistoryClient {
   private watchers = 0;
+  private stale = true;
   private listing: Promise<void> | undefined;
   private listAgain = false;
 
@@ -55,10 +55,10 @@ export class HistoryClient {
     return this.options.store;
   }
 
-  /** The History screen is open: list now and after every change. Returns its release. */
-  watch(): () => void {
+  /** History needs fresh activity on focus. Agents only needs changes to Woke. */
+  watch(view: "history" | "agents" = "history"): () => void {
     this.watchers += 1;
-    void this.list();
+    if (!this.listing && (view === "history" || this.stale)) void this.list();
     let released = false;
     return () => {
       if (released) return;
@@ -69,14 +69,20 @@ export class HistoryClient {
 
   onEvent(event: HistoryEvent): void {
     if (event.woke.length > 0) this.options.onWoke?.(event.woke);
-    if (this.watchers > 0 && event.generation !== this.options.store.getState().generation) void this.list();
+    if (event.generation !== this.options.store.getState().generation) this.invalidate();
   }
 
   onConnected(): void {
+    this.invalidate();
+  }
+
+  private invalidate(): void {
+    this.stale = true;
     if (this.watchers > 0) void this.list();
   }
 
   reset(): void {
+    this.stale = true;
     this.options.store.setState({ entries: [], generation: 0n, loaded: false, loading: false, error: "" });
   }
 
@@ -90,7 +96,7 @@ export class HistoryClient {
       this.listing = undefined;
       if (this.listAgain) {
         this.listAgain = false;
-        void this.list();
+        if (this.watchers > 0) void this.list();
       }
     });
     return this.listing;
@@ -99,12 +105,14 @@ export class HistoryClient {
   private async runList(): Promise<void> {
     const connection = this.live();
     if (!connection) return;
+    this.stale = false;
     this.options.store.setState({ loading: true });
     try {
       const response = await connection.request(historyList());
       const history = response.history;
       this.options.store.setState({ entries: history?.entries ?? [], generation: history?.generation ?? 0n, loaded: true, loading: false, error: "" });
     } catch (error) {
+      this.stale = true;
       this.options.log?.(`[muxflow] history.list.failed ${error instanceof Error ? error.name : "error"}`);
       this.options.store.setState({ loading: false, loaded: true, error: error instanceof Error ? error.message : String(error) });
     }
@@ -118,7 +126,7 @@ export class HistoryClient {
 
   async snooze(target: HistoryTarget, untilMs: number): Promise<void> {
     await this.request(historySnooze(target, BigInt(Math.round(untilMs)), this.options.topology()));
-    if (this.watchers > 0) void this.list();
+    this.invalidate();
   }
 
   private live(): HistoryConnection | null {

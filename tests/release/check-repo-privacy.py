@@ -35,6 +35,16 @@ SECRET = re.compile(
 )
 
 
+def is_skill_alias(name: str) -> bool:
+    """Claude Code reads skills only from .claude/skills, so the public skills
+    in .agents/skills are linked there. Only such links are allowed in .claude/."""
+    path = Path(name)
+    if not name.startswith(".claude/skills/") or not path.is_symlink():
+        return False
+    target = Path(name).parent.joinpath(path.readlink())
+    return target.resolve().is_relative_to(Path(".agents/skills").resolve())
+
+
 def main() -> int:
     paths = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"]
@@ -42,6 +52,8 @@ def main() -> int:
     findings: list[str] = []
     for name in paths:
         if not name:
+            continue
+        if is_skill_alias(name):
             continue
         if name in EXCLUDED_FILES or name.startswith(EXCLUDED_PATHS):
             findings.append(f"{name}: internal file")

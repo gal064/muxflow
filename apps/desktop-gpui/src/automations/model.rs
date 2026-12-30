@@ -38,11 +38,29 @@ pub struct AutomationSummary {
     pub recent_runs: Vec<AutomationRun>,
     /// What is typed into a run's tab.
     pub command_line: String,
+    pub run_count: u32,
+    pub can_clear: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutomationChat {
+    pub adapter_id: String,
+    pub native_session_id: String,
+    pub title: String,
+}
+
+impl AutomationChat {
+    pub fn label(&self) -> String {
+        let short: String = self.native_session_id.chars().take(8).collect();
+        format!("{} · {} · {short}", self.title, self.adapter_id)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutomationListing {
+    pub chats: Vec<AutomationChat>,
     pub automations: Vec<AutomationSummary>,
     /// Why automations.json cannot be read; the last set that loaded still runs.
     pub file_error: String,
@@ -61,6 +79,20 @@ pub struct SchedulePreview {
 /// The host refused a save because the file changed since it was listed.
 pub fn is_stale_generation(error: &str) -> bool {
     error.contains("stale_generation")
+}
+
+impl AutomationSummary {
+    pub fn exhausted(&self) -> bool {
+        self.definition
+            .max_runs
+            .is_some_and(|limit| self.run_count >= limit)
+    }
+
+    pub fn progress(&self) -> String {
+        self.definition.max_runs.map_or_else(String::new, |max| {
+            format!("{} / {max} runs · ", self.run_count)
+        })
+    }
 }
 
 /// The host's refusal, without its machine-readable code.
@@ -149,10 +181,11 @@ pub fn command_text(summary: &AutomationSummary) -> &str {
     }
 }
 
-pub const AGENTS: [(&str, &str); 3] = [
+pub const AGENTS: [(&str, &str); 4] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("custom", "Custom command"),
+    ("existing", "Existing session"),
 ];
 
 /// A new automation's id: its name, as the file's id rules allow, made unique.
@@ -180,6 +213,16 @@ pub fn id_from_name(name: &str, taken: &[String]) -> String {
 
 /// The line the helper types into a run's tab.
 pub fn command_preview(definition: &AutomationDefinition, state_dir: &str) -> String {
+    if definition.agent == "existing" {
+        return if definition.native_session_id.is_empty() {
+            "Choose a running chat session".into()
+        } else {
+            format!(
+                "Message {} · {}",
+                definition.adapter_id, definition.native_session_id
+            )
+        };
+    }
     let program = if definition.agent == "custom" {
         match definition.command.trim() {
             "" => "<command>".to_owned(),
@@ -218,6 +261,7 @@ pub fn blank_definition() -> AutomationDefinition {
         keep_tabs: 5,
         max_runtime_minutes: 120,
         script: String::new(),
+        ..Default::default()
     }
 }
 
@@ -228,6 +272,8 @@ pub enum Missing {
     Prompt,
     Cwd,
     Command,
+    Session,
+    MaxRuns,
 }
 
 impl Missing {
@@ -236,6 +282,8 @@ impl Missing {
             Self::Name => "a name",
             Self::Prompt => "a prompt",
             Self::Cwd => "a working directory",
+            Self::Session => "a running chat session",
+            Self::MaxRuns => "a positive whole number for Max runs",
             Self::Command => "a command",
         }
     }
@@ -244,9 +292,15 @@ impl Missing {
 pub fn missing(draft: &AutomationDefinition) -> Option<Missing> {
     if draft.name.trim().is_empty() {
         Some(Missing::Name)
+    } else if draft.agent == "existing" && draft.native_session_id.is_empty() {
+        Some(Missing::Session)
+    } else if draft.max_runs == Some(0) {
+        Some(Missing::MaxRuns)
     } else if draft.prompt.trim().is_empty() && draft.script.trim().is_empty() {
         Some(Missing::Prompt)
-    } else if draft.cwd.trim().is_empty() {
+    } else if (draft.agent != "existing" || !draft.script.trim().is_empty())
+        && draft.cwd.trim().is_empty()
+    {
         Some(Missing::Cwd)
     } else if draft.agent == "custom" && draft.command.trim().is_empty() {
         Some(Missing::Command)

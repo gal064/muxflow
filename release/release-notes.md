@@ -1,25 +1,49 @@
-## Faster SSH recovery after desktop wake
+## Update the desktop, your hosts and your phone together
 
-Muxflow checks whether your existing session still works when you open your
-laptop. If the link has dropped, Muxflow retries a stalled first SSH connection
-after four seconds instead of ten. Your workspaces stay visible while Muxflow
-reconnects. The banner shows progress through repeated connection timeouts
-and still reports sign-in failures.
+This release changes the protocol (major 7). A phone app older than 0.1.58
+cannot connect to a 0.1.58 host, and a 0.1.58 phone cannot connect to an
+older host: the phone says the helper is not compatible and offers **Update
+app** and **Update desktop**. Update the desktop, then use Settings → Check helper →
+Upgrade helper for each SSH host. On Android, install the APK below or tap
+**Update app**.
 
-## Chat and History
+The iOS app for this version is not out yet. Until it is, an iPhone cannot
+connect to a host running 0.1.58.
 
-- If you send a message while its files are uploading, the composer shows
-  upload progress. Cancel the queued send to keep editing the draft.
-- Messages sent to Claude Code while it was working stay in the chat when
-  you reopen it.
-- History groups sessions under Snoozed, Running and Recent on desktop and
-  mobile.
+## Chats reopen at once, even on a slow connection
 
-## On your phone
+Desktop and phone now keep a chat's timeline when you leave it. Reopening a
+chat or reconnecting shows it straight away and fetches only what changed.
+Long tool output is loaded when you expand it or copy it.
 
-- Voice mode retries transcription once if the connection drops. Spoken
-  replies use less bandwidth.
-- Long lines of prose in Markdown code blocks wrap to fit the screen.
+## Voice mode on your phone
+
+- A toggle beside Keyboard makes voice mode fill the screen. A strip at the
+  top replays the latest reply and says when the agent is working or waiting
+  for you. Android's Back makes it small again.
+- Music and other audio now pause for the whole of voice mode instead of
+  getting quieter, and come back when you leave it.
+- Spoken replies are louder, close to music at the same volume.
+- Voice messages upload about a third less data.
+
+## Automations on desktop
+
+- An automation can now message a chat that is already running (Claude Code,
+  Codex or OpenCode) instead of starting a new agent. If the chat is closed,
+  the run fails and says so.
+- Set **Max runs** to stop an automation after that many runs; 1 runs it once.
+- **Clear completed** removes automations that have reached their limit,
+  with their history.
+
+## Other changes
+
+- On your phone, Details has a **Pin** button next to Snooze and Close agent.
+- The phone uses much less data: the connection is compressed, Git diffs and
+  file previews send less, and slow file transfers keep going instead of
+  timing out.
+- Desktop and phone load Git diffs and download folders faster.
+- On desktop, closing an editor tab waits for the last save to finish. If a
+  save fails, the draft is kept, and you can save it as a new local copy.
 
 ## Install
 

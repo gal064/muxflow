@@ -466,7 +466,16 @@ async fn serve_connection(
     activity.mark_host_frame();
 
     let (mut reader, mut writer) = stream.into_split();
-    let (control_tx, mut control_rx) = mpsc::channel::<SequencerControl>(EVENT_QUEUE);
+    // Bulk frames can be large. Keep producers close to the socket so a
+    // Cancel can stop a file read before its entire body has been queued.
+    // A slow reader can also take longer than the interactive deadline
+    // to drain the socket buffer. Bound each bulk write separately.
+    let (queue_size, write_timeout) = if client_hello.bulk_connection {
+        (4, Duration::from_secs(60))
+    } else {
+        (EVENT_QUEUE, PROTOCOL_WRITE_TIMEOUT)
+    };
+    let (control_tx, mut control_rx) = mpsc::channel::<SequencerControl>(queue_size);
     let mut event_registration =
         (!client_hello.bulk_connection).then(|| register_control_event_sink(control_tx.clone()));
     // What a voice session records so a spoken reply can find this connection
@@ -578,7 +587,7 @@ async fn serve_connection(
             let frame_bytes = || prost::Message::encoded_len(&frame);
             let write_started = Instant::now();
             match timeout(
-                PROTOCOL_WRITE_TIMEOUT,
+                write_timeout,
                 write_host_frame(&mut writer, deflater.as_mut(), &frame),
             )
             .await
@@ -666,11 +675,7 @@ async fn serve_connection(
         Arc::clone(&closed),
         client_hello.connection_epoch,
     ));
-    files.spawn_watcher(
-        Arc::clone(&closed),
-        control_tx.clone(),
-        Arc::clone(&overflowed),
-    );
+    let mut watcher_started = false;
 
     TopologyActor {
         closed: Arc::clone(&closed),
@@ -865,6 +870,16 @@ async fn serve_connection(
                 }
                 if closed.load(Ordering::Acquire) {
                     cancellation.store(true, Ordering::Release);
+                }
+                // Start once, before dispatching the first watch. Other clients
+                // need neither a native watcher nor its polling fallback.
+                if !watcher_started && request.operation() == v1::Operation::WatchDirectory {
+                    files.spawn_watcher(
+                        Arc::clone(&closed),
+                        control_tx.clone(),
+                        Arc::clone(&overflowed),
+                    );
+                    watcher_started = true;
                 }
                 let detached_work =
                     policy.scheduling == requests::operation_policy::Scheduling::Detached;

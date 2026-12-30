@@ -84,6 +84,7 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
   // A finger is on the list; and a finger moved it, so it may still be coasting.
   const dragging = useRef(false);
   const moving = useRef(false);
+  const tappedRow = useRef("");
   // The reader left the end. A row that arrives there moves the list off its
   // end for the moment it takes to scroll back, which is not the reader
   // leaving: only a move by hand counts at once, anything else if it lasts.
@@ -106,7 +107,11 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
   useEffect(() => () => clearTimeout(lasting.current), []);
 
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const y = event.nativeEvent.contentOffset.y;
+    const { contentOffset: { y }, contentSize, layoutMeasurement } = event.nativeEvent;
+    // FlatList can mark a short page as reached on first layout and never
+    // report that edge again. Only page on movement towards older rows.
+    if (older === "more" && moving.current && y > 0 && y > offset.current &&
+      contentSize.height - y <= 2 * layoutMeasurement.height) onLoadOlder();
     offset.current = y;
     if (y <= END_REACH) leave(false);
     else if (moving.current || Date.now() < byHandUntil.current) leave(true);
@@ -116,9 +121,10 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
         if (offset.current > END_REACH) leave(true);
       }, AWAY_AFTER_MS);
     }
-  }, [leave]);
+  }, [leave, older, onLoadOlder]);
 
   const toEnd = useCallback(() => {
+    tappedRow.current = "";
     list.current?.scrollToOffset({ animated: offset.current <= GLIDE_WITHIN, offset: 0 });
   }, []);
 
@@ -133,6 +139,7 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
     if (offset.current > 0 && offset.current <= END_REACH) list.current?.scrollToOffset({ animated: true, offset: 0 });
   }, []);
   const onScrollBeginDrag = useCallback(() => {
+    tappedRow.current = "";
     dragging.current = true;
     moving.current = true;
   }, []);
@@ -157,7 +164,10 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
   // Sending a message goes to it, wherever the reader was.
   const sending = rows[0]?.kind === "outgoing" ? rows[0].key : "";
   useEffect(() => {
-    if (sending) list.current?.scrollToOffset({ animated: false, offset: 0 });
+    if (sending) {
+      tappedRow.current = "";
+      list.current?.scrollToOffset({ animated: false, offset: 0 });
+    }
   }, [sending]);
 
   // ---- opening a row in place ----
@@ -202,7 +212,9 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
     }, 0);
   }, []);
 
-  const hold = useCallback((key: string, cell: ViewInstance | null) => {
+  const hold = useCallback((key: string, cell: ViewInstance | null, followUp = false) => {
+    if (followUp && tappedRow.current !== key) return () => undefined;
+    tappedRow.current = key;
     const from = heightNow(cell) ?? heights.current.get(key);
     const start = offset.current;
     // Away from the end, the list itself holds everything but its newest row
@@ -214,7 +226,7 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
       if (settled || to === undefined) return;
       settled = true;
       if (awaited.current?.drawn === drawn) awaited.current = undefined;
-      if (from === undefined || Date.now() - asked > HOLD_WAIT_MS || Math.abs(to - from) < 0.5) return;
+      if (tappedRow.current !== key || from === undefined || Date.now() - asked > HOLD_WAIT_MS || Math.abs(to - from) < 0.5) return;
       keepLine(start + to - from, listHolds);
     };
     awaited.current = { key, drawn };
@@ -227,10 +239,6 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
   }, []);
 
   const timeline = useMemo<TimelineOpen>(() => ({ ...keys, hold, laidOut }), [hold, keys, laidOut]);
-
-  const reach = useCallback(() => {
-    if (older === "more") onLoadOlder();
-  }, [older, onLoadOlder]);
 
   // The row of the message being edited. The rows after it (nearer the end,
   // so before it in `rows`) are what sending the edit removes: they are dimmed.
@@ -269,7 +277,7 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
     <TimelineOpenContext.Provider value={timeline}>
       <View style={styles.wrap}>
         <FlatList
-          ListFooterComponent={older === "none" || older === "more" ? undefined : <OlderRow older={older} onRetry={onRetryOlder} />}
+          ListFooterComponent={older === "none" ? undefined : <OlderRow older={older} onRetry={older === "more" ? onLoadOlder : onRetryOlder} />}
           contentContainerStyle={styles.content}
           data={rows}
           inverted
@@ -283,8 +291,6 @@ export function ChatTimeline({ rows, older, onLoadOlder, onRetryOlder, canEdit, 
           // passed over, so its text can grow without moving what is read,
           // even when what is read is that row.
           maintainVisibleContentPosition={{ autoscrollToTopThreshold: FOLLOW_WITHIN, minIndexForVisible: away ? 1 : 0 }}
-          onEndReached={reach}
-          onEndReachedThreshold={1}
           onMomentumScrollEnd={settle}
           onScroll={onScroll}
           onScrollBeginDrag={onScrollBeginDrag}
@@ -328,13 +334,13 @@ function rowKey(row: TimelineRow): string {
 }
 
 /** The line at the top of the conversation about the messages before it. */
-function OlderRow({ older, onRetry }: { older: "loading" | "failed" | "unavailable"; onRetry: () => void }) {
-  if (older === "failed") {
+function OlderRow({ older, onRetry }: { older: "loading" | "failed" | "unavailable" | "more"; onRetry: () => void }) {
+  if (older === "failed" || older === "more") {
     return (
       <View style={[styles.cell, styles.olderFailed]}>
-        <Text style={styles.notice}>Couldn't load earlier messages.</Text>
+        {older === "failed" ? <Text style={styles.notice}>Couldn't load earlier messages.</Text> : null}
         <Pressable accessibilityRole="button" onPress={onRetry} style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}>
-          <Text style={styles.retry}>Retry</Text>
+          <Text style={styles.retry}>{older === "more" ? "Load earlier messages" : "Retry"}</Text>
         </Pressable>
       </View>
     );

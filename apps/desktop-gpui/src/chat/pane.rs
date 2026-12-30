@@ -138,6 +138,7 @@ fn host_paths(attachments: &[Attachment]) -> Vec<String> {
 
 /// A message on its way to the host, shown until its item arrives.
 pub(super) struct Sending {
+    acknowledged: bool,
     pub id: String,
     pub text: SharedString,
     pub attachments: Vec<Attachment>,
@@ -387,6 +388,7 @@ pub struct ChatPane {
     pub(super) answering: Option<String>,
     /// Tool rows showing their output.
     pub(super) expanded: HashSet<String>,
+    fetching_tools: HashMap<(String, String), Option<bool>>,
     probes: HashMap<String, Probe>,
     probe_queue: VecDeque<String>,
     /// Probes sent and not yet answered, including ones sent before the
@@ -587,6 +589,7 @@ impl ChatPane {
             answer: None,
             answering: None,
             expanded: HashSet::new(),
+            fetching_tools: HashMap::new(),
             probes: HashMap::new(),
             probe_queue: VecDeque::new(),
             probing: 0,
@@ -826,6 +829,8 @@ impl ChatPane {
         self.open_due = false;
         // What is held stays on show, said to be on its way again.
         self.updating = self.chat.is_held();
+        self.older_attempt += 1;
+        self.loading_older = false;
         self.open_attempt += 1;
         self.opened_at_restore = self.controller.read(cx).link_restores(&self.profile_id);
         let attempt = self.open_attempt;
@@ -836,6 +841,7 @@ impl ChatPane {
         self.snapshot_by = Some(Instant::now() + SNAPSHOT_WAIT);
         let open = ChatRequest {
             action: ChatAction::Open.into(),
+            resume: self.chat.resume(),
             ..Default::default()
         };
         self.send(open, cx, move |this, result, cx| {
@@ -887,7 +893,12 @@ impl ChatPane {
     }
 
     fn on_event(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
+        let snapshot = matches!(
+            event.change,
+            Some(desktop_core::connection::chat::ChatChange::Snapshot(_))
+        );
         match self.chat.apply(event) {
+            Outcome::Reopen if snapshot => self.open(cx),
             Outcome::Ignored => {}
             Outcome::Reopen => self.reopen(cx),
             outcome => self.changed(outcome, cx),
@@ -1141,19 +1152,21 @@ impl ChatPane {
         // During startup Codex republishes the held message in a snapshot,
         // then reports Ready before starting its turn. A ready snapshot on
         // reopen, on the other hand, already describes the current turn.
+        let synced = matches!(outcome, Outcome::Reset | Outcome::Resumed);
         let before_turn = self.turn() == ChatTurnState::Idle
             && self.turns_ended == self.chat.state.turns_ended
             && !matches!(outcome, Outcome::Truncated(_))
             && match self.connection() {
                 ChatConnection::Connecting => true,
-                ChatConnection::Ready => outcome != Outcome::Reset,
+                ChatConnection::Ready => !synced,
                 _ => false,
             };
         self.awaiting_turn &= before_turn;
         let chat = &self.chat;
         self.sending.retain(|sending| {
             let Some(item) = chat.item(&sending.id) else {
-                return true;
+                // An acknowledged echo can fall before a compact snapshot.
+                return !(synced && sending.acknowledged);
             };
             // A host command such as /rename echoes a notice and has no turn.
             self.awaiting_turn |= before_turn && item.kind == i32::from(ChatItemKind::User);
@@ -1180,12 +1193,12 @@ impl ChatPane {
             self.answering = None;
         }
         let now = cx.background_executor().now();
-        if matches!(outcome, Outcome::Reset | Outcome::State) {
-            self.follow_turn(outcome == Outcome::Reset, now);
+        if synced || outcome == Outcome::State {
+            self.follow_turn(synced, now);
             self.follow_background(now);
         }
         match outcome {
-            Outcome::Reset => {
+            Outcome::Reset | Outcome::Resumed => {
                 // The `OPEN` has done its work, though its answer may still
                 // be on its way: a change lost from here on is asked about.
                 self.opening = false;
@@ -1198,11 +1211,18 @@ impl ChatPane {
                 self.older_failed = false;
                 // Not watched from their start.
                 self.thoughts.clear();
-                self.entries = timeline::layout(&self.chat.items, self.turn());
-                let rows = (self.entries.len(), self.trail());
-                self.list
-                    .update(cx, |list, cx| list.reset(1 + rows.0 + rows.1, cx));
-                self.rows = rows;
+                if outcome == Outcome::Resumed {
+                    self.relayout(0, cx);
+                    let end = 1 + self.entries.len();
+                    self.list
+                        .update(cx, |list, cx| list.remeasure_items(0..end, cx));
+                } else {
+                    self.entries = timeline::layout(&self.chat.items, self.turn());
+                    let rows = (self.entries.len(), self.trail());
+                    self.list
+                        .update(cx, |list, cx| list.reset(1 + rows.0 + rows.1, cx));
+                    self.rows = rows;
+                }
             }
             Outcome::Appended(count) => {
                 let start = self.chat.items.len().saturating_sub(count);
@@ -1253,7 +1273,7 @@ impl ChatPane {
             }
             Outcome::Ignored | Outcome::Reopen => {}
         }
-        if matches!(outcome, Outcome::Reset | Outcome::State) {
+        if synced || outcome == Outcome::State {
             self.wanted.settle(&self.confirmed_options());
             // The stopped turn has ended, though a message that waited
             // behind it may keep the agent working on its own turn.
@@ -1348,11 +1368,101 @@ impl ChatPane {
         cx.notify();
     }
 
-    // Older pages.
+    /// Fetch only for an expanded row or an explicit copy. A render can
+    /// revisit the same row many times before the reply arrives.
+    pub(super) fn fetch_tool(
+        &mut self,
+        id: String,
+        key: String,
+        copy_output: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tool) = self.chat.item(&id).and_then(|row| row.tool.as_ref()) else {
+            return;
+        };
+        if tool.details_key != key {
+            return;
+        }
+        if copy_output.is_some() {
+            // A slower, earlier result may populate its row but must not
+            // overwrite a newer clipboard choice.
+            for pending in self.fetching_tools.values_mut() {
+                *pending = None;
+            }
+        }
+        if !(tool.has_output || tool.detail_truncated)
+            || (copy_output == Some(false) && !tool.detail_truncated)
+        {
+            if let Some(output) = copy_output {
+                let text = if output {
+                    &tool.output_preview
+                } else if tool.detail.is_empty() {
+                    &tool.path
+                } else {
+                    &tool.detail
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }
+            return;
+        }
+        let token = (id.clone(), key.clone());
+        if !self.on_screen || self.updating || !self.is_live() {
+            if copy_output.is_some() {
+                self.refused("Wait for the chat to reconnect before copying.", cx);
+            }
+            return;
+        }
+        if copy_output.is_none() && !self.expanded.contains(&id) {
+            return;
+        }
+        if let Some(pending) = self.fetching_tools.get_mut(&token) {
+            *pending = copy_output.or(*pending);
+            return;
+        }
+        self.fetching_tools.insert(token.clone(), copy_output);
+        let request = ChatRequest {
+            action: ChatAction::GetToolDetails.into(),
+            item_id: id.clone(),
+            details_key: key.clone(),
+            ..Default::default()
+        };
+        self.send(request, cx, move |this, result, cx| {
+            let copy_output = this.fetching_tools.remove(&token).flatten();
+            let Some(index) = this.chat.items.iter().position(|i| i.id == id) else {
+                return;
+            };
+            let Some(tool) = this.chat.items[index].tool.as_mut() else {
+                return;
+            };
+            if tool.details_key != key {
+                return;
+            }
+            match result.and_then(|response| {
+                response
+                    .tool
+                    .ok_or_else(|| "Tool details unavailable.".to_owned())
+            }) {
+                Ok(full) => {
+                    *tool = full;
+                    // A menu opened before the fetch finished still refers to this version.
+                    tool.details_key = key.clone();
+                    if copy_output.is_some() {
+                        this.fetch_tool(id, key, copy_output, cx);
+                    }
+                }
+                Err(error) => {
+                    this.expanded.remove(&id);
+                    this.refused(&error, cx);
+                }
+            }
+            this.remeasure_item(index, cx);
+            cx.notify();
+        });
+    }
 
     /// Asks for the page before the oldest item held.
     pub(super) fn load_older(&mut self, cx: &mut Context<Self>) {
-        if self.loading_older {
+        if self.loading_older || self.updating || !self.on_screen {
             return;
         }
         let Some(page) = self.chat.page_request() else {
@@ -1674,6 +1784,7 @@ impl ChatPane {
         self.set_composer("", window, cx);
         let attachments = std::mem::take(&mut self.attachments);
         self.sending.push(Sending {
+            acknowledged: false,
             id: id.clone(),
             text: text.clone().into(),
             attachments: attachments.clone(),
@@ -1722,14 +1833,17 @@ impl ChatPane {
         self.send(message, cx, move |this, result, cx| match result {
             // Sent before, and the answer was lost: it is there.
             Err(error) if error_code(&error) == "chat_message_duplicate" => {
-                let chat = &this.chat;
-                this.sending
-                    .retain(|sending| chat.item(&sending.id).is_none());
+                // A compact window may no longer include its echo.
+                this.sending.retain(|sending| sending.id != id);
                 this.sync_trail(cx);
                 cx.notify();
             }
             Err(error) => this.unsent(&id, &text, attachments, None, &error, cx),
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some(sent) = this.sending.iter_mut().find(|sent| sent.id == id) {
+                    sent.acknowledged = true;
+                }
+            }
         });
     }
 

@@ -93,9 +93,9 @@ function listOf(view: ReactTestRenderer): ReactTestInstance {
 }
 
 /** The list reports itself `offset` dp from the newest message, with no finger on it. */
-function reportOffset(view: ReactTestRenderer, offset: number): void {
+function reportOffset(view: ReactTestRenderer, offset: number, height = 5000): void {
   act(() => {
-    (listOf(view).props.onScroll as (event: unknown) => void)({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
+    (listOf(view).props.onScroll as (event: unknown) => void)({ nativeEvent: { contentOffset: { x: 0, y: offset }, contentSize: { height }, layoutMeasurement: { height: 600 } } });
   });
 }
 
@@ -112,9 +112,10 @@ function scrollTo(view: ReactTestRenderer, offset: number): void {
 
 /** The top of the conversation came within reach. */
 function reachTop(view: ReactTestRenderer): void {
-  act(() => {
-    (listOf(view).props.onEndReached as (info: { distanceFromEnd: number }) => void)({ distanceFromEnd: 0 });
-  });
+  reportOffset(view, 0, 900);
+  act(() => { (listOf(view).props.onScrollBeginDrag as () => void)(); });
+  reportOffset(view, 300, 900);
+  act(() => { (listOf(view).props.onMomentumScrollEnd as () => void)(); });
 }
 
 function focus(node: ReactTestInstance): void {
@@ -160,7 +161,7 @@ describe("phone chat mocks", () => {
     expect(shown).toContain("Reply");
     // Voice mode is the reply field's mic, not a switch in the header.
     expect(allByLabel(view, "Voice mode: read replies aloud")).toHaveLength(0);
-    byLabel(view, "Details");
+    byLabel(view, "More");
     byLabel(view, "Talk");
     expect(byLabel(view, "Send").props.disabled).toBe(true);
     expect(allByLabel(view, "Stop")).toHaveLength(0);
@@ -342,7 +343,7 @@ describe("phone chat mocks", () => {
   it("Details: host, folder, model, effort, permissions, speed and context", () => {
     const calls = newCalls();
     const view = render(<Harness calls={calls} pane={paneFrom([snapshotEvent(5n, chatItems())])} />);
-    press(byLabel(view, "Details"));
+    press(byLabel(view, "More"));
     const shown = textOf(view.toJSON());
     for (const words of ["devbox", "~/dev/muxflow", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Low", "Xhigh", "Max", "Auto", "Full", "Standard", "Fast", "209k / 1M", "Changes apply from the next message."]) {
       expect(shown).toContain(words);
@@ -360,7 +361,7 @@ describe("phone chat mocks", () => {
   it("Details: an unlisted model allows only the permission mode; a model without fast hides Speed", () => {
     const pane = paneFrom([snapshotEvent(5n, chatItems(), { state: state({ options: { model: "fable-5-2", effort: "high", permission: 1, speed: 1 } }) })]);
     const view = render(<Harness calls={newCalls()} pane={pane} />);
-    press(byLabel(view, "Details"));
+    press(byLabel(view, "More"));
     expect(allByLabel(view, /^Speed:/)).toHaveLength(0);
     const unlisted = paneFrom([snapshotEvent(5n, chatItems(), { state: state({ options: { model: "custom-model", effort: "", permission: 1, speed: 1 } }) })]);
     rerender(view, <Harness calls={newCalls()} pane={unlisted} />);
@@ -418,7 +419,7 @@ describe("phone chat mocks", () => {
         player,
         files: new FakeFiles(),
         appInForeground: () => true,
-        submit: async (spoken) => { sent.push(spoken); },
+        route: () => ({ submit: async (spoken) => { sent.push(spoken); } }),
         registerWithHost: false,
         tailHoldMs: 0,
       });
@@ -439,7 +440,7 @@ describe("phone chat mocks", () => {
         status: null,
         replyItemId: message.chatItemId,
         reply: <ChatReplyRow controller={controller} message={message} />,
-        pane: <ChatVoicePane controller={controller} hint="" onKeyboard={() => stops.push("keyboard")} onStop={() => stops.push("stop")} onTipDone={() => stops.push("tipDone")} phase="idle" stopping={false} tip working />,
+        pane: <ChatVoicePane controller={controller} fullScreen={false} hint="" onFullScreen={() => stops.push("fullScreen")} onKeyboard={() => stops.push("keyboard")} onStop={() => stops.push("stop")} onTipDone={() => stops.push("tipDone")} phase="idle" stopping={false} tip working />,
         ready: true,
         dictation: dictation(),
       };
@@ -463,11 +464,14 @@ describe("phone chat mocks", () => {
       expect(allByLabel(view, "Message")).toHaveLength(0);
       byLabel(view, /^Pause reply|^Play reply/);
       writeRender("voice", view.toJSON());
+      // Stop takes the room of the word "Speed"; the speed button stays.
+      expect(shown).not.toContain("Speed");
       press(byLabel(view, "Stop the agent"));
+      press(byLabel(view, "Full screen voice mode"));
       press(byLabel(view, "Keyboard"));
-      expect(stops).toEqual(["tipDone", "stop", "keyboard"]);
+      expect(stops).toEqual(["tipDone", "stop", "fullScreen", "keyboard"]);
       // With a message queued, its Stop is Send now: it says so and ends nothing.
-      const sendNow = { ...voice, pane: <ChatVoicePane controller={controller} hint="" onKeyboard={() => undefined} onStop={() => stops.push("sendNow")} onTipDone={() => undefined} phase="idle" sendsNow stopping={false} tip={false} working /> };
+      const sendNow = { ...voice, pane: <ChatVoicePane controller={controller} fullScreen={false} hint="" onFullScreen={() => undefined} onKeyboard={() => undefined} onStop={() => stops.push("sendNow")} onTipDone={() => undefined} phase="idle" sendsNow stopping={false} tip={false} working /> };
       rerender(view, <Harness calls={calls} pane={pane} voice={sendNow} voiceMode />);
       expect(allByLabel(view, "Stop the agent")).toHaveLength(0);
       expect(textOf(view.toJSON())).toContain("Send now");
@@ -611,7 +615,10 @@ describe("the conversation as one anchored list (mobile-chat-mock.html, S1)", ()
     const calls = newCalls();
     const pane = paneFrom([snapshotEvent(5n, chatItems(), { olderCursor: "c1" })]);
     const view = render(<Harness calls={calls} pane={pane} />);
-    expect(textOf(view.toJSON())).not.toContain("earlier messages");
+    expect(textOf(view.toJSON())).toContain("Load earlier messages");
+    reportOffset(view, 0, 900);
+    reportOffset(view, 20, 900);
+    expect(calls.older).toBe(0);
     reachTop(view);
     expect(calls.older).toBe(1);
     // While the page is on its way the top says so, and reaching it again asks for nothing.

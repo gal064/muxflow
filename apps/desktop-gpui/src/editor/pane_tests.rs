@@ -33,6 +33,8 @@ struct Host {
     /// How many times the Live view was asked to draw.
     lives: Cell<usize>,
     writes: RefCell<Vec<String>>,
+    hold_writes: Cell<bool>,
+    pending_write: RefCell<Option<Slot<String>>>,
     unanswered: RefCell<Vec<Slot<Opened>>>,
 }
 
@@ -53,6 +55,11 @@ impl FileIo for Io {
     fn write(&self, _: &FileScope, _: &Root, _: &str, save: &SaveRequest) -> Reply<String> {
         let mut writes = self.0.writes.borrow_mut();
         writes.push(save.content.to_string());
+        if self.0.hold_writes.get() {
+            let (reply, slot, _) = Reply::pending();
+            *self.0.pending_write.borrow_mut() = Some(slot);
+            return reply;
+        }
         Reply::ready(Ok((writes.len() + 1).to_string()))
     }
 }
@@ -362,6 +369,86 @@ fn a_disconnected_tab_reads_nothing_and_shows_no_editor(cx: &mut TestAppContext)
     let (pane, host, cx) = open(cx, Some(text("a")), false);
     assert_eq!(*host.reads.borrow(), 0);
     assert!(cx.update(|_, cx| pane.read(cx).editor(cx).is_none()));
+}
+
+#[gpui_kit::test]
+fn window_close_waits_for_the_last_edit_and_stays_open_on_failure(cx: &mut TestAppContext) {
+    let (pane, host, cx) = open(cx, Some(text("one")), true);
+    host.hold_writes.set(true);
+    let editor = editor(&pane, cx);
+    cx.update(|_, cx| {
+        cx.global_mut::<crate::editor::Editors>()
+            .panes
+            .push((record().id, pane));
+    });
+    let type_text = |text: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_selected_range(0..3, cx);
+                editor.replace(text.to_owned(), window, cx);
+            })
+        });
+    };
+    let answer = |result, cx: &mut VisualTestContext| {
+        let slot = host.pending_write.borrow_mut().take().unwrap();
+        *slot.lock().unwrap() = Some(result);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(80));
+        cx.run_until_parked();
+    };
+    type_text("two", cx);
+    cx.update(crate::editor::close_window);
+    cx.run_until_parked();
+    type_text("three", cx);
+    answer(Ok("2".into()), cx);
+    assert_eq!(*host.writes.borrow(), ["two", "three"]);
+    answer(Err("disk full".into()), cx);
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| editor.read(cx).text().to_string()),
+        "three"
+    );
+    cx.update(crate::editor::close_window);
+    cx.run_until_parked();
+    answer(Ok("3".into()), cx);
+    assert!(cx.cx.read(|cx| cx.windows().is_empty()));
+}
+
+#[gpui_kit::test]
+fn reopening_a_failed_retirement_recovers_the_unsaved_document(cx: &mut TestAppContext) {
+    let (pane, host, cx) = open(cx, Some(text("one")), true);
+    host.hold_writes.set(true);
+    let doc = cx.update(|_, cx| pane.read(cx).document.clone());
+    cx.update(|_, cx| doc.update(cx, |doc, cx| doc.replace(0..3, "draft", cx)));
+    cx.update(|_, cx| {
+        doc.update(cx, |doc, cx| {
+            doc.notice(crate::editor::FileNotice::Deleted, cx)
+        })
+    });
+    cx.update(|_, cx| crate::editor::retire(pane, cx));
+    cx.run_until_parked();
+    let slot = host.pending_write.borrow_mut().take().unwrap();
+    *slot.lock().unwrap() = Some(Err("disk full".into()));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(80));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let root = doc.read(cx).root.clone();
+        assert!(crate::editor::owes_save(cx));
+        let mut other = record();
+        other.host_profile_id = "other".into();
+        assert!(crate::editor::recover(&other, &root, cx).is_none());
+        let recovered = crate::editor::recover(&record(), &root, cx).unwrap();
+        assert_eq!(recovered, doc);
+        assert_eq!(recovered.read(cx).content(), Content::Text);
+        assert_eq!(
+            recovered.read(cx).save_error().as_deref(),
+            Some("disk full")
+        );
+        assert_eq!(recovered.read(cx).text().unwrap().to_string(), "draft");
+    });
 }
 
 #[gpui_kit::test]

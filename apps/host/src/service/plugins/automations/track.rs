@@ -18,6 +18,7 @@ pub(super) struct Pane {
     pub pane_id: String,
     pub pane_pid: u32,
     pub automation_id: String,
+    pub chat: Option<v1::AutomationChat>,
     pub run_number: Option<u32>,
     /// The window is a lone pane in the automation workspace: one the user
     /// has split or moved elsewhere is theirs now.
@@ -35,7 +36,7 @@ pub(super) fn observe(tmux: &Tmux) -> Option<Vec<Pane>> {
             "-a",
             "-F",
             &format!(
-                "#{{window_id}}\t#{{pane_id}}\t#{{pane_pid}}\t#{{{AUTOMATION_TAG}}}\t#{{{RUN_TAG}}}\t#{{window_panes}}\t#{{session_id}}\t#{{{WORKSPACE_TAG}}}\t#{{{RUN_SESSION_TAG}}}"
+                "#{{window_id}}\t#{{pane_id}}\t#{{pane_pid}}\t#{{{AUTOMATION_TAG}}}\t#{{{RUN_TAG}}}\t#{{window_panes}}\t#{{session_id}}\t#{{{WORKSPACE_TAG}}}\t#{{{RUN_SESSION_TAG}}}\t#{{@muxflow-chat}}\t#{{@muxflow-chat-session}}\t#{{?pane_title,#{{pane_title}},#{{window_name}}}}"
             ),
         ])
         .output()
@@ -48,7 +49,7 @@ pub(super) fn observe(tmux: &Tmux) -> Option<Vec<Pane>> {
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| {
-                let fields: Vec<&str> = line.split('\t').collect();
+                let fields: Vec<&str> = line.splitn(12, '\t').collect();
                 let [
                     window_id,
                     pane_id,
@@ -59,6 +60,9 @@ pub(super) fn observe(tmux: &Tmux) -> Option<Vec<Pane>> {
                     session,
                     workspace_tag,
                     run_session,
+                    adapter,
+                    native,
+                    title,
                 ] = fields.as_slice()
                 else {
                     return None;
@@ -68,6 +72,11 @@ pub(super) fn observe(tmux: &Tmux) -> Option<Vec<Pane>> {
                     pane_id: (*pane_id).to_owned(),
                     pane_pid: pane_pid.parse().unwrap_or_default(),
                     automation_id: (*automation_id).to_owned(),
+                    chat: (!adapter.is_empty() && !native.is_empty()).then(|| v1::AutomationChat {
+                        adapter_id: (*adapter).to_owned(),
+                        native_session_id: (*native).to_owned(),
+                        title: title.chars().filter(|c| !c.is_control()).take(42).collect(),
+                    }),
                     run_number: run_number.parse().ok(),
                     untouched: *pane_count == "1"
                         && match *run_session {
@@ -314,6 +323,7 @@ mod tests {
             error: String::new(),
             check: String::new(),
             interrupted_at: 0,
+            target: None,
         }
     }
 
@@ -323,6 +333,7 @@ mod tests {
             pane_id: "%1".into(),
             pane_pid: 42,
             automation_id: "ci".into(),
+            chat: None,
             run_number: Some(1),
             untouched: true,
         }

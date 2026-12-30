@@ -250,6 +250,7 @@ describe("close reasons", () => {
     "hostKeyNotTrusted",
     "hostKeyMismatch",
     "authFailed",
+    "noKey",
     "connectFailed",
     "exited",
     "closedByClient",

@@ -45,9 +45,11 @@ tag ending in `-ios` or `-ios-internal` uploads iOS, so it requires a fresh buil
 Ordinary tags skip iOS and can leave its build number unchanged. Reuse the exact existing artifact when retrying an upload. iOS
 marketing versions follow the shared version, but installed phones update
 independently through TestFlight. The unsigned simulator workflow proves
-neither signing nor availability to testers. It runs inside `release.yml` only for a
-tag that ships iOS (or by hand), and the TestFlight upload waits for it; the
-desktop draft does not.
+neither signing nor availability to testers. It runs only by hand (the `ios`
+workflow with `testflight` off) and no release waits for it: on a hosted Mac its
+UI flows passed under half the time and took one to two hours. The TestFlight
+upload waits for the native SSH contract, which the TestFlight job runs before it
+builds.
 
 When a host or wire change affects the phone, ship the matching Android and
 iOS apps with the host. Choose a tag that ships iOS and verify its build is
@@ -192,6 +194,11 @@ host.
 Linux dependency downloads retry transient failures three times, use 30-second
 connection/data timeouts, and have a 15-minute step limit. Failed package-index
 updates stop the job rather than continue with incomplete indexes.
+
+The release's Android job reads Gradle's downloaded plugins and libraries from
+a cache that only `main` saves: the nightly `ci-full` run builds the release APK
+with a throwaway key to fill it. A dependency the cache lacks is downloaded, and
+a failed download gets one more try.
 
 Android builds always print Gradle stack traces. CI uses two Gradle workers,
 a 4 GiB heap and 1 GiB metadata budget, and running out of memory ends the

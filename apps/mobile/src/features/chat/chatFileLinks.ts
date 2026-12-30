@@ -22,8 +22,8 @@ export type FileProbe = "pending" | "exists" | "missing";
 /** How many paths one conversation asks the host about, at most. */
 export const MAX_PROBES = 512;
 
-/** How many paths are asked about at once, as on the desktop. */
-export const PROBES_AT_ONCE = 4;
+/** How many paths are asked about at once. Bound the work while overlapping slow round trips. */
+export const PROBES_AT_ONCE = 8;
 
 /** How many times a path is asked about when the host could not say. */
 export const PROBE_ATTEMPTS = 3;

@@ -14,12 +14,12 @@ import type { VoiceRecorder } from "./audioPorts";
 export type { VoiceRecorder } from "./audioPorts";
 export { RECORDING_MIME } from "./audioPorts";
 
-/** Mono 16 kHz AAC at 48 kbps in an `.m4a` container: ~6 KB/s, what the recognizer wants (§2b). */
+/** Mono 16 kHz AAC-LC at 32 kbps in an `.m4a` container uses ~4 KB/s (§2b). */
 export const RECORDING_PRESET: RecordingOptions = {
   extension: ".m4a",
   sampleRate: 16_000,
   numberOfChannels: 1,
-  bitRate: 48_000,
+  bitRate: 32_000,
   android: { outputFormat: "mpeg4", audioEncoder: "aac" },
   ios: { outputFormat: IOSOutputFormat.MPEG4AAC, audioQuality: AudioQuality.MEDIUM },
   web: {},
@@ -65,7 +65,7 @@ export function createExpoRecorder(log?: (line: string) => void): VoiceRecorder 
     await setAudioModeAsync({
       allowsRecording: true,
       playsInSilentMode: true,
-      interruptionMode: "duckOthers",
+      interruptionMode: INTERRUPTION_MODE,
       shouldPlayInBackground: PLAY_IN_BACKGROUND,
       // The loudspeaker remains the phone fallback, while selecting a headset
       // input (`routeToPreferredInput`) moves the play-and-record route to that headset as a pair.
@@ -187,6 +187,14 @@ function restorePlaybackRoute(recorder: AudioRecorder | undefined, bluetoothSele
 }
 
 /**
+ * Voice mode pauses other apps' audio (music, podcasts) instead of ducking it
+ * under the voice: iOS interrupts them when the session activates, Android
+ * asks for transient focus. The audio hold (`audioHold.ts`) keeps the pause
+ * between turns and gives it back when voice mode is left.
+ */
+const INTERRUPTION_MODE = "doNotMix";
+
+/**
  * Android replies may keep playing with the screen off, so the controller
  * decides when they stop rather than expo-audio. iOS has no background audio mode.
  */
@@ -196,7 +204,7 @@ function setPlaybackAudioMode(): Promise<void> {
   return setAudioModeAsync({
     allowsRecording: false,
     playsInSilentMode: true,
-    interruptionMode: "duckOthers",
+    interruptionMode: INTERRUPTION_MODE,
     shouldPlayInBackground: PLAY_IN_BACKGROUND,
     shouldRouteThroughEarpiece: false,
   });

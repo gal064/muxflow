@@ -13,6 +13,7 @@ import type { ChatPane } from "../chatModel";
 import { backgroundTask, FILE, paneFrom, snapshotEvent, state, stepItems, subagent, text, tool } from "../testing";
 import { ChatFileLinks } from "../chatFileLinks";
 import { ChatFilesContext } from "../markdown/ChatMarkdown";
+import { ToolDetailsContext } from "./ToolRow";
 import { ChatView } from "./ChatView";
 
 // The replies' Copy buttons reach the clipboard, which is native.
@@ -127,6 +128,16 @@ afterEach(() => {
 });
 
 describe("steps as one line (mobile-chat-mock.html, S2)", () => {
+  it("asks for a preview only when its tool is expanded", () => {
+    const row = tool("test", { title: "run", detail: "make", detailsKey: "one", hasOutput: true, resultSummary: "ok" });
+    const load = vi.fn(async () => {});
+    const view = render(<ToolDetailsContext.Provider value={load}>{chat(idle([user("q"), row, says("a")]))}</ToolDetailsContext.Provider>);
+    expect(load).not.toHaveBeenCalled();
+    press(byLabel(view, "run make, ok"));
+    expect(load).toHaveBeenCalledWith(row);
+    expect(textOf(view.toJSON())).toContain("Loading details…");
+  });
+
   it("A finished turn is one line saying what was done, and no rows until it is tapped", () => {
     const pane = idle([user("q"), ...stepItems(), says("a")]);
     const view = render(chat(pane));
@@ -574,6 +585,23 @@ describe("opening a row where it is", () => {
       vi.advanceTimersByTime(1_000);
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])("holds a slow result unless the reader jumped to Latest (%s)", (jump) => {
+    const run = { title: "run", detail: "make", resultSummary: "ok" };
+    const page = (row: ChatItem) => chat(idle([user("q"), row, says("a")]));
+    const view = render(page(tool("test", { ...run, detailsKey: "one", hasOutput: true })));
+    const row = byLabel(view, "run make, ok");
+    layOut(cellOf(row), 42);
+    press(row);
+    layOut(cellOf(row), jump ? 180 : 62);
+    act(() => { vi.advanceTimersByTime(2_000); });
+    if (jump) press(byLabel(view, "Jump to latest"));
+    expect(follows(view)).toBe(true);
+    rerender(view, page(tool("test", { ...run, outputPreview: "ok\n".repeat(40) })));
+    layOut(cellOf(byLabel(view, "run make, ok")), 900);
+    expect(follows(view)).toBe(jump);
+    expect(latest(view)).toHaveLength(jump ? 0 : 1);
   });
 
   it("A row that opens a little keeps the reader at the end", () => {

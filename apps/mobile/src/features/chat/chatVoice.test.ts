@@ -4,13 +4,15 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ChatItemKind, ChatTurnState } from "../../protocol/gen/chat_pb";
-import { createChatStore } from "./ChatClient";
+import { create } from "@bufbuild/protobuf";
+
+import { ChatAction, ChatItemKind, ChatTurnState } from "../../protocol/gen/chat_pb";
+import { ChatClient, createChatStore } from "./ChatClient";
 import { applyChatEvent } from "./chatModel";
 import { followChatReplies } from "./followChatReplies";
-import { PANE, paneFrom, snapshotEvent, state, text, truncateEvent } from "./testing";
+import { chatItems, PANE, paneFrom, snapshotEvent, state, text, truncateEvent } from "./testing";
 import { HostError } from "../../protocol/HostConnection";
-import { Operation, VoiceReadiness } from "../../protocol/gen/envelope_pb";
+import { Operation, ResponseSchema, VoiceReadiness, type Response } from "../../protocol/gen/envelope_pb";
 import { VoiceRecorderCoordinator } from "../voice/recorderCoordinator";
 import { FakeConnection, FakeFiles, FakePlayer, FakeRecorder, speechResponse, statusResponse, transcriptResponse } from "../voice/testing";
 import { VoiceController } from "../voice/VoiceController";
@@ -39,7 +41,7 @@ function harness() {
     files,
     appInForeground: () => true,
     tailHoldMs: 0,
-    submit: async (text) => { sent.push(text); },
+    route: () => ({ submit: async (text) => { sent.push(text); } }),
     registerWithHost: false,
     toast: (message) => toasts.push(message),
   });
@@ -306,5 +308,71 @@ describe("reply audio follows the chat timeline", () => {
     h.controller.play(h.reply()!.id);
     expect(h.files.files.get(h.player.loaded!)).toEqual(new TextEncoder().encode("second MP3"));
     h.end();
+  });
+});
+
+describe("a released take in a chat whose screen was left", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  // The chat's routing as useChatVoice gives it: the take holds the chat from release.
+  function leftChat() {
+    const connection = new FakeConnection();
+    connection.answer(Operation.VOICE_STATUS, () => statusResponse(VoiceReadiness.READY));
+    let finishTranscript: (response: Response) => void = () => undefined;
+    connection.answer(Operation.VOICE_TRANSCRIBE, () => new Promise<Response>((resolve) => { finishTranscript = resolve; }));
+    const chats = createChatStore();
+    const client = new ChatClient({ store: chats, getConnection: () => connection, serverIdentity: () => "server-a" });
+    connection.answer(Operation.CHAT, (request) => {
+      const chat = request.chat!;
+      if (chat.action === ChatAction.OPEN) client.onEvent({ ...snapshotEvent(10n, chatItems()), paneId: chat.paneId });
+      return create(ResponseSchema, { ok: true });
+    });
+    const toasts: string[] = [];
+    const controller = new VoiceController({
+      serverIdentity: "server-a",
+      sessionKey: PANE,
+      paneId: PANE,
+      sessionId: "$1",
+      store: createVoiceStore(),
+      getConnection: () => connection.asHostConnection(),
+      recorder: new FakeRecorder(),
+      recorderCoordinator: new VoiceRecorderCoordinator(),
+      player: new FakePlayer(),
+      files: new FakeFiles(),
+      appInForeground: () => true,
+      tailHoldMs: 0,
+      registerWithHost: false,
+      toast: (message) => toasts.push(message),
+      canSubmit: (paneId) => {
+        const status = client.pane(paneId)?.status;
+        return status !== undefined && status !== "gone";
+      },
+      route: () => ({ submit: (said) => client.sendConfirmed(PANE, said), end: client.acquire(PANE) }),
+    });
+    const actions = () => connection.of(Operation.CHAT).map((request) => request.chat!.action);
+    return { connection, client, controller, toasts, actions, finishTranscript: (said: string) => finishTranscript(transcriptResponse(said)) };
+  }
+
+  it("is sent after the screen let go of the chat, which closes only once it has gone", async () => {
+    const t = leftChat();
+    const screen = t.client.acquire(PANE);
+    t.controller.focus();
+    await vi.advanceTimersByTimeAsync(0);
+    t.controller.beginUtterance();
+    await vi.advanceTimersByTimeAsync(0);
+    const take = t.controller.endUtterance();
+    await vi.advanceTimersByTimeAsync(0);
+    // Back: the screen lets go while the take is transcribing.
+    t.controller.blur();
+    screen();
+    expect(t.actions()).toEqual([ChatAction.OPEN]);
+    t.finishTranscript("run the migration");
+    await take;
+    const sends = t.connection.of(Operation.CHAT).filter((request) => request.chat!.action === ChatAction.SEND);
+    expect(sends.map((request) => request.chat!.text)).toEqual(["run the migration"]);
+    expect(t.actions()).toEqual([ChatAction.OPEN, ChatAction.SEND, ChatAction.CLOSE]);
+    expect(t.toasts).toEqual([]);
+    t.controller.dispose();
   });
 });

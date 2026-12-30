@@ -1,6 +1,6 @@
 // Installs the update check once, from wireApp.
 
-import Constants from "expo-constants";
+import { nativeApplicationVersion } from "expo-application";
 import { File, Paths } from "expo-file-system";
 import { startActivityAsync } from "expo-intent-launcher";
 import { AppState, Linking, Platform } from "react-native";
@@ -18,7 +18,10 @@ async function fetchManifest(): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const response = await fetch(MANIFEST_URL, { signal: controller.signal });
+    const response = await fetch(MANIFEST_URL, {
+      headers: { "Cache-Control": "no-cache" },
+      signal: controller.signal,
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();
   } finally {
@@ -26,19 +29,16 @@ async function fetchManifest(): Promise<unknown> {
   }
 }
 
-let started = false;
+let checkNow: (() => Promise<void>) | undefined;
 
 export function startAppUpdateCheck(): void {
   // GitHub publishes Android artifacts; iOS testers update through TestFlight.
-  if (started || Platform.OS === "ios") return;
-  started = true;
+  if (checkNow || Platform.OS === "ios" || !nativeApplicationVersion) return;
   // The installer ends this process, so a finished update is cleaned up here.
   if (downloadedApk().exists) downloadedApk().delete();
-  const runningVersion = Constants.expoConfig?.version;
-  if (!runningVersion) return;
   let previous = AppState.currentState;
-  startUpdateCheck({
-    runningVersion,
+  checkNow = startUpdateCheck({
+    runningVersion: nativeApplicationVersion,
     runningIsRc: process.env.EXPO_PUBLIC_MUXFLOW_RC === "true",
     fetchManifest,
     now: () => Date.now(),
@@ -50,6 +50,11 @@ export function startAppUpdateCheck(): void {
     },
     log,
   });
+}
+
+export function checkAppUpdate(): void {
+  if (checkNow) void checkNow();
+  else updateStore.setState({ checkStatus: "failed" });
 }
 
 export { updateStore, type AvailableUpdate } from "./updateCheck";

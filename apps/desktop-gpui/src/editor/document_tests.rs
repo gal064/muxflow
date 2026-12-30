@@ -399,6 +399,25 @@ fn a_failed_save_says_why_and_a_flush_tries_once_more(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_flush_waits_for_edits_made_while_its_write_is_in_flight(cx: &mut TestAppContext) {
+    let fixture = open(cx, true);
+    fixture.read(0, text("a", "1"), cx);
+    fixture.edit("ab", cx);
+    let flushed = fixture.flush(cx);
+    fixture.edit("abc", cx);
+    fixture.write(0, Ok("2".into()), cx);
+    settle(cx);
+    assert_eq!(*flushed.borrow(), None, "only the earlier edit was saved");
+    assert_eq!(fixture.writes(), 2);
+    assert_eq!(fixture.host.writes.borrow()[1].base, "2");
+    assert_eq!(fixture.host.writes.borrow()[1].content, "abc");
+    fixture.write(1, Err("disk full".into()), cx);
+    saved_after_debounce(cx);
+    assert_eq!(*flushed.borrow(), Some(Err("disk full".into())));
+    assert_eq!(fixture.writes(), 2, "no debounce retry after the flush");
+}
+
+#[gpui_kit::test]
 fn a_pending_save_is_written_when_flushed_before_its_debounce(cx: &mut TestAppContext) {
     let fixture = open(cx, true);
     fixture.read(0, text("a", "1"), cx);
@@ -627,6 +646,18 @@ fn a_save_that_failed_while_disconnected_is_tried_again_on_reconnect(cx: &mut Te
     assert_eq!(fixture.state(cx), Some(SaveState::Saved));
 }
 
+fn flush_all(cx: &mut TestAppContext) -> Rc<RefCell<Option<Result<(), String>>>> {
+    let out = Rc::new(RefCell::new(None));
+    let sink = out.clone();
+    cx.update(|cx| {
+        let flush = crate::editor::flush_all(cx);
+        cx.spawn(async move |_| *sink.borrow_mut() = Some(flush.await))
+            .detach();
+    });
+    cx.run_until_parked();
+    out
+}
+
 /// Port of `editorFlushRegistry.test.ts`: the close barrier waits for every
 /// editor's save, including one whose tab already left, and fails when one
 /// does not save.
@@ -644,14 +675,7 @@ fn flushing_every_editor_waits_for_each_save_and_fails_if_one_does(cx: &mut Test
             vec![first.document.clone(), second.document.clone()];
     });
     assert!(cx.update(|cx| crate::editor::owes_save(cx)));
-    let out = Rc::new(RefCell::new(None));
-    let sink = out.clone();
-    cx.update(|cx| {
-        let flush = crate::editor::flush_all(cx);
-        cx.spawn(async move |_| *sink.borrow_mut() = Some(flush.await))
-            .detach();
-    });
-    cx.run_until_parked();
+    let out = flush_all(cx);
     assert_eq!((first.writes(), second.writes()), (1, 1));
     first.write(0, Ok("2".into()), cx);
     settle(cx);
@@ -662,6 +686,102 @@ fn flushing_every_editor_waits_for_each_save_and_fails_if_one_does(cx: &mut Test
         *out.borrow(),
         Some(Err("One or more editor files could not be saved.".into()))
     );
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<crate::editor::Editors>().retiring,
+            [second.document]
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_pending_reread_cannot_replace_a_failed_retired_draft(cx: &mut TestAppContext) {
+    let fixture = open(cx, true);
+    fixture.read(0, text("old", "1"), cx);
+    fixture.notice(
+        FileNotice::Changed {
+            generation: "2".into(),
+            operation_id: None,
+        },
+        cx,
+    );
+    fixture.edit("draft", cx);
+    fixture.document.update(cx, |doc, _| doc.retire());
+    let flush = fixture.flush(cx);
+    fixture.write(0, Err("stale".into()), cx);
+    fixture.read(1, text("disk", "2"), cx);
+    assert!(fixture.read_cancelled(1));
+    assert_eq!(*flush.borrow(), Some(Err("stale".into())));
+    assert_eq!(fixture.text(cx), "draft");
+}
+
+#[gpui_kit::test]
+fn quit_can_rescue_a_draft_when_the_original_server_is_gone(cx: &mut TestAppContext) {
+    let fixture = open(cx, true);
+    fixture.read(0, text("old\r\n", "1"), cx);
+    fixture.edit("my draft\n", cx);
+    fixture.reconnect(None, cx);
+    cx.update(|cx| {
+        cx.set_global(crate::editor::Editors::default());
+        cx.global_mut::<crate::editor::Editors>()
+            .retiring
+            .push(fixture.document.clone());
+    });
+    let try_quit = |cx: &mut TestAppContext| {
+        cx.update(crate::editor::quit);
+        cx.run_until_parked();
+        settle(cx);
+        assert!(cx.did_prompt_for_new_path());
+        let mut tab = crate::workspaces::model::fixtures::tab("tab", "$1", 0);
+        tab.resource = "/repo/a.rs".into();
+        assert!(cx.read(|cx| crate::editor::tabs_owe_save(std::slice::from_ref(&tab), cx)));
+        tab.server_identity = "replacement".into();
+        assert!(!cx.read(|cx| crate::editor::tabs_owe_save(&[tab], cx)));
+    };
+    try_quit(cx);
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert!(cx.read(crate::editor::owes_save));
+    let directory = tempfile::tempdir().unwrap();
+    let copy = directory.path().join("draft");
+    std::fs::write(&copy, "existing").unwrap();
+    try_quit(cx);
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    assert!(cx.read(crate::editor::owes_save));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "existing");
+    let path = directory.path().join("rescued");
+    try_quit(cx);
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "my draft\r\n");
+    assert!(!cx.read(crate::editor::owes_save));
+    assert_eq!(fixture.state(cx), Some(SaveState::LocalCopy));
+    fixture.edit("next", cx);
+    assert_eq!(fixture.state(cx), Some(SaveState::Dirty));
+}
+
+#[gpui_kit::test]
+fn closing_rechecks_a_buffer_edited_while_another_is_saving(cx: &mut TestAppContext) {
+    let first = open(cx, true);
+    first.read(0, text("a", "1"), cx);
+    let second = open(cx, true);
+    second.read(0, text("b", "1"), cx);
+    second.edit("bc", cx);
+    cx.update(|cx| {
+        cx.set_global(crate::editor::Editors::default());
+        cx.global_mut::<crate::editor::Editors>().retiring =
+            vec![first.document.clone(), second.document.clone()];
+    });
+    let out = flush_all(cx);
+    first.edit("late edit", cx);
+    second.write(0, Ok("2".into()), cx);
+    settle(cx);
+    assert_eq!(*out.borrow(), None);
+    assert_eq!(first.writes(), 1);
+    first.write(0, Ok("2".into()), cx);
+    settle(cx);
+    assert_eq!(*out.borrow(), Some(Ok(())));
 }
 
 #[gpui_kit::test]

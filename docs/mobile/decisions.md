@@ -952,7 +952,7 @@ decisions stand; what follows is what the app side fixed on top of them.
   modules and the tests use in-memory fakes (`testing.ts`).
 - **Pre-warm** = `voiceStatus(op, warm: true)` on every screen focus and
   after a reconnect while focused. Nothing on press-in.
-- **Recording preset** mono 16 kHz AAC 48 kbps `.m4a` (`RECORDING_PRESET`),
+- **Recording preset** mono 16 kHz AAC-LC 32 kbps `.m4a` (`RECORDING_PRESET`),
   `audioMime: "audio/mp4"`; `prepareToRecordAsync` on focus and again right
   after each stop, so press-in is `record()` alone.
 - **Refusal copy** lives in `voiceErrors.ts`; codes that change readiness
@@ -1518,8 +1518,8 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   phone's "audio pending" state are gone. The Edge-only `VoiceProvider` enum
   and the `provider` / `voice` fields are removed.
 - **Five-minute takes.** The host accepts 300 s (`MAX_AUDIO_MILLIS`); the
-  recognizer takes it in one pass (~6 s, ~320 MB peak), and a 48 kbps take is
-  ~1.8 MB, inside `MAX_AUDIO_BYTES`. The phone sends at 295 s and waits up to
+  recognizer takes it in one pass (~6 s, ~320 MB peak), and a 32 kbps take is
+  ~1.2 MB, inside `MAX_AUDIO_BYTES`. The phone sends at 295 s and waits up to
   120 s for the transcript.
 - **Protocol major 6.** A new phone with a released host would record five
   minutes and have anything past two refused, so the pairing misbehaves and
@@ -1528,3 +1528,54 @@ plain-terminal or desktop claim to an older phone’s dimensions.
   recognizer runtime they are installed on the host by uv at run time and
   never linked into or shipped with Muxflow. The voice is CC-BY-NC-SA-4.0,
   credited in `docs/third-party.md`.
+
+## Voice replies are levelled to music loudness (2026-12-21)
+
+- **Replies are levelled to -14 LUFS.** Piper only peak-normalizes each
+  sentence, which left a reply at -16 to -19 LUFS (about -19 as the phone
+  decoded it). The phone plays it on the media volume, the same as music, and
+  streaming services play music at about -14 LUFS, so a reply was quieter than
+  music at the same volume. The target applies before the 16 kbps MP3 encode,
+  whose low-pass takes about 1 LU more: decoded replies measure -14.5 to -16.
+- **The sidecar levels before it encodes** (`level_speech` in `sidecar.py`):
+  BS.1770 gated loudness with K-weighting, then a look-ahead peak limiter
+  (5 ms ramp, 50 ms hold) with its ceiling at -1 dBFS for the MP3 encode.
+  Limiting takes back part of the gain, so the gain is found by secant steps;
+  Piper's speech needs about 8 dB, and the gain is capped at 12 dB. The search
+  stops once a step gains less than 0.25 dB per dB, so a reply of a word or two
+  is not squashed for nothing. Even so, multi-sentence replies get 8 to 11 dB of
+  peak limiting, so a louder target needs a listen first. No new wheel: numpy already came with the voice runtime, and the
+  sidecar now pins it (`NUMPY_PIN`).
+- **Not on the phone.** Raising the player's volume cannot go above full
+  scale, and the voice is the same for every reply, so the host owns it.
+
+## Voice mode can fill the screen (2026-12-21)
+
+Mock: `docs/design/mobile-driving-voice-mock.html` (the options it replaced:
+`mobile-driving-voice-options-mock.html`). Phone only.
+
+- **One toggle, the same pane.** A button beside Keyboard in the talk pane's
+  controls row makes the pane fill the screen, and the same button, now
+  Minimize, puts it back. Controls and gestures are unchanged; the hold
+  surface is only bigger. A strip over it shows the newest reply's player and,
+  while the agent works, "Working" with the time since this phone saw the turn
+  start. An agent waiting on a question or permission says "Waiting for you ·
+  minimize to answer", because the card or prompt it waits on is under full
+  screen.
+- **Drawn over the screen, not in its place.** The full-screen pane is an
+  absolute overlay in the screen's root, and a spacer keeps the pane's old
+  height in the layout. The terminal under it keeps its size, so tmux is not
+  resized on every toggle. `SafeAreaView` pads it natively for the system bars
+  it covers, which differ between the terminal (its root is under the status
+  bar) and the chat (its view starts below it).
+- **State.** Full screen belongs to the screen: leaving voice mode, closing
+  the screen or the pane going ends it, Android's Back minimizes it, and it
+  keeps the screen awake. TalkBack can still reach the screen under it
+  (`accessibilityViewIsModal` is iOS only).
+  The toggle is off while a finger holds the surface, because the surface is
+  drawn again in its new place and a hold whose surface went is never let go;
+  a locked take carries over. With Stop in the row, the word "Speed" is
+  dropped to make room; the speed button stays. A row that still does not fit
+  (Send now on a 360 dp phone, a large font) wraps its last buttons to a second
+  line instead of cutting them off. On a narrow phone that can make the
+  terminal's pane taller while Stop shows; a reachable Keyboard is worth it.

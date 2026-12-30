@@ -38,6 +38,7 @@ export default function AgentsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [actionsFor, setActionsFor] = useState<Agent | null>(null);
   const [snoozeFor, setSnoozeFor] = useState<SnoozeTarget | null>(null);
+  useFocusEffect(useCallback(() => historyClient.watch("agents"), []));
   const historyEntries = useStore(historyStore, (s) => s.entries);
   const woke = useMemo(() => (connected ? wokeEntries(historyEntries) : []), [connected, historyEntries]);
   const { busyKey: wokeBusyKey, open: resume } = useResumeSession();

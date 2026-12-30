@@ -41,9 +41,16 @@ pub(super) async fn handle(
             .diff(&git_request, Some(Arc::clone(&cancellation)))
             .await
         {
-            Ok((diff, status)) => git_response(&operation_id, |v| {
+            Ok((mut diff, status)) => git_response(&operation_id, |v| {
+                if git_request.compact {
+                    diff.old_content.clear();
+                    diff.new_content.clear();
+                    diff.old_content_ref = None;
+                    diff.new_content_ref = None;
+                } else {
+                    v.status = Some(status);
+                }
                 v.diff = Some(diff);
-                v.status = Some(status);
             }),
             Err(error) => git_error(operation, &error),
         },
@@ -128,7 +135,12 @@ pub(super) async fn handle(
             .branch_summary(&git_request, Some(Arc::clone(&cancellation)))
             .await
         {
-            Ok(summary) => git_response(&operation_id, |v| v.branch_summary = Some(summary)),
+            Ok(mut summary) => git_response(&operation_id, |v| {
+                if git_request.compact {
+                    summary.files.clear();
+                }
+                v.branch_summary = Some(summary);
+            }),
             Err(error) => git_error(operation, &error),
         },
         v1::Operation::GitBranches => match context
@@ -136,7 +148,12 @@ pub(super) async fn handle(
             .branches(&git_request, Some(Arc::clone(&cancellation)))
             .await
         {
-            Ok(branches) => git_response(&operation_id, |v| v.branches = Some(branches)),
+            Ok(mut branches) => git_response(&operation_id, |v| {
+                if git_request.compact {
+                    branches.branches.clear();
+                }
+                v.branches = Some(branches);
+            }),
             Err(error) => git_error(operation, &error),
         },
         v1::Operation::GitCheckout => match context

@@ -121,7 +121,9 @@ Facts about the host side the engineer must not re-derive (read
   the desktop asks the host to deflate its side of the connection
   (`ClientHello.accept_stream_compression`). The phone reproduces the
   keepalive (15 s, 3 misses) and the connect timeout through sshj settings,
-  and still asks sshj for compression.
+  and still asks sshj for compression. Both phone platforms also request
+  host DEFLATE on control connections. The plain ServerHello selects the
+  decoder for subsequent bytes, including any in the same transport read.
 - The helper must already be installed by the desktop. The phone does not
   install it.
 - The executable stays at `$HOME/.local/bin/muxflow-host`. Its one production
@@ -304,8 +306,9 @@ export interface MuxflowSsh {
      authenticated the phone by its tailnet identity and accepts it, so no
      key on the phone is required (Termux-style `ssh host` just works). A
      regular sshd answers `none` with its accepted methods and sshj moves on
-     to `publickey` with the stored key, if any. Failure → close with
-     reason `"authFailed"`. Tailscale check mode delivers its sign-in URL as
+     to `publickey` with the stored key, if any. If authentication fails,
+     close with `"noKey"` when the phone has no key or `"authFailed"` when
+     it has one. Tailscale check mode delivers its sign-in URL as
      an auth banner and holds the login open until approved; v1 does not
      surface the banner.
   4. Opens a session, **does not** request a PTY, runs `exec(command)`.
@@ -315,7 +318,7 @@ export interface MuxflowSsh {
   6. On command exit or transport failure, emits `closed` with the exit code
      (127 means the helper is missing — §12 maps this to a user message)
      and a reason string from the set
-     `hostKeyNotTrusted | hostKeyMismatch | authFailed | connectFailed | exited | closedByClient | networkLost`.
+     `hostKeyNotTrusted | hostKeyMismatch | authFailed | noKey | connectFailed | exited | closedByClient | networkLost`.
 - `write` writes the bytes to the channel's stdin and flushes. The
   TypeScript side serialises writes (one in flight at a time, queued).
 - `close` closes stdin, then the channel, then the client. Idempotent.
@@ -410,7 +413,7 @@ not tapped Disconnect, reconnect at once the first time (n = 0), then wait
 `min(2^n, 30)` seconds (n = 1,2,…) before each next try. Reset n to 0 after
 a connection has been `connected` for 60 s.
 A handshake that gets no ServerHello or Subscribe response within 20 s is
-treated like `exited`. After any `closed` with reason `authFailed`,
+treated like `exited`. After any `closed` with reason `authFailed`, `noKey`,
 `hostKeyMismatch`, `hostKeyNotTrusted`, or exit code 127, go to `failed`
 and do not retry.
 
@@ -499,7 +502,7 @@ Event handling by `HostEvent.kind`:
 | `TERMINAL_OUTPUT` | deliver to that terminal as **output**. Charge credit. |
 | `TERMINAL_EXIT` | `event.scope` is a **session id** (`"$N"`): the host's only emitter is `service.rs::reconcile_terminal_clients_locked`, when that session's control client failed. Mark every open terminal of that session as exited; show the banner in §9.5. |
 | `TERMINAL_FLOW_PAUSED`, `TERMINAL_FLOW_STALLED` | ignore in v1 (the host recovers by itself; a stalled pane shows nothing until re-attached). |
-| `TERMINAL_RESNAPSHOT_REQUIRED` | send `OPERATION_REQUEST_TERMINAL_SEED` for the pane in `event.scope` (§7.5). |
+| `TERMINAL_RESNAPSHOT_REQUIRED` | send `OPERATION_REQUEST_TERMINAL_SEED` only if the pane in `event.scope` is focused (§7.5). |
 | `PANE_RESOURCE` | if `paneResource.requiresSeed` and that pane is `focusedPaneId` → send `OPERATION_REQUEST_TERMINAL_SEED`. Otherwise ignore. Charge credit (§7.7): the host charges the recovery bytes a visibility change admits on this event. Note that `REQUEST_TERMINAL_SEED` is itself a reveal (`terminal.rs::request_seed_for_render` forces the pane visible), which is why §7.6 step 4 clears `focusedPaneId` before hiding. |
 | `TERMINAL_SEED_DIAGNOSTIC` | log `event.detail`. |
 | `AGENT_STATE` | apply `event.agent` (§8.2), run the notification decision (§13). |
@@ -516,7 +519,7 @@ reconnect.
 All requests are `Envelope{ requestId, request: {...} }`. The client keeps a
 map `requestId → { resolve, reject, timeoutHandle }`; a `response` frame
 with a matching id settles it. Timeout is 20 s for everything except file
-streams (60 s). A missed deadline fails only its request; the lane is torn
+streams (60 s of inactivity, renewed on the matching header and advancing chunks). A missed deadline fails only its request; the lane is torn
 down (and §7.2 reconnects) only after three unanswered requests in a row
 *and* 15 s without any answer — a slow link answers late, a stalled lane
 never (desktop `connection.rs`, `docs/bugs/slow-link.md`). A `stale_topology`
@@ -615,7 +618,9 @@ For one pane displayed on the Terminal screen (§9.5):
    foreground. The host emits a `TERMINAL_RESNAPSHOT_REQUIRED` or a new seed;
    handle as §7.4.
 7. On unmount or app inactivity, send `YIELD_TERMINAL_SIZING` so tmux ignores
-   the phone's selected sizing client while the connection stays attached.
+   the phone's selected sizing client. Android clears focus and hides the
+   terminal while backgrounded, leaving notifications connected. Returning
+   to the foreground restores focus and runs step 1.
    The laptop takes the size on its next
    interaction (D6). While mounted, an input sent when the topology shows the
    pane's window at another size than the one last sent re-sends that size
@@ -913,8 +918,8 @@ failed) which opens the Connection sheet (§9.8). Settings opens the phone's
   agent sits at the bottom of `Idle` whatever its retained lifecycle. A
   timer re-renders the list exactly when the next Recent row ages out
   (`useRecentIdleClock`, ported). Heading: a 12 dp state mark (red dot for
-  Blocked, the Working spinner in `--chrome-dim` — one dp larger, as the
-  row badge's spinner is — nothing for Recent/Idle)
+  Blocked, nothing for Working/Recent/Idle — every Working row already
+  spins)
   centred in a slot the width of the avatar column, so the label — 13 sp
   `--chrome-dim` 600 — aligns with the row titles, and the row count in mono
   `--chrome-dim` at the right edge, on the label's baseline. A heading
@@ -962,8 +967,7 @@ failed) which opens the Connection sheet (§9.8). Settings opens the phone's
     1.5 dp ring of `--chrome-bg` surrounds it; on `--chrome-raised` that
     ring is near-invisible, the overhang is what separates badge from mark):
     - `blocked` → 10 dp `--danger` dot
-    - `working` → 11 dp spinner (`ui/Spinner.tsx`, the one implementation the
-      heading uses too): an SVG track of `--chrome-ink` at the desktop's
+    - `working` → 11 dp spinner (`ui/Spinner.tsx`, the one implementation): an SVG track of `--chrome-ink` at the desktop's
       35 %, 1.25/12 of the box wide, under a heavier arc of full ink — 1/6
       of the box wide, the desktop `.spinner`'s 1.5 px on 9 px — covering
       0.3 of a turn with round caps and resting at 12 o'clock, so a still
@@ -1122,7 +1126,9 @@ new process up and it appears on the Agents tab.
 > commands and skills (CHAT_ACTION_TERMINAL_COMMANDS), + attaches files whose
 > paths are typed after the text, the mic taps into voice mode and holds to
 > dictate, and Stop sends Esc. Voice mode replaces the composer with the talk
-> pane, as in a chat (§9.11 is gone). `?voice=1` opens in voice mode. The
+> pane, as in a chat (§9.11 is gone), and its full-screen toggle fills the
+> screen with it (decisions.md, "Voice mode can fill the screen"). `?voice=1`
+> opens in voice mode. The
 > layout below is the earlier one and is kept for the chips and the terminal
 > area, which are unchanged.
 
@@ -1280,7 +1286,8 @@ browser's active root.
 
 Acceptance: a 200 KB Markdown plan renders with headings, lists, code
 blocks, tables and task-list checkboxes; links to `http(s)` open in the
-system browser; relative links do nothing.
+system browser; a relative link to a file opens it in a new viewer, and Back
+returns to the document.
 
 ### 9.8 Connection sheet (bottom sheet, opened from the connection dot or "Details")
 
@@ -1562,7 +1569,9 @@ Inlines `marked` and `DOMPurify`. Exposes `{ t: "render", source }` → runs
 `renderSafeMarkdown(source)` from `@muxflow/markdown`, including its
 `SAFE_LINK_URL` and `SAFE_EMBEDDED_IMAGE` rules, and sets `innerHTML`.
 Link clicks are intercepted and posted as `{ t: "link", href }`; RN opens
-`http(s)` and `mailto` with `Linking.openURL` and ignores everything else.
+`http(s)` and `mailto` with `Linking.openURL`, opens a relative file path
+resolved against the document (as its images are) in a new file viewer, and
+ignores everything else.
 Styles: body 16 px Roboto on `chromeBg` with `ink`; headings `inkStrong`;
 code `JetBrains Mono` 13 px on `chromeRaised`; tables with `chromeBorder`
 hairlines and horizontal scroll; max width 100 %.
@@ -1601,9 +1610,11 @@ the same SSH session and handshakes it as a bulk lane
   (a reconnect of the control lane changes the epoch, so the bulk lane is
   re-dialled with the new binding).
 
-The phone caps what it will read: if `header.totalBytes > 2 * 1024 * 1024`,
-do not read the body — treat it as `TOO_LARGE` locally (still consume
-frames until the response arrives so the request id settles).
+The phone requests 64 KiB chunks and a 2 MiB text limit. The host sends
+classification and metadata alone above the viewer's limits. Images and
+PDFs allow 25 MiB, reduced to 8 MiB for Markdown images. The page requests
+nearby images one at a time. Leaving a file or directory cancels pending
+reads. The client checks limits again before displaying any body.
 
 ### 11.2 Active root
 
@@ -1622,6 +1633,7 @@ when an `ACTIVE_ROOT` event arrives for that pane.
 | --- | --- | --- |
 | Host unreachable | ssh `closed` reason `connectFailed` | strip: `"Couldn't reach {host}:{port}."`; auto-retry per §7.2 |
 | Auth rejected | `authFailed` | full-screen on `/home`: `"{host} rejected this phone's SSH login. Over Tailscale SSH, check the tailnet's SSH policy; otherwise add the key under Your SSH key to ~/.ssh/authorized_keys on the host."` button `"Your SSH key"` |
+| No SSH key on this phone | `noKey` | Full screen on `/home` with `"This phone has no SSH key. Tailscale SSH doesn't need one — check your tailnet's SSH policy. For direct SSH, generate a key and append the public key to ~/.ssh/authorized_keys on the host."` and a `"Your SSH key"` button |
 | Helper missing | `closed` with `exitCode === 127` | full-screen: `"muxflow-host isn't installed on this host. Install it from the Muxflow desktop app (Settings → Connection)."` |
 | Helper prints a usage error / other exit | `exitCode` non-zero, not 127 | strip with the first stderr line; retry per §7.2 |
 | Helper incompatible | §7.3 checks | full-screen with the §7.3 message; button `"Reconnect now"` |

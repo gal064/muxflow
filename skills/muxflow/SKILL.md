@@ -22,8 +22,8 @@ jq '.agents[] | {adapter_id, native_session_id, lifecycle, pane: .route.pane_id,
 ```
 
 Then check the pane's mode. `tmux show-options -pqv -t <pane> @muxflow-chat` is
-empty for a terminal pane and names the adapter for a chat pane. pi and OpenCode
-always run in a terminal pane.
+empty for a terminal pane and names the adapter for a chat pane. pi
+always runs in a terminal pane.
 
 Any other CLI agent is not in `agents.json`. It is an ordinary terminal pane:
 find it with `tmux list-panes -a -F '#{pane_id} #{pane_current_command} #{pane_title}'`,
@@ -47,7 +47,11 @@ mean the task is done.
 
 ## Start an agent
 
-Pass the task on the command line. In chat mode it is sent as the first message,
+For OpenCode in Chat mode, start bare `opencode`. Once the pane's
+`@muxflow-chat` reads `opencode`, send the task through the helper below.
+Using `--prompt` keeps OpenCode in the terminal.
+
+For the other agents, pass the task on the command line. In chat mode it is sent as the first message,
 and the terminal session it replaces may have begun on it too, so keep a
 task that has side effects safe to start twice.
 
@@ -77,12 +81,12 @@ tmux new-window -d -P -F '#{pane_id}' -n <name> -c <cwd> "claude --resume <id>" 
 
 ## Message an agent
 
-**Terminal pane** (pi, OpenCode, and any agent in Terminal mode): `tmux send-keys -t <pane> -l 'MESSAGE'`, then
+**Terminal pane** (pi and any agent in Terminal mode): `tmux send-keys -t <pane> -l 'MESSAGE'`, then
 `tmux send-keys -t <pane> Enter`. Wait 5 seconds, capture the pane, and confirm
 it was submitted.
 
 **Chat pane:** the pane shows "Muxflow chat session". Anything typed into it is
-discarded. Send through the helper, which works for Claude Code and Codex:
+discarded. Send through the helper, which works for Claude Code, Codex, and OpenCode.
 
 ```sh
 muxflow-host chat send <pane> 'MESSAGE'    # or pass - and pipe the message in
@@ -93,10 +97,30 @@ It returns once the message is accepted. Read the reply from the transcript.
 Never connect to the pane's `@muxflow-chat-socket` yourself: a new connection
 takes the agent over from Muxflow.
 
+## Answer an agent's question
+
+An agent that asks a question or asks for permission stops until it gets an
+answer (`lifecycle` 2). A message sent to it meanwhile waits behind the
+question, and `chat send` warns when it does. In a chat pane, answer through
+the helper instead:
+
+```sh
+muxflow-host chat pending <pane>    # the question as JSON, or null
+muxflow-host chat answer <pane> <request_id> '[{"question_id":"0","option_ids":["1"]},{"question_id":"1","other_text":"In your own words"}]'
+muxflow-host chat answer <pane> <request_id> --skip
+```
+
+Take the `request_id`, question ids and option ids from `pending`, and answer
+every question once. Give each one an option, or `other_text` when
+`allow_other` is true. When `multi_select` is true, give it several options,
+and text too if you like. Pass `-` to pipe the answers in. When the agent asks
+again, run `pending` again. `--skip` declines a question and denies a
+permission request. The helper never allows a permission request: leave that
+to the user.
+
 ## Automations
 
-An automation is a cron schedule that opens a new tab in the `automation` tmux
-session and runs an agent with a prompt. Create one by editing
+An automation runs on a cron schedule. Create one by editing
 `automations.json` in the state directory. There is no CLI. The helper picks up
 changes within 15 seconds. Keep any entries already in the file.
 
@@ -117,19 +141,26 @@ changes within 15 seconds. Keep any entries already in the file.
 ```
 
 - `id` must match `[a-z0-9-]{1,64}` and be unique. `agent` is `claude`, `codex`,
-  or `custom` (custom also needs `command`; the prompt is added as its last
+  `existing` or `custom` (custom also needs `command`; the prompt is added as its last
   argument). For pi, use `"agent": "custom", "command": "pi"`; for OpenCode,
   `"agent": "custom", "command": "opencode --auto --prompt"`.
+- For `"agent": "existing"`, copy `adapter_id` and `native_session_id` from a live chat
+  into `adapterId` and `nativeSessionId`. A closed chat fails. Only checks need `cwd`.
+- Optional `maxRuns` caps attempts (1 for once), including manual runs, passed checks
+  and failures. Skipped runs don't count. Clear completed removes jobs at their limit.
 - Optional fields: `enabled` (default true), `keepTabs` (1–50, default 5),
   `maxRuntimeMinutes` (5–1440, default 120), `script` and
   `scriptTimeoutMinutes` (default 10, below `maxRuntimeMinutes`).
 - `script` is a one-line shell command run in the tab before the agent. Exit 0
-  ends the run as `passed` and no agent starts; any other status, or the
-  timeout, starts the agent with the end of the output after the prompt. With
+  ends the run as `passed`. Failure or timeout sends the prompt and output
+  tail to the existing chat or starts a new agent with that message. With
   a script, `prompt` may be empty: a failed check then marks the run `failed`.
   Use one to skip runs with nothing to do, or for a job that needs no agent.
 - Cron has five fields in the host's local time. There are no `@hourly` macros.
-- Runs are unattended: Claude in auto mode, Codex with `--approve-for-me`.
+  Cron has no year, so a job pinned to dates (`0 9 23 12 *`) runs again next
+  year. For a one-time or date-bound job, set `maxRuns` to the number of runs
+  it should make.
+- New agents run unattended: Claude in auto mode, Codex with `--approve-for-me`.
   Without a script, write the prompt so that a run with nothing to do stops.
 - Run history and errors in the file are in `automations/runs.json`. Check it
   after you edit.

@@ -70,6 +70,7 @@ pub(super) enum Agent {
     Claude,
     Codex,
     Custom,
+    Existing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +81,9 @@ pub(super) struct Definition {
     pub schedule: Schedule,
     pub cwd: String,
     pub agent: Agent,
+    pub adapter_id: String,
+    pub native_session_id: String,
+    pub max_runs: Option<u32>,
     pub command: String,
     /// Empty only when there is a script: a failed check then ends the run.
     pub prompt: String,
@@ -90,6 +94,13 @@ pub(super) struct Definition {
     pub max_runtime_minutes: u32,
 }
 
+impl Definition {
+    pub(super) fn target(&self) -> Option<(String, String)> {
+        (self.agent == Agent::Existing)
+            .then(|| (self.adapter_id.clone(), self.native_session_id.clone()))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawDefinition {
@@ -98,8 +109,14 @@ struct RawDefinition {
     #[serde(default = "enabled_by_default")]
     enabled: bool,
     schedule: String,
+    #[serde(default)]
     cwd: String,
     agent: String,
+    #[serde(default)]
+    adapter_id: String,
+    #[serde(default)]
+    native_session_id: String,
+    max_runs: Option<u32>,
     #[serde(default)]
     command: String,
     #[serde(default)]
@@ -288,16 +305,31 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
         ));
     }
     let schedule = cron::parse(&raw.schedule, this_year)?;
-    if !(raw.cwd.starts_with('/') || raw.cwd == "~" || raw.cwd.starts_with("~/")) {
+    let direct = raw.agent == "existing" && raw.script.trim().is_empty();
+    if !direct && !(raw.cwd.starts_with('/') || raw.cwd == "~" || raw.cwd.starts_with("~/")) {
         return Err("cwd must be an absolute path or start with ~/".into());
     }
+    if raw.max_runs == Some(0) {
+        return Err("maxRuns must be a positive integer".into());
+    }
     let agent = match raw.agent.as_str() {
+        "existing" => {
+            if !matches!(
+                raw.adapter_id.as_str(),
+                "claude-code" | "codex" | "opencode"
+            ) || raw.native_session_id.trim().is_empty()
+                || raw.native_session_id.chars().any(char::is_control)
+            {
+                return Err("Choose a chat session (adapterId and nativeSessionId).".into());
+            }
+            Agent::Existing
+        }
         "claude" => Agent::Claude,
         "codex" => Agent::Codex,
         "custom" => Agent::Custom,
         other => {
             return Err(format!(
-                "agent must be claude, codex or custom, not {other:?}"
+                "agent must be claude, codex, existing or custom, not {other:?}"
             ));
         }
     };
@@ -322,11 +354,11 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
         return Err("scriptTimeoutMinutes must be 1 to 1440".into());
     }
     let keep_tabs = raw.keep_tabs.unwrap_or(5);
-    if !(1..=50).contains(&keep_tabs) {
+    if !direct && !(1..=50).contains(&keep_tabs) {
         return Err("keepTabs must be 1 to 50".into());
     }
     let max_runtime_minutes = raw.max_runtime_minutes.unwrap_or(120);
-    if !(5..=1440).contains(&max_runtime_minutes) {
+    if !direct && !(5..=1440).contains(&max_runtime_minutes) {
         return Err("maxRuntimeMinutes must be 5 to 1440".into());
     }
     // A check past the overlap limit would no longer hold off the next run.
@@ -342,6 +374,9 @@ pub(super) fn definition(entry: &serde_json::Value, this_year: i32) -> Result<De
         schedule,
         cwd: raw.cwd,
         agent,
+        adapter_id: raw.adapter_id,
+        native_session_id: raw.native_session_id,
+        max_runs: raw.max_runs,
         command: if agent == Agent::Custom {
             raw.command.trim().to_owned()
         } else {
@@ -370,6 +405,7 @@ pub(super) enum Status {
     Working,
     NeedsAttention,
     Done,
+    Sent,
     Closed,
     Failed,
     Skipped,
@@ -379,7 +415,7 @@ impl Status {
     pub(super) fn is_final(self) -> bool {
         matches!(
             self,
-            Self::Passed | Self::Done | Self::Closed | Self::Failed | Self::Skipped
+            Self::Passed | Self::Sent | Self::Done | Self::Closed | Self::Failed | Self::Skipped
         )
     }
 }
@@ -413,6 +449,9 @@ pub(super) struct Run {
     /// When the helper sent a timed-out check its Ctrl-C; 0 if it has not.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub interrupted_at: i64,
+    /// Keep check output from being redirected by an edit while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<(String, String)>,
 }
 
 fn is_zero(value: &i64) -> bool {
@@ -422,6 +461,9 @@ fn is_zero(value: &i64) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AutomationRuns {
+    /// Started attempts, independent of compacted history and skipped minutes.
+    #[serde(default)]
+    pub run_count: u32,
     #[serde(default)]
     pub definition_error: String,
     #[serde(default)]
@@ -449,13 +491,14 @@ impl Default for RunsFile {
 }
 
 impl RunsFile {
-    /// History is the helper's own; an unreadable file starts over rather than
-    /// stopping automations.
-    pub(super) fn load(path: &Path) -> Self {
-        crate::service::snapshot::load_sidecar::<Self>(path, "automation runs")
-            .ok()
-            .filter(|file| file.version == RUNS_VERSION)
-            .unwrap_or_default()
+    /// A missing file is new history. Never reset spent limits on a read error.
+    pub(super) fn load(path: &Path) -> anyhow::Result<Self> {
+        let runs = crate::service::snapshot::load_sidecar::<Self>(path, "automation runs")?;
+        anyhow::ensure!(
+            runs.version == RUNS_VERSION,
+            "unsupported run history version"
+        );
+        Ok(runs)
     }
 
     pub(super) fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -484,8 +527,11 @@ impl RunsFile {
             let entry = self.automations.entry(id.clone()).or_default();
             entry.definition_error = definitions.invalid.get(&id).cloned().unwrap_or_default();
         }
-        self.automations
-            .retain(|_, history| !history.runs.is_empty() || !history.definition_error.is_empty());
+        self.automations.retain(|_, history| {
+            history.run_count > 0
+                || !history.runs.is_empty()
+                || !history.definition_error.is_empty()
+        });
         *self != before
     }
 
@@ -567,6 +613,7 @@ mod tests {
             error: String::new(),
             check: String::new(),
             interrupted_at: 0,
+            target: None,
         }
     }
 
@@ -838,12 +885,12 @@ mod tests {
             .runs
             .push(run(3, Status::NeedsAttention));
         runs.save(&paths.runs).unwrap();
-        assert_eq!(RunsFile::load(&paths.runs), runs);
+        assert_eq!(RunsFile::load(&paths.runs).unwrap(), runs);
         let text = std::fs::read_to_string(&paths.runs).unwrap();
         assert!(text.contains("\"needs_attention\"") && text.contains("\"scheduledFor\""));
 
         std::fs::write(&paths.runs, b"not json").unwrap();
-        assert_eq!(RunsFile::load(&paths.runs), RunsFile::default());
+        assert!(RunsFile::load(&paths.runs).is_err());
     }
 
     #[test]

@@ -146,6 +146,13 @@ pub struct BgSpan {
     pub color: Rgb24,
 }
 
+fn push_bg(spans: &mut Vec<BgSpan>, start: usize, end: usize, color: Rgb24) {
+    match spans.last_mut() {
+        Some(last) if last.end == start && last.color == color => last.end = end,
+        _ => spans.push(BgSpan { start, end, color }),
+    }
+}
+
 /// A box-drawing or block cell, painted as geometry so it tiles exactly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoxCell {
@@ -171,6 +178,9 @@ pub struct CellHighlight {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowSpec {
     pub bg: Vec<BgSpan>,
+    /// Reverse video and local highlights stay inside their cells, even
+    /// where the terminal background continues into the pane margin.
+    pub overlays: Vec<BgSpan>,
     pub segments: Vec<Segment>,
     pub boxes: Vec<BoxCell>,
 }
@@ -224,7 +234,8 @@ pub fn build_row<L: EventListener>(
     for column in 0..columns {
         let cell = &row[Column(column)];
         let mut fg = resolve(cell.fg, colors, palette);
-        let mut bg = resolve(cell.bg, colors, palette);
+        let background = resolve(cell.bg, colors, palette);
+        let mut bg = background;
         if cell.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -240,16 +251,12 @@ pub fn build_row<L: EventListener>(
         } else {
             1
         };
-        if bg != palette.bg {
-            let end = (column + width).min(columns);
-            match spec.bg.last_mut() {
-                Some(last) if last.end == column && last.color == bg => last.end = end,
-                _ => spec.bg.push(BgSpan {
-                    start: column,
-                    end,
-                    color: bg,
-                }),
-            }
+        let end = (column + width).min(columns);
+        if background != palette.bg {
+            push_bg(&mut spec.bg, column, end, background);
+        }
+        if bg != background {
+            push_bg(&mut spec.overlays, column, end, bg);
         }
         if cell
             .flags
@@ -646,8 +653,9 @@ mod tests {
         feed(&mut term, b"\x1b[7mX");
         let spec = build_row(&term, 0, &PALETTE, &[]);
         assert_eq!(spec.segments[0].style.fg, PALETTE.bg);
+        assert!(spec.bg.is_empty());
         assert_eq!(
-            spec.bg,
+            spec.overlays,
             [BgSpan {
                 start: 0,
                 end: 1,
@@ -707,7 +715,39 @@ mod tests {
         );
         assert_eq!(spec.segments[0].style.fg, 0x654321);
         assert_eq!(spec.segments[0].style.underline, Decoration::Single);
-        assert_eq!(spec.bg[0].color, 0x123456);
+        assert!(spec.bg.is_empty());
+        assert_eq!(spec.overlays[0].color, 0x123456);
+    }
+
+    #[test]
+    fn selecting_the_last_cell_preserves_the_background_beyond_it() {
+        let mut term = term(4, 2);
+        feed(&mut term, b"\x1b[2;1H\x1b[44mabcd");
+        let selection = CellHighlight {
+            row: 1,
+            start: 3,
+            end: 4,
+            bg: Some(0x123456),
+            fg: None,
+            underline: false,
+        };
+        let spec = build_row(&term, 1, &PALETTE, &[selection]);
+        assert_eq!(
+            spec.bg,
+            [BgSpan {
+                start: 0,
+                end: 4,
+                color: PALETTE.ansi[4]
+            }]
+        );
+        assert_eq!(
+            spec.overlays,
+            [BgSpan {
+                start: 3,
+                end: 4,
+                color: 0x123456
+            }]
+        );
     }
 
     #[test]

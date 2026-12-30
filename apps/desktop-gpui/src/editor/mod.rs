@@ -120,7 +120,7 @@ pub type Watcher = Rc<dyn Fn(&WatchTarget, &mut App) -> Box<dyn Any>>;
 struct Editors {
     /// Most recently shown last.
     panes: Vec<(String, Entity<DocumentPane>)>,
-    /// Documents saving what they owe on their way out.
+    /// Unmounted documents awaiting a save or recovery on reopening.
     retiring: Vec<Entity<Document>>,
     diff: Option<DiffSurface>,
     preview: Option<MarkdownPreview>,
@@ -201,7 +201,7 @@ pub(crate) fn download(cx: &App) -> Option<Download> {
 /// What the file service saw happen to `path` under the root `root_token` on
 /// a host, for every document showing that file.
 pub fn deliver(host: &str, root_token: &str, path: &str, notice: FileNotice, cx: &mut App) {
-    let documents: Vec<Entity<Document>> = documents(cx)
+    let documents: Vec<Entity<Document>> = mounted(cx)
         .into_iter()
         .filter(|document| {
             let document = document.read(cx);
@@ -431,8 +431,8 @@ fn mount(record: &AppTabRecord, root: Root, cx: &mut App) -> Option<Entity<Docum
         let observing = cx.observe(&controller, |_, cx| follow(cx));
         cx.global_mut::<Editors>().observing = Some(observing);
     }
-    // Only the workspace on screen keeps documents mounted, as Tauri's: one
-    // left behind that cannot save would otherwise hold every close hostage.
+    // Only the workspace on screen keeps panes mounted. A failed save
+    // keeps just the document until this file is opened again.
     let workspace = |tab: &AppTabRecord| {
         (
             tab.host_profile_id.clone(),
@@ -580,24 +580,48 @@ fn retire(pane: Entity<DocumentPane>, cx: &mut App) {
             });
         }
     });
+    if !document.read(cx).owes_save() {
+        return;
+    }
+    document.update(cx, |doc, _| doc.retire());
     cx.global_mut::<Editors>().retiring.push(document.clone());
     let flush = Document::flush(&document, cx);
     cx.spawn(async move |cx| {
         let result = flush.await;
         cx.update(|cx| {
-            if let Err(error) = result {
+            if !document.read(cx).owes_save() {
+                cx.global_mut::<Editors>()
+                    .retiring
+                    .retain(|d| *d != document);
+            } else if let Err(error) = result {
                 let resource = document.read(cx).resource.clone();
                 report(format!("Could not save {resource}: {error}"), cx);
             }
-            cx.global_mut::<Editors>()
-                .retiring
-                .retain(|retiring| *retiring != document);
         })
     })
     .detach();
 }
 
-fn documents(cx: &App) -> Vec<Entity<Document>> {
+/// A tab can come back before its last write answers, or after it failed.
+/// Keep one buffer and one writer for that file under the same capability.
+fn recover(record: &AppTabRecord, root: &Root, cx: &mut App) -> Option<Entity<Document>> {
+    let index = cx.global::<Editors>().retiring.iter().position(|doc| {
+        let doc = doc.read(cx);
+        doc.owes_save()
+            && doc.host == record.host_profile_id
+            && doc.server == record.server_identity
+            && doc.resource == record.resource
+            && doc.root == *root
+    })?;
+    let doc = cx.global_mut::<Editors>().retiring.swap_remove(index);
+    doc.update(cx, |doc, cx| {
+        doc.tab_id.clone_from(&record.id);
+        doc.follow_connection(cx);
+    });
+    Some(doc)
+}
+
+fn mounted(cx: &App) -> Vec<Entity<Document>> {
     let Some(editors) = cx.try_global::<Editors>() else {
         return Vec::new();
     };
@@ -605,70 +629,182 @@ fn documents(cx: &App) -> Vec<Entity<Document>> {
         .panes
         .iter()
         .map(|(_, pane)| pane.read(cx).document.clone())
-        .chain(editors.retiring.iter().cloned())
         .collect()
 }
 
-/// Saves every buffer, before something that would lose one.
+/// A tab id can survive a server or root change. Only close against the
+/// original file, whether still mounted or saving after eviction.
+fn belongs_to(doc: &Document, tab: &AppTabRecord) -> bool {
+    doc.tab_id == tab.id
+        && doc.host == tab.host_profile_id
+        && doc.server == tab.server_identity
+        && doc.resource == tab.resource
+        && tab
+            .root_token
+            .as_ref()
+            .is_none_or(|token| *token == doc.root.token)
+}
+
+pub(crate) fn flush_tabs(tabs: &[AppTabRecord], cx: &mut App) -> Task<Result<(), String>> {
+    let tabs = tabs.to_vec();
+    flush_matching(cx, move |doc| tabs.iter().any(|tab| belongs_to(doc, tab)))
+}
+
+pub(crate) fn tabs_owe_save(tabs: &[AppTabRecord], cx: &App) -> bool {
+    documents(cx).iter().any(|d| {
+        let doc = d.read(cx);
+        doc.owes_save() && tabs.iter().any(|tab| belongs_to(doc, tab))
+    })
+}
+
+fn documents(cx: &App) -> Vec<Entity<Document>> {
+    let mut docs = mounted(cx);
+    if let Some(editors) = cx.try_global::<Editors>() {
+        docs.extend_from_slice(&editors.retiring);
+    }
+    docs
+}
+
+/// Saves every buffer before closing the window or quitting.
 pub fn flush_all(cx: &mut App) -> Task<Result<(), String>> {
-    let flushes: Vec<_> = documents(cx)
-        .iter()
-        .map(|document| Document::flush(document, cx))
-        .collect();
-    cx.spawn(async move |_| {
-        let mut failed = false;
-        for flush in flushes {
-            failed |= flush.await.is_err();
+    flush_matching(cx, |_| true)
+}
+
+fn flush_matching(
+    cx: &mut App,
+    include: impl Fn(&Document) -> bool + 'static,
+) -> Task<Result<(), String>> {
+    let pending = move |cx: &mut App| {
+        let mut saves = Vec::new();
+        for doc in documents(cx) {
+            if doc.read(cx).owes_save() && include(doc.read(cx)) {
+                saves.push(Document::flush(&doc, cx));
+            }
         }
-        if failed {
-            Err("One or more editor files could not be saved.".into())
-        } else {
-            Ok(())
+        saves
+    };
+    let mut saves = pending(cx);
+    cx.spawn(async move |cx| {
+        while !saves.is_empty() {
+            let mut failed = false;
+            for save in saves {
+                failed |= save.await.is_err();
+            }
+            // A retry may have saved a retired buffer even if a peer failed.
+            cx.update_global::<Editors, _>(|editors, cx| {
+                editors.retiring.retain(|doc| doc.read(cx).owes_save());
+            });
+            if failed {
+                return Err("One or more editor files could not be saved.".into());
+            }
+            // Another buffer may have changed while the slowest save ran.
+            saves = cx.update(&pending);
         }
+        Ok(())
     })
 }
 
-/// Whether any buffer holds work that is not on disk yet.
 pub fn owes_save(cx: &App) -> bool {
-    use autosave::SaveState;
-    documents(cx).iter().any(|document| {
-        matches!(
-            document.read(cx).save_state(),
-            Some(SaveState::Dirty | SaveState::Saving | SaveState::Error)
-        )
-    })
+    documents(cx).iter().any(|d| d.read(cx).owes_save())
 }
 
-/// Closing the window waits for every buffer to save, and stays open when
-/// one cannot.
 fn should_close(window: &mut Window, cx: &mut App) -> bool {
     if !owes_save(cx) {
         return true;
     }
+    let handle = window.window_handle();
+    close_after_save(cx, move |cx| {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    });
+    false
+}
+
+/// Check again in the same update that closes the window or quits the app.
+fn close_after_save(cx: &mut App, close: impl FnOnce(&mut App) + 'static) {
     if std::mem::replace(&mut cx.global_mut::<Editors>().closing, true) {
-        return false;
+        return;
     }
     let flush = flush_all(cx);
-    let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let result = flush.await;
         cx.update(|cx| {
             cx.global_mut::<Editors>().closing = false;
             match result {
-                Ok(()) => {
-                    handle
-                        .update(cx, |_, window, _| window.remove_window())
-                        .ok();
+                Ok(()) if owes_save(cx) => close_after_save(cx, close),
+                Ok(()) => close(cx),
+                Err(error) => {
+                    report(format!("Close cancelled. {error}"), cx);
+                    offer_draft_copy(cx);
                 }
-                Err(error) => report(
-                    format!("Could not save application state; close cancelled: {error}"),
-                    cx,
-                ),
             }
         })
     })
     .detach();
-    false
+}
+
+/// On explicit exit a failed save may be permanent. Let the user save
+/// a local copy. Cancellation or a failed copy leaves the draft intact.
+fn offer_draft_copy(cx: &mut App) {
+    let Some(doc) = documents(cx)
+        .into_iter()
+        .find(|d| d.read(cx).save_state() == Some(autosave::SaveState::Error))
+    else {
+        return;
+    };
+    let document = doc.read(cx);
+    let Some(view) = document.draft() else { return };
+    let (text, ending) = (view.content.clone(), view.line_ending);
+    let revision = document.revision();
+    let name = std::path::Path::new(&document.resource)
+        .file_name()
+        .unwrap_or_default();
+    let name = format!("unsaved-{}", name.to_string_lossy());
+    report(
+        format!(
+            "Close cancelled. Choose a new local file to keep a copy of {}.",
+            document.resource
+        ),
+        cx,
+    );
+    let path = cx.prompt_for_new_path(&dirs::home_dir().unwrap_or_default(), Some(&name));
+    cx.global_mut::<Editors>().closing = true;
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(path))) = path.await else {
+            cx.update(|cx| cx.global_mut::<Editors>().closing = false);
+            return;
+        };
+        let result = cx
+            .background_spawn(async move {
+                use std::io::Write;
+                let mut options = std::fs::OpenOptions::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.write(true).create_new(true).open(&path)?;
+                file.write_all(ending.apply(&text.to_string()).as_bytes())?;
+                file.sync_all()?;
+                Ok::<_, std::io::Error>(path)
+            })
+            .await;
+        cx.update(|cx| {
+            cx.global_mut::<Editors>().closing = false;
+            match result {
+                Ok(path) => {
+                    doc.update(cx, |doc, cx| doc.copied(revision, cx));
+                    if !doc.read(cx).owes_save() {
+                        cx.global_mut::<Editors>().retiring.retain(|d| *d != doc);
+                    }
+                    report(format!("Saved a local copy to {}.", path.display()), cx);
+                }
+                Err(error) => report(format!("Could not save the local copy: {error}"), cx),
+            }
+        });
+    })
+    .detach();
 }
 
 /// Whether focus is inside the docked layer, as Tauri's `dockHoldsFocus`.
@@ -684,27 +820,11 @@ pub const DOCKED_CONTEXT: &str = "DockedDocument";
 
 /// Quitting waits for every buffer to save, and stays when one cannot.
 pub fn quit(cx: &mut App) {
-    if !owes_save(cx) {
-        return cx.quit();
+    if owes_save(cx) {
+        close_after_save(cx, |cx| cx.quit());
+    } else {
+        cx.quit();
     }
-    if std::mem::replace(&mut cx.global_mut::<Editors>().closing, true) {
-        return;
-    }
-    let flush = flush_all(cx);
-    cx.spawn(async move |cx| {
-        let result = flush.await;
-        cx.update(|cx| {
-            cx.global_mut::<Editors>().closing = false;
-            match result {
-                Ok(()) => cx.quit(),
-                Err(error) => report(
-                    format!("Could not save application state; close cancelled: {error}"),
-                    cx,
-                ),
-            }
-        })
-    })
-    .detach();
 }
 
 /// The window's own Close control: the same guard as a platform close.

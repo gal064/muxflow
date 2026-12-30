@@ -1,11 +1,9 @@
-import Constants from "expo-constants";
-import { Stack } from "expo-router";
+import { Link, Stack } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useStore } from "zustand";
 
 import { TERMINAL_FONT_SIZES } from "../src/features/terminal/sizing";
-import { openAppUpdates, updateStore } from "../src/features/update";
 import { refreshAgents } from "../src/features/agents/refresh";
 import { agentModeLabel } from "../src/features/chat/chatModel";
 import { useSession } from "../src/ui/hooks";
@@ -19,8 +17,6 @@ export default function SettingsScreen() {
   const terminalFontSize = useStore(prefsStore, (state) => state.terminalFontSize);
   const voiceKeepAwake = useStore(prefsStore, (state) => state.voiceKeepAwake);
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
-  const update = useStore(updateStore, (state) => state.update);
-  const downloading = useStore(updateStore, (state) => state.downloading);
   const connected = useSession((state) => state.connection.state === "connected");
   const agentMode = useSession((state) => state.agentMode);
   const connectedHostId = useSession((state) => (state.connection.state === "connected" ? state.connection.host?.id : undefined));
@@ -106,16 +102,12 @@ export default function SettingsScreen() {
           />
         </View>
       ) : null}
-      <View style={styles.settingRow}>
-        <Text style={styles.help}>Version {Constants.expoConfig?.version ?? "unknown"}</Text>
-        {Platform.OS === "ios" ? (
-          <Text accessibilityRole="link" onPress={() => void openAppUpdates()} style={styles.updateLink}>Open TestFlight</Text>
-        ) : update && (
-          <Text accessibilityRole="link" onPress={() => void openAppUpdates()} style={styles.updateLink}>
-            {downloading ? "Downloading…" : `${update.version} available`}
-          </Text>
-        )}
-      </View>
+      <Link href="/about" asChild>
+        <Pressable accessibilityRole="link" style={styles.settingRow}>
+          <Text {...fixedChromeText} style={[styles.label, styles.settingCopy]}>About</Text>
+          <Text aria-hidden style={styles.chevron}>›</Text>
+        </Pressable>
+      </Link>
     </ScrollView>
   );
 }
@@ -189,5 +181,5 @@ const styles = StyleSheet.create({
   sizeOptionSelected: { backgroundColor: colors.accentWash, borderColor: colors.accent },
   sizeLabel: { color: colors.chromeInkStrong, fontSize: typeScale.body },
   readOnlyValue: { color: colors.chromeDim, fontSize: typeScale.body },
-  updateLink: { color: colors.danger, fontSize: typeScale.rowSecondary, fontWeight: "600" },
+  chevron: { color: colors.chromeDim, fontSize: 22, lineHeight: 22 },
 });

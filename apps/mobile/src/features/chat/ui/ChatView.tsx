@@ -12,6 +12,7 @@ import type { GitDetails } from "../gitDetails";
 import { olderState, timelineRows, type TimelineRow } from "../timelineRows";
 import { AttachSheet } from "./AttachSheet";
 import { AttachStrip } from "./AttachStrip";
+import type { PaneActions } from "../../agents/ui/PaneActions";
 import { ChatHeader } from "./ChatHeader";
 import { BackgroundTasks } from "./BackgroundTasks";
 import { ChatTimeline } from "./ChatTimeline";
@@ -82,6 +83,8 @@ export interface ChatViewProps {
   onBack: () => void;
   detailsOpen: boolean;
   onDetails: (open: boolean) => void;
+  /** Snooze and Close at the foot of Details, and the sheet Snooze opens. */
+  actions?: PaneActions | undefined;
   onSetOptions: (options: MessageInitShape<typeof ChatOptionsSchema>) => void;
   voiceMode: boolean;
   /** This screen is the one in front (absent: it is). Under another screen it does not take the system Back button. */
@@ -270,11 +273,14 @@ export function ChatView(props: ChatViewProps) {
         folder={props.folder}
         git={props.git}
         hostLabel={props.hostLabel}
+        footer={props.actions?.footer}
+        onClosed={props.actions?.onDetailsClosed}
         onDismiss={() => props.onDetails(false)}
         onSetOptions={props.onSetOptions}
         pane={pane}
         visible={props.detailsOpen}
       />
+      {props.actions?.sheet}
       {messages.sheet}
       {attach ? <AttachSheet onChoose={attach.choose} onDismiss={() => setAttaching(false)} visible={attaching} /> : null}
     </View>

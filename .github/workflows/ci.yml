@@ -5,7 +5,7 @@
 #
 # The macOS tests are in ci-full.yml, which runs with a release, and the
 # packages and their launch smokes in release.yml. The iOS simulator flows
-# (ios.yml) run with an iOS release or by hand. Slow or
+# (ios.yml) run only by hand. Slow or
 # environment-shaped suites (Docker SSH targets, the transfer and scale
 # matrices, performance, packaged desktop journeys) are manual release-candidate
 # gates; see docs/release.md.
@@ -168,7 +168,8 @@ jobs:
       - name: Bounded tmux control parser fuzz smoke
         run: cargo run --locked --manifest-path tests/integration/fuzz-smoke/Cargo.toml -- 1000
       - name: Voice sidecar
-        run: uv run --python 3.12 --no-project --no-config python -m unittest apps/host/src/service/voice/test_sidecar.py
+        # numpy matches NUMPY_PIN in sidecar.rs.
+        run: uv run --python 3.12 --no-project --no-config --with numpy==2.5.5 python -m unittest apps/host/src/service/voice/test_sidecar.py
 
       - name: Keep the vendor crates' build output
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}

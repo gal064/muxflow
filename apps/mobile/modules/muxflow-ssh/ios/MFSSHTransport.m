@@ -265,7 +265,11 @@ static ssize_t receiveBytes(libssh2_socket_t socket, void *buffer, size_t length
   if (muxflow_libssh2_session_hostkey_mismatch(_session)) return @"hostKeyMismatch";
   if (!libssh2_userauth_authenticated(_session)) {
     if (!methods) return @"connectFailed";
-    if (!strstr(methods, "publickey") || !_privatePem) return @"authFailed";
+    // The phone authenticates only with a key. With none it has nothing to present, so the host
+    // never rejected a key: say the phone has none rather than blame a credential it lacked.
+    if (!_privatePem) return @"noKey";
+    // A key the host will not accept, or accepts and refuses, is the genuine auth failure.
+    if (!strstr(methods, "publickey")) return @"authFailed";
     const char *pem = _privatePem.UTF8String;
     int result = libssh2_userauth_publickey_frommemory(_session, username, strlen(username), NULL, 0, pem, strlen(pem), NULL);
     if (muxflow_libssh2_session_hostkey_mismatch(_session)) return @"hostKeyMismatch";

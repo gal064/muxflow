@@ -151,7 +151,7 @@ export class FileStreamAssembler {
 /** The one call this module needs from the bulk `HostConnection`. */
 export type OpenFileStreamFn = (
   request: ReturnType<typeof openFileStream>,
-  options: { onFileStream: (frame: FileStreamFrame) => void },
+  options: { signal?: AbortSignal | undefined; onFileStream: (frame: FileStreamFrame) => void },
 ) => Promise<Response>;
 
 /** Opens, streams and classifies one file on the bulk lane. */
@@ -159,11 +159,14 @@ export async function readFile(
   request: OpenFileStreamFn,
   target: RootedPath,
   expectedServerIdentity: string,
+  options: { maxPreviewBytes?: number; signal?: AbortSignal } = {},
 ): Promise<FileBody> {
   const operationId = newOperationId();
   const assembler = new FileStreamAssembler(operationId);
   let pushError: unknown;
-  await request(openFileStream(operationId, target, expectedServerIdentity), {
+  const open = openFileStream(operationId, target, expectedServerIdentity, MAX_CLIENT_FILE_BYTES, options.maxPreviewBytes ?? MAX_IMAGE_BYTES);
+  await request(open, {
+    ...(options.signal && { signal: options.signal }),
     onFileStream: (frame) => {
       // A throw here would escape into the connection's frame loop and be
       // diagnosed as a protocol error, dropping the whole connection. Hold it

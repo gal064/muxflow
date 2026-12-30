@@ -7,15 +7,16 @@ import { SpeedButton } from "./SpeedButton";
 
 /**
  * The talk pane's Speed and Autoplay (design.md §9.11). One setting each,
- * shared by the chat's and the terminal's voice mode.
+ * shared by the chat's and the terminal's voice mode. Without `caption` the
+ * speed button stands alone, for a controls row with no room for the word.
  */
-export function VoiceSettingsControls() {
+export function VoiceSettingsControls({ caption = true }: { caption?: boolean }) {
   const playbackRate = useStore(prefsStore, (s) => s.voicePlaybackRate);
   const autoPlay = useStore(prefsStore, (s) => s.voiceAutoPlay);
   return (
     <>
       <View style={styles.speedGroup}>
-        <Text {...fixedChromeText} numberOfLines={1} style={styles.speedCaption}>Speed</Text>
+        {caption ? <Text {...fixedChromeText} numberOfLines={1} style={styles.speedCaption}>Speed</Text> : null}
         <SpeedButton onChange={(rate) => prefsStore.getState().setVoicePlaybackRate(rate)} rate={playbackRate} />
       </View>
       <Pressable

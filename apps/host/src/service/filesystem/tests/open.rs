@@ -3,6 +3,59 @@
 
 use super::*;
 
+#[test]
+fn caller_limits_only_reduce_the_body_and_keep_classification() {
+    let (root, service) = fixture();
+    let name = root.to_str().unwrap();
+    let mut request = v1::FileServiceRequest {
+        root: name.into(),
+        root_token: root_token(name).unwrap(),
+        max_text_bytes: 4,
+        max_preview_bytes: 4,
+        ..Default::default()
+    };
+    for (path, data, kind, streamed) in [
+        ("exact.txt", "text", v1::FileContentKind::Text, true),
+        ("large.txt", "hello", v1::FileContentKind::TooLarge, false),
+        ("large.bin", "a\0bcd", v1::FileContentKind::Binary, false),
+        ("large.png", "image", v1::FileContentKind::Image, false),
+        ("large.pdf", "stuff", v1::FileContentKind::Pdf, false),
+    ] {
+        fs::write(root.join(path), data).unwrap();
+        request.path = path.into();
+        let body = service
+            .open_file_request(&request, &NEVER_CANCELLED)
+            .unwrap();
+        let header = body.header();
+        assert_eq!(header.content_kind(), kind);
+        assert_eq!(header.content_streaming, streamed);
+        assert_eq!(header.metadata.as_ref().unwrap().size, data.len() as u64);
+        assert_eq!(body.chunks().next().is_some(), streamed);
+    }
+}
+
+#[test]
+fn smaller_stream_frames_keep_offsets_contiguous_without_extra_requests() {
+    let (root, service) = fixture();
+    let name = root.to_str().unwrap();
+    fs::write(root.join("slow.txt"), vec![b'x'; 131_073]).unwrap();
+    let request = v1::FileServiceRequest {
+        root: name.into(),
+        root_token: root_token(name).unwrap(),
+        path: "slow.txt".into(),
+        chunk_bytes: 65536,
+        ..Default::default()
+    };
+    let body = service
+        .open_file_request(&request, &NEVER_CANCELLED)
+        .unwrap();
+    let chunks: Vec<_> = body
+        .chunks()
+        .map(|(offset, bytes)| (offset, bytes.len()))
+        .collect();
+    assert_eq!(chunks, [(0, 65536), (65536, 65536), (131072, 1)]);
+}
+
 /// One descriptor, one classification, one body — for every classification the
 /// editor can be handed.
 #[test]

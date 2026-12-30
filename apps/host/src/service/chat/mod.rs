@@ -34,11 +34,13 @@ mod codex;
 mod convert;
 mod items;
 mod naming;
+mod opencode;
 mod pane;
 mod processes;
 mod provider;
 mod scripted;
 mod session;
+mod sync;
 mod terminal_commands;
 #[cfg(test)]
 mod tests;
@@ -58,17 +60,13 @@ const MAX_PAGE_ITEMS: usize = 200;
 const END_WAIT: Duration = Duration::from_secs(5);
 /// The most a page's items weigh, so the frame that carries them stays far
 /// under `MAX_FRAME_BYTES`. One item always fits.
-const MAX_PAGE_BYTES: usize = 1024 * 1024;
-/// The most items a snapshot carries, and the most they weigh: less than a
-/// page. A chat shows nothing until its snapshot is in, and everything else
-/// on the connection, a terminal's echo too, comes after it, so on a slow
-/// link a smaller one is a chat that shows sooner. The clients load the pages
-/// before it on their own while the top of the chat is in view, and a short
-/// snapshot leaves it in view. One item always fits. It reaches further back,
-/// as far as a page would, for the user's newest message: the clients time a
-/// running turn, and count its steps, from it.
+// Leave room for a maximum-size message and its immediate context while
+// staying within the request timeout on a 256 kbit/s connection.
+const MAX_PAGE_BYTES: usize = MAX_ITEM_TEXT_BYTES + MAX_SNAPSHOT_BYTES;
+/// Compact initial window. Preserve active turn controls within a page.
+/// A single long reply always fits.
 const MAX_SNAPSHOT_ITEMS: usize = 50;
-const MAX_SNAPSHOT_BYTES: usize = 128 * 1024;
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024;
 /// The most text one item holds; text past it is dropped.
 const MAX_ITEM_TEXT_BYTES: usize = 256 * 1024;
 /// The most of a tool's output an item carries.
@@ -114,6 +112,7 @@ struct Settings {
 type SharedSession = Arc<Mutex<Box<dyn ChatSession>>>;
 
 struct Pane {
+    sync: sync::SyncState,
     revision: u64,
     state: v1::ChatState,
     catalog: v1::ChatCatalog,
@@ -240,7 +239,7 @@ impl ChatRuntime {
         drop(old);
         if self.ensure_session(key, adapter_id).is_ok() {
             for connection_id in subscribers {
-                let _ = self.open(connection_id, key, adapter_id);
+                let _ = self.open(connection_id, key, adapter_id, None);
             }
         }
     }
@@ -304,6 +303,7 @@ impl ChatRuntime {
             };
             bound_catalog(&mut catalog);
             let mut pane = Pane {
+                sync: sync::SyncState::new(),
                 revision: 0,
                 state: v1::ChatState {
                     pane_id: pane_id.to_owned(),
@@ -377,9 +377,10 @@ impl ChatRuntime {
         connection_id: u64,
         key: &PaneKey,
         adapter_id: &str,
+        resume: Option<&v1::ChatResume>,
     ) -> Result<(), ChatError> {
         self.with_pane(key, adapter_id, |pane| {
-            let snapshot = pane.event(Change::Snapshot(pane.snapshot()));
+            let snapshot = pane.event(Change::Snapshot(pane.snapshot(resume)));
             if send_control_event_to(connection_id, snapshot) != Delivery::Sent {
                 return Err(ChatError::new(
                     "chat_queue_full",
@@ -443,20 +444,79 @@ impl ChatRuntime {
         }
     }
 
-    /// Checks one command against the pane's state and hands it to the
-    /// provider.
+    /// Deliver to a live conversation. Never create or resume a provider for a
+    /// scheduled message, even if the pane disappears during dispatch.
+    pub(crate) fn send_to_session(
+        &self,
+        server: &str,
+        adapter: &str,
+        native: &str,
+        text: String,
+    ) -> Result<(), String> {
+        let closed = || format!("Chat closed or unavailable · {adapter} {native}");
+        let candidates: Vec<_> = self
+            .panes()
+            .0
+            .iter()
+            .filter(|(key, pane)| {
+                key.server_identity == server
+                    && pane.state.adapter_id == adapter
+                    && pane.state.native_session_id == native
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut live = candidates.into_iter().filter(|key| {
+            pane::read(&key.pane_id)
+                .is_some_and(|tag| tag.adapter == adapter && tag.session == native)
+        });
+        let key = live.next().ok_or_else(closed)?;
+        if live.next().is_some() {
+            return Err(format!("Chat open in multiple panes · {adapter} {native}"));
+        }
+        self.checked_command(
+            &key,
+            adapter,
+            Some(native),
+            SessionCommand::Send {
+                text,
+                item_id: String::new(),
+                attachments: Vec::new(),
+            },
+        )
+        .map_err(|error| error.message)
+    }
+
+    /// Checks one command against the pane's state and hands it to the provider.
     pub(crate) fn command(
         &self,
         key: &PaneKey,
         adapter_id: &str,
+        command: SessionCommand,
+    ) -> Result<(), ChatError> {
+        self.checked_command(key, adapter_id, None, command)
+    }
+
+    fn checked_command(
+        &self,
+        key: &PaneKey,
+        adapter_id: &str,
+        expected_session: Option<&str>,
         mut command: SessionCommand,
     ) -> Result<(), ChatError> {
         loop {
-            let session = self
-                .with_pane(key, adapter_id, |pane| Ok(pane.session.clone()))?
-                .ok_or_else(|| {
-                    ChatError::new("chat_not_ready", "The chat is still connecting. Try again.")
-                })?;
+            let session = if expected_session.is_some() {
+                self.panes()
+                    .0
+                    .get(key)
+                    .ok_or_else(unavailable)?
+                    .session
+                    .clone()
+            } else {
+                self.with_pane(key, adapter_id, |pane| Ok(pane.session.clone()))?
+            }
+            .ok_or_else(|| {
+                ChatError::new("chat_not_ready", "The chat is still connecting. Try again.")
+            })?;
             // One command at a time per pane, from its check to its last
             // effect: two connections may have the pane open. The session's
             // lock is taken before the runtime's, the order a session
@@ -469,6 +529,16 @@ impl ChatRuntime {
                         .as_ref()
                         .is_some_and(|its| Arc::ptr_eq(its, &session)) =>
                 {
+                    if let Some(native) = expected_session
+                        && (pane.state.adapter_id != adapter_id
+                            || pane.state.native_session_id != native
+                            || pane.state.connection() != v1::ChatConnection::Ready)
+                    {
+                        return Err(ChatError::new(
+                            "chat_unavailable",
+                            "The target chat changed or is no longer ready.",
+                        ));
+                    }
                     pane.admit(&mut command)?;
                 }
                 // Forgotten while the lock was waited for, and perhaps
@@ -561,9 +631,9 @@ impl ChatRuntime {
                         "Those messages are no longer available. Reopen the chat.",
                     )
                 })?;
-            let (older, older_cursor) = pane.page(end, MAX_PAGE_ITEMS, MAX_PAGE_BYTES);
+            let (older, older_cursor) = pane.page(end, false);
             Ok(v1::ChatResponse {
-                older: older.to_vec(),
+                older,
                 older_cursor,
                 revision: pane.revision,
                 ..Default::default()
@@ -774,12 +844,13 @@ impl Panes {
         if pane.items == items && pane.state.history_complete == complete {
             return None;
         }
+        pane.sync = sync::SyncState::new();
         pane.items = items;
         pane.trimmed = false;
         pane.trim();
         pane.state.history_complete = complete && !pane.trimmed;
         pane.revision += 1;
-        let snapshot = pane.event(Change::Snapshot(pane.snapshot()));
+        let snapshot = pane.event(Change::Snapshot(pane.snapshot(None)));
         pane.subscribers.retain(|connection_id| {
             send_required_control_event_to(*connection_id, snapshot.clone()) != Delivery::Gone
         });
@@ -826,8 +897,9 @@ impl Pane {
     /// Numbers a change that has been applied and sends it to every
     /// subscriber. A connection that has gone is forgotten; one whose queue is
     /// full is told to resync, and opens the chat again when it has.
-    fn emit(&mut self, change: Change) {
+    fn emit(&mut self, mut change: Change) {
         self.revision += 1;
+        self.sync.record(&mut change, self.revision);
         let event = self.event(change);
         self.subscribers.retain(|connection_id| {
             send_required_control_event_to(*connection_id, event.clone()) != Delivery::Gone
@@ -964,66 +1036,10 @@ impl Pane {
         if excess == 0 {
             return false;
         }
-        self.items.drain(..excess);
+        for item in self.items.drain(..excess) {
+            self.sync.forget(&item);
+        }
         !std::mem::replace(&mut self.trimmed, true)
-    }
-
-    /// The newest page of at most `max_items` items and `max_bytes` ending
-    /// before `items[end]`, and the cursor for the page before it: the id of
-    /// the page's first item, or empty at the start.
-    fn page(&self, end: usize, max_items: usize, max_bytes: usize) -> (&[v1::ChatItem], String) {
-        let mut start = end;
-        let mut bytes = 0;
-        while start > 0 && end - start < max_items {
-            bytes += self.items[start - 1].encoded_len();
-            if bytes > max_bytes && start < end {
-                break;
-            }
-            start -= 1;
-        }
-        let cursor = if start > 0 && start < end {
-            self.items[start].id.clone()
-        } else {
-            String::new()
-        };
-        (&self.items[start..end], cursor)
-    }
-
-    fn snapshot(&self) -> v1::ChatSnapshot {
-        let end = self.items.len();
-        let (mut items, mut older_cursor) = self.page(end, MAX_SNAPSHOT_ITEMS, MAX_SNAPSHOT_BYTES);
-        let user = i32::from(v1::ChatItemKind::User);
-        // A follow-up queued behind a turn does not start that turn. Keep
-        // its earlier tools, including subagents that may still be running.
-        let turn_user = self
-            .items
-            .iter()
-            .rposition(|item| item.kind == user && !item.queued);
-        let turn_user = turn_user.or_else(|| self.items.iter().rposition(|item| item.kind == user));
-        // A background subagent can outlive the turn that started it. Both
-        // clients draw its running row from the tool item.
-        let (page, _) = self.page(end, MAX_PAGE_ITEMS, MAX_PAGE_BYTES);
-        let subagent = page[..page.len() - items.len()]
-            .iter()
-            .position(|item| {
-                item.tool.as_ref().is_some_and(|tool| {
-                    tool.kind == i32::from(v1::ChatToolKind::Subagent)
-                        && tool.status == i32::from(v1::ChatToolStatus::Running)
-                })
-            })
-            .map(|offset| end - page.len() + offset);
-        if let Some(at) = turn_user.into_iter().chain(subagent).min()
-            && end - at > items.len()
-        {
-            (items, older_cursor) = self.page(end, (end - at).min(MAX_PAGE_ITEMS), MAX_PAGE_BYTES);
-        }
-        v1::ChatSnapshot {
-            revision: self.revision,
-            state: Some(self.state.clone()),
-            catalog: Some(self.catalog.clone()),
-            items: items.to_vec(),
-            older_cursor,
-        }
     }
 
     /// Checks what does not depend on the provider, and completes the command.
@@ -1279,6 +1295,7 @@ fn registered_providers(
     if !test_build {
         providers.push(Arc::new(claude::ClaudeProvider));
         providers.push(Arc::new(codex::CodexProvider));
+        providers.push(Arc::new(opencode::OpenCodeProvider));
     }
     if test_build || scripted::enabled(scripted_switch) {
         providers.push(Arc::new(scripted::ScriptedProvider::new(step)));
@@ -1305,10 +1322,16 @@ fn unavailable() -> ChatError {
     ChatError::new("chat_unavailable", "This pane is not running a chat.")
 }
 
+/// Check output is context, never an explicit request to invoke a skill.
+pub(crate) const CHECK_CONTEXT: &str = "\n\n---\nThis run's check, ";
+
 /// The names `text` gives with a `$`, in order: not one inside a word, as
 /// `a$name` or `$$name`, and not the sentence's own punctuation after one.
 /// Which of them are skills only the agent knows.
 fn dollar_names(text: &str) -> impl Iterator<Item = &str> {
+    let text = text
+        .split_once(CHECK_CONTEXT)
+        .map_or(text, |(prompt, _)| prompt);
     text.match_indices('$').filter_map(move |(at, _)| {
         let inside = text[..at]
             .chars()
@@ -1373,6 +1396,9 @@ fn bound_item(item: &mut v1::ChatItem) -> bool {
             &mut tool.agent_type,
             &mut tool.activity,
         ]);
+        tool.details_key.clear();
+        tool.has_output = false;
+        tool.detail_truncated = false;
         cut(&mut tool.detail, MAX_DETAIL_BYTES);
         cut(&mut tool.path, MAX_PATH_BYTES);
         tool.output_truncated |= cut(&mut tool.output_preview, MAX_OUTPUT_PREVIEW_BYTES);

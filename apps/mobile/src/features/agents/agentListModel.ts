@@ -43,11 +43,12 @@ export type AgentPriorityBucket = "blocked" | "working" | "recent" | "idle";
  * attention. `unknown` shares Idle rather than getting a fifth heading: it
  * means "nothing has told us what this is doing", a gap in reporting, not a
  * fifth thing an agent can be busy with. `state` is what the heading's own
- * mark draws — the group's, not any one row's.
+ * mark draws — the group's, not any one row's. Only Blocked draws one: every
+ * Working row already spins, so a spinner on its heading said nothing new.
  */
 export const PRIORITY_SECTIONS: readonly { bucket: AgentPriorityBucket; label: string; state: AgentDisplayState }[] = [
   { bucket: "blocked", label: "Blocked", state: "blocked" },
-  { bucket: "working", label: "Working", state: "working" },
+  { bucket: "working", label: "Working", state: "idle" },
   { bucket: "recent", label: "Recent", state: "idle" },
   { bucket: "idle", label: "Idle", state: "idle" },
 ];

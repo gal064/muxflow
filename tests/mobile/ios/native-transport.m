@@ -93,7 +93,7 @@ int main(int argc, const char **argv) {
     assertClose(@"mismatch", @"hostKeyMismatch", NSNull.null);
     MFSSHTransport *noKey = transport(fixture, @"publickey", nil);
     [noKey open:@"no-key" command:@"cat" fingerprint:fingerprint];
-    assertClose(@"no-key", @"authFailed", NSNull.null);
+    assertClose(@"no-key", @"noKey", NSNull.null);
     MFSSHTransport *cancel = transport(fixture, @"none", nil);
     [cancel open:@"cancel" command:@"cat" fingerprint:nil];
     waitEvent(@"cancel", @"hostKey", 15); [cancel close:@"cancel"];

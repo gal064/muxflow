@@ -1,0 +1,5 @@
+interface:
+  display_name: "Muxflow Demo"
+  short_description: "Isolated Muxflow demo on macOS for recording"
+policy:
+  allow_implicit_invocation: false

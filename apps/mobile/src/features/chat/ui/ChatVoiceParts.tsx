@@ -6,7 +6,7 @@ import { ReplyPlayer } from "../../voice/ReplyPlayer";
 import type { VoiceController } from "../../voice/VoiceController";
 import { VoiceSettingsControls } from "../../voice/VoiceSettingsControls";
 import type { VoiceMessage, VoicePhase } from "../../voice/voiceStore";
-import { KeyboardIcon } from "./HeaderIcons";
+import { FullScreenIcon, KeyboardIcon, MinimizeIcon } from "./HeaderIcons";
 
 /** The newest reply's audio controls. Its speed is the pane's. */
 export function ChatReplyRow({ controller, message }: { controller: VoiceController; message: VoiceMessage }) {
@@ -33,6 +33,10 @@ export interface ChatVoicePaneProps {
   /** Shows the card on dictating from the reply field, until Got it or a first dictation. */
   tip: boolean;
   onTipDone: () => void;
+  /** The pane fills the screen (mobile-driving-voice-mock.html). */
+  fullScreen: boolean;
+  /** Turns full screen on or off. */
+  onFullScreen: () => void;
 }
 
 /** Under the hold label, always: the reply field's mic dictates one message without voice mode. */
@@ -45,13 +49,16 @@ export const DICTATION_NOTE = "Just one message? Hold the mic in the reply field
  * tap anywhere on the surface. Voice mode is where the reply field's other
  * gesture, a hold to dictate, is taught (mic-tip-mock.html): a card until
  * Got it or a first dictation, and a line under the hold label always.
+ * Full screen grows the hold surface to the rest of the screen and changes
+ * nothing else.
  */
-export function ChatVoicePane({ controller, phase, hint, working, stopping, sendsNow = false, onStop, onKeyboard, tip, onTipDone }: ChatVoicePaneProps) {
+export function ChatVoicePane({ controller, phase, hint, working, stopping, sendsNow = false, onStop, onKeyboard, tip, onTipDone, fullScreen, onFullScreen }: ChatVoicePaneProps) {
   const locked = phase === "recordingLocked";
   return (
-    <View style={styles.pane}>
+    <View style={[styles.pane, fullScreen && styles.fill]}>
       <View accessibilityElementsHidden={locked} importantForAccessibility={locked ? "no-hide-descendants" : "auto"} style={styles.controls}>
-        <VoiceSettingsControls />
+        {/* Stop takes the word's room. */}
+        <VoiceSettingsControls caption={!working} />
         <View style={styles.spacer} />
         {working ? (
           <Pressable
@@ -66,6 +73,19 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
             <Text {...fixedChromeText} numberOfLines={1} style={[styles.stopLabel, sendsNow && styles.sendNowLabel]}>{sendsNow ? "Send now" : "Stop"}</Text>
           </Pressable>
         ) : null}
+        <Pressable
+          accessibilityLabel={fullScreen ? "Minimize voice mode" : "Full screen voice mode"}
+          accessibilityRole="button"
+          // Not while a finger holds the surface: the surface is drawn again in
+          // its new place, and a hold whose surface went would never be let go.
+          accessibilityState={{ disabled: phase === "recording" }}
+          disabled={phase === "recording"}
+          hitSlop={{ top: 6, bottom: 6 }}
+          onPress={onFullScreen}
+          style={({ pressed }) => [styles.keyboard, phase === "recording" && styles.disabled, pressed && styles.pressed]}
+        >
+          {fullScreen ? <MinimizeIcon color={colors.chromeInk} size={20} /> : <FullScreenIcon color={colors.chromeInk} size={20} />}
+        </Pressable>
         <Pressable
           accessibilityHint="Leaves voice mode for the reply field"
           accessibilityLabel="Keyboard"
@@ -89,7 +109,7 @@ export function ChatVoicePane({ controller, phase, hint, working, stopping, send
           </Pressable>
         </View>
       ) : null}
-      <View>
+      <View style={fullScreen && styles.fill}>
         <MicButton
           disabled={hint !== ""}
           hint={hint}
@@ -118,7 +138,9 @@ const styles = StyleSheet.create({
   reply: { borderColor: colors.chromeHairline, borderRadius: 7, borderWidth: 1, paddingBottom: 4, paddingHorizontal: 8 },
   /** As the Voice screen's pane: a hairline above, the controls row, then the hold surface. */
   pane: { borderTopColor: colors.chromeBorder, borderTopWidth: 1 },
-  controls: { alignItems: "center", flexDirection: "row", gap: 8, paddingBottom: 8, paddingHorizontal: 12, paddingTop: 8 },
+  fill: { flex: 1 },
+  // A row too wide for the phone (Send now on a narrow one, a large font) wraps its last buttons to the right of a second line rather than cutting them off.
+  controls: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "flex-end", paddingBottom: 8, paddingHorizontal: 12, paddingTop: 8 },
   spacer: { flex: 1 },
   stop: { alignItems: "center", borderColor: colors.danger, borderRadius: radii.card, borderWidth: 1, height: 40, justifyContent: "center", paddingHorizontal: 14 },
   stopLabel: { color: colors.dangerInk, fontSize: typeScale.rowSecondary, fontWeight: "600" },

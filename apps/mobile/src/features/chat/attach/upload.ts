@@ -11,11 +11,8 @@
 // goes. So a failed or cancelled upload sends CANCEL_TERMINAL_UPLOAD while the
 // connection still works, and the connection is closed either way.
 //
-// The desktop's fourth step is left out. When the COMMIT answer is lost, the
-// desktop asks on a fresh connection whether the file was published
-// (RECONCILE_TERMINAL_UPLOAD). The phone fails the upload instead and the user
-// attaches the file again. A file that was published after all is one nobody
-// names, and the host's own retention removes it from the upload folder.
+// A lost COMMIT reply leaves the outcome unknown. Ask once on a fresh
+// connection to the same server. Never replay a write.
 
 import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -25,6 +22,7 @@ import {
   cancelTerminalUpload,
   commitTerminalUpload,
   prepareTerminalUpload,
+  reconcileTerminalUpload,
   UPLOAD_CHUNK_BYTES,
   writeTerminalUploadChunk,
 } from "../../../protocol/requests";
@@ -53,6 +51,7 @@ export interface ByteSource {
 
 /** What the upload needs from a bulk connection. `HostConnection` is one. */
 export interface UploadLane {
+  readonly serverIdentity: string;
   request(request: Request, options?: { timeoutMs?: number }): Promise<Response>;
   disconnect(): void;
 }
@@ -105,7 +104,7 @@ export async function uploadFile(options: UploadFileOptions): Promise<UploadedFi
 
   const total = source.size;
   const transferId = (options.newTransferId ?? newTransferId)();
-  const opening = options.openLane();
+  let opening = options.openLane();
   let lane: UploadLane | undefined;
   // From the moment PREPARE is on its way the host may hold a partial, even
   // when the answer never arrives.
@@ -113,6 +112,7 @@ export async function uploadFile(options: UploadFileOptions): Promise<UploadedFi
   try {
     lane = await abortable(opening, signal);
     const open = lane;
+    const identity = open.serverIdentity;
     const ask = (request: Request, timeoutMs: number): Promise<Response> => abortable(open.request(request, { timeoutMs }), signal);
 
     prepared = true;
@@ -135,11 +135,27 @@ export async function uploadFile(options: UploadFileOptions): Promise<UploadedFi
     }
 
     const digest = bytesToHex(hasher.digest());
-    // An answer lost here leaves the outcome unknown; see the note at the top.
-    const published = (await ask(commitTerminalUpload(transferId, BigInt(total), digest), COMMIT_TIMEOUT_MS)).file?.upload;
+    let receipt: Response | undefined;
+    try {
+      receipt = await ask(commitTerminalUpload(transferId, BigInt(total), digest), COMMIT_TIMEOUT_MS);
+    } catch (error) {
+      const uncertain = error instanceof ConnectionClosedError || error instanceof RequestTimeoutError
+        || (error instanceof HostError && (error.code === "upload_commit_outcome_unknown" || error.code === "upload_commit_published_cleanup_failed"));
+      if (signal.aborted || !uncertain) throw error;
+    }
+    if (!receipt?.file?.upload) {
+      prepared = false;
+      open.disconnect();
+      lane = undefined;
+      opening = options.openLane();
+      lane = await abortable(opening, signal);
+      if (!identity || lane.serverIdentity !== identity) throw new UploadError("The upload's host changed.");
+      receipt = await abortable(lane.request(reconcileTerminalUpload(transferId), { timeoutMs: COMMIT_TIMEOUT_MS }), signal);
+    }
+    const published = receipt.file?.upload;
     // The desktop's rule (`emit_verified_upload`): the host's word that it
     // verified, about the same bytes.
-    if (!published?.verified || published.totalBytes !== BigInt(total) || published.blake3 !== digest || published.finalPath === "") {
+    if (!published?.verified || published.transferId !== transferId || published.totalBytes !== BigInt(total) || published.blake3 !== digest || published.finalPath === "") {
       throw new UploadError("The host could not verify the upload.");
     }
     return { hostPath: published.finalPath, name: published.destinationName, sizeBytes: total };

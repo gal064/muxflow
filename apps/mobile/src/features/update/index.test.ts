@@ -13,7 +13,8 @@ vi.mock("react-native", () => ({
   Linking: { openURL },
   AppState: { currentState: "active", addEventListener: vi.fn() },
 }));
-vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.9" } } }));
+vi.mock("expo-application", () => ({ nativeApplicationVersion: "0.1.9" }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.2.0" } } }));
 vi.mock("expo-file-system", () => ({
   File: Object.assign(function File() { return cached; }, { downloadFileAsync: download }),
   Paths: { cache: "cache" },
@@ -22,7 +23,7 @@ vi.mock("expo-intent-launcher", () => ({ startActivityAsync: startActivity }));
 vi.mock("../../session/log", () => ({ log: vi.fn() }));
 vi.mock("../../session/connectionManager", () => ({ toast }));
 
-import { installAppUpdate, openAppUpdates, openDesktopUpdates, updateStore } from "./index";
+import { installAppUpdate, openAppUpdates, openDesktopUpdates, startAppUpdateCheck, updateStore } from "./index";
 
 const RELEASE_PAGE = "https://github.com/gal064/muxflow/releases/latest";
 
@@ -32,7 +33,7 @@ describe("distribution update destinations", () => {
     openURL.mockReset().mockResolvedValue(undefined);
     download.mockReset().mockResolvedValue({ contentUri: "content://apk" });
     startActivity.mockReset().mockResolvedValue({ resultCode: 0 });
-    updateStore.setState({ update: null, downloading: false });
+    updateStore.setState({ update: null, checkStatus: "idle", downloading: false });
   });
 
   it("opens TestFlight for an iOS app update", async () => {
@@ -95,5 +96,19 @@ describe("distribution update destinations", () => {
     await installAppUpdate();
     expect(openURL.mock.calls).toEqual([[RELEASE_PAGE]]);
     expect(updateStore.getState().downloading).toBe(false);
+  });
+
+  it("compares the published update with the version of the installed app", async () => {
+    platform.OS = "android";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ version: "0.2.0" }),
+    }));
+    try {
+      startAppUpdateCheck();
+      await vi.waitFor(() => expect(updateStore.getState().update).toEqual({ version: "0.2.0" }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

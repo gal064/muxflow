@@ -75,8 +75,8 @@ Decisions made during planning:
 - Wire change lands on host + mobile in one branch (CLAUDE.md: no
   compatibility arms). Desktop only recompiles the proto; it ignores the new
   operations.
-- Audio crosses the wire as one `Request.data` payload (no chunking): a
-  30 s mono 16 kHz AAC utterance is ~200 KB against a 16 MiB frame limit.
+- Audio crosses the wire in one `Request.voice.audio` payload. A
+  30 s mono 16 kHz AAC-LC utterance is ~120 KB against a 16 MiB frame limit.
   Host rejects audio over 8 MiB.
 
 ## 2. Facts the plan relies on
@@ -131,7 +131,7 @@ in wave 3 and recorded in `docs/mobile/qa.md`.
 | Path | Budget | How the design meets it |
 | --- | --- | --- |
 | Press-in → recording indicator | < 100 ms | `prepareToRecordAsync()` runs when the Voice screen opens, not on press. Press only calls `record()`. |
-| Release → transcript on screen (warm, ≤ 10 s speech) | ≤ 1.5 s | 16 kHz mono AAC at 48 kbps is ~6 KB/s (60 KB per 10 s: ~2 SSH write chunks); symphonia decode and PCM transfer stay small; Nano Q8 runs with `num_threads = min(4, cpus)`. |
+| Release → transcript on screen (warm, ≤ 10 s speech) | ≤ 1.5 s | 16 kHz mono AAC-LC at 32 kbps uses ~4 KB/s (~40 KB per 10 s). Symphonia decode and PCM transfer stay small. Nano Q8 runs with `num_threads = min(4, cpus)`. |
 | Release → text lands in the pane | ≤ 2.5 s | Phone chains `TERMINAL_INPUT` immediately after the transcript; no host-side typing hop. |
 | Cold sidecar (first use after 5 min idle) | hidden behind screen open; worst case ≤ 12 s with a visible "warming up" state | STATUS `warm` on screen open loads the model while the user reads the screen and presses; a session is back-and-forth, so it stays hot afterwards. |
 | Agent `Stop` → reply audio starts | ≤ 2.5 s | The host synthesizes on `Stop` and pushes text + MP3 to the voice-active connection; the phone does one file write and plays. No request round trip. |
@@ -279,7 +279,7 @@ message VoiceEvent { VoiceProvisionProgress provision = 1; VoiceStatus status = 
   PROVISION / TRANSCRIBE / SPEAK are `(Mutation, Control, Detached)` — they
   spawn a process and write the cache dir, must not hold the reader loop, and a
   read-only host must not start downloading. Audio rides as one payload
-  (30 s AAC ≈ 250 KB in, MP3 ≈ 300 KB out, ~2 % of `MAX_FRAME_BYTES`); input
+  (30 s AAC ≈ 120 KB in, MP3 ≈ 300 KB out, ~2 % of `MAX_FRAME_BYTES`); input
   is capped at 8 MiB and output at 4 MiB (see §2b). The bulk lane needs a bound connection and
   is for file bodies; a voice exchange is a one-shot whose `Cancel` should
   arrive on the same connection. If head-of-line blocking of terminal output
@@ -599,7 +599,7 @@ Follow the terminal feature's split: route file is param plumbing, screen in
     `setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true,
     interruptionMode: "duckOthers" })`; explicit preset
     `{ extension: ".m4a", sampleRate: 16000, numberOfChannels: 1, bitRate:
-    48000, android: { outputFormat: "mpeg4", audioEncoder: "aac" } }`.
+    32000, android: { outputFormat: "mpeg4", audioEncoder: "aac" } }`.
 - `VoiceScreen.tsx` — header as in `TerminalScreen` (back, agent title,
   `StatusPill`, an "End session" action); scrolling message list: "you"
   bubbles show the transcript, "agent" bubbles show the reply text

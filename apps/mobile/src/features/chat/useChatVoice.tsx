@@ -4,18 +4,17 @@
 
 import { useLayoutEffect, useMemo } from "react";
 
-import { ChatConnection } from "../../protocol/gen/chat_pb";
-import { toast } from "../../session/connectionManager";
+import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
 import { sessionStore } from "../../store/sessionStore";
-import { canStop, hasCurrentSnapshot, withDictation, type ChatPane } from "./chatModel";
+import { canStop, hasCurrentSnapshot, turnOf, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
 import { followChatReplies } from "./followChatReplies";
 import { readDraft, writeDraft } from "./drafts";
 
 export type ChatVoiceParts = VoiceModeParts;
 
-export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping, sendsNow, onStop, onKeyboard, dictate }: {
+export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping, sendsNow, onStop, onKeyboard, dictate, park }: {
   paneId: string;
   sessionId: string;
   serverIdentity: string;
@@ -32,20 +31,35 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
   onKeyboard: () => void;
   /** Sends a dictated transcript as Send would. */
   dictate: (text: string) => Promise<void>;
+  /** Puts a voice message that was not sent at the end of the reply field. */
+  park: (text: string) => void;
 }): ChatVoiceParts | undefined {
   const routing = useMemo((): VoiceRouting => ({
     chat: true,
     inVoiceMode: () => chatStore.getState().voiceMode[paneId] === true,
     // Voice mode sends what was said; a dictation goes with the reply field's draft and files.
-    send: (text) => chatClient.send(paneId, text),
-    // The chat was left before its dictation came back: it waits in the
-    // chat's reply field, after what was typed there, rather than going
-    // without it.
+    send: (text) => chatClient.sendConfirmed(paneId, text),
+    // The chat was left before its dictation came back: it goes with the
+    // chat's kept draft, which leaves the field as Send takes it, and comes
+    // back if the message did not go. Leaving dropped the files.
     orphan: async (text) => {
-      writeDraft(serverIdentity, paneId, withDictation(readDraft(serverIdentity, paneId), text));
-      toast("Your dictation is in the chat's reply field.");
+      const draft = readDraft(serverIdentity, paneId);
+      writeDraft(serverIdentity, paneId, "");
+      let sent = false;
+      try {
+        sent = await chatClient.sendConfirmed(paneId, withDictation(draft, text));
+        return sent;
+      } finally {
+        if (!sent && readDraft(serverIdentity, paneId) === "") writeDraft(serverIdentity, paneId, draft);
+      }
     },
-    canSubmit: (target) => chatClient.pane(target)?.status === "open",
+    // The take holds the chat, so leaving its screen does not close it; only the pane going does.
+    canSubmit: (target) => {
+      const status = chatClient.pane(target)?.status;
+      return status !== undefined && status !== "gone";
+    },
+    hold: () => chatClient.acquire(paneId),
+    park: (text) => writeDraft(serverIdentity, paneId, withDictation(readDraft(serverIdentity, paneId), text)),
   }), [paneId, serverIdentity]);
   const dictateText = useMemo(() => (text: string, _typeIntoPane: TypeIntoPane) => dictate(text), [dictate]);
   const { parts, controller } = useVoiceMode({
@@ -57,11 +71,13 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
     gone: pane?.status === "gone",
     screenHint: chatHint(pane),
     working: canStop(pane, connected),
+    waiting: turnOf(pane) === ChatTurnState.WAITING,
     stopping: stopping || !connected || !hasCurrentSnapshot(pane),
     sendsNow,
     onStop,
     onKeyboard,
     dictate: dictateText,
+    park,
     routing,
   });
 

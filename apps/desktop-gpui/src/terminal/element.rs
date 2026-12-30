@@ -266,6 +266,16 @@ impl PreeditFrame {
     }
 }
 
+/// Fill the reserved strip and the fraction left by flooring to whole cells.
+/// A larger gap belongs to a smaller tmux grid, e.g. during a resize.
+fn margin(gap: Pixels, cell: Pixels, reserved: Pixels) -> Pixels {
+    if gap > px(0.) && gap < cell + reserved {
+        gap
+    } else {
+        px(0.)
+    }
+}
+
 impl Element for TerminalElement {
     type RequestLayoutState = ();
     type PrepaintState = PaneFrame;
@@ -440,18 +450,41 @@ impl Element for TerminalElement {
         }));
         let cache_ref = cache.borrow();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let columns = cache_ref.columns;
+            let right = margin(
+                bounds.right() - origin.x - cell_w * columns as f32,
+                cell_w,
+                grid.metrics.scrollbar_width,
+            );
+            let bottom = margin(
+                bounds.bottom() - origin.y - cell_h * grid.rows as f32,
+                cell_h,
+                px(0.),
+            );
             for (row, entry) in cache_ref.rows.iter().enumerate().take(grid.rows) {
                 let Some(entry) = entry else {
                     continue;
                 };
                 let y = origin.y + cell_h * row as f32;
-                for span in &entry.spec.bg {
+                let mut paint_span = |span: &grid::BgSpan, extra: Pixels, height: Pixels| {
                     let left = origin.x + cell_w * span.start as f32;
-                    let width = cell_w * (span.end - span.start) as f32;
+                    let width = cell_w * (span.end - span.start) as f32 + extra;
                     window.paint_quad(fill(
-                        Bounds::new(point(left, y), size(width, cell_h)),
+                        Bounds::new(point(left, y), size(width, height)),
                         hsla(span.color),
                     ));
+                };
+                let height = if row + 1 == grid.rows {
+                    cell_h + bottom
+                } else {
+                    cell_h
+                };
+                for span in &entry.spec.bg {
+                    let extra = if span.end == columns { right } else { px(0.) };
+                    paint_span(span, extra, height);
+                }
+                for span in &entry.spec.overlays {
+                    paint_span(span, px(0.), cell_h);
                 }
             }
             for (row, entry) in cache_ref.rows.iter().enumerate().take(grid.rows) {
@@ -590,6 +623,20 @@ fn paint_cursor(
 mod tests {
     use super::*;
     use gpui_kit::{FontId, GlyphId, ShapedGlyph, ShapedRun};
+
+    #[test]
+    fn margins_cover_only_the_scrollbar_and_sub_cell_remainder() {
+        let right = |gap| margin(px(gap), px(8.), px(14.));
+        let bottom = |gap| margin(px(gap), px(17.), px(0.));
+        assert_eq!(right(14.), px(14.));
+        assert_eq!(right(21.), px(21.));
+        assert_eq!(bottom(16.), px(16.));
+        assert_eq!(right(22.), px(0.));
+        assert_eq!(bottom(17.), px(0.));
+        assert_eq!(right(400.), px(0.));
+        assert_eq!(bottom(300.), px(0.));
+        assert_eq!(right(-8.), px(0.));
+    }
 
     fn glyph(index: usize, x: f32) -> ShapedGlyph {
         ShapedGlyph {

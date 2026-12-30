@@ -18,6 +18,7 @@ import {
   chatInterrupt,
   chatLoadOlder,
   chatOpen,
+  chatToolDetails,
   chatRewind,
   chatSend,
   chatSendNow,
@@ -99,6 +100,11 @@ export class ChatClient {
   /** A previous visit's CLOSE must be answered before another OPEN. A lost answer can be retried. */
   private readonly closing = new Map<string, Promise<Response> | undefined>();
   private readonly retries = new Map<string, number>();
+  /**
+   * Messages that left `outgoing` without reaching the host: refused when sent
+   * again, or dropped by `reset`. Kept until `confirmed` reads them.
+   */
+  private readonly lost = new Set<string>();
   /**
    * Chats no screen holds, least recently let go first, shaped as after a
    * reconnect. They are not in the store and not subscribed: the host was
@@ -251,7 +257,14 @@ export class ChatClient {
     const token = Symbol(paneId);
     this.opening.set(paneId, token);
     this.log(`chat.open pane=${paneId} reason=${pane.revision === undefined ? "first" : "again"}`);
-    connection.request(chatOpen(this.target(pane))).then(
+    if (pane.loadingOlder || pane.pendingPage) {
+      // A page for the previous first item cannot extend a patch in flight.
+      this.put({ ...pane, loadingOlder: false, pendingPage: undefined, snapshotSeq: pane.snapshotSeq + 1 });
+    }
+    const resume = pane.generation && pane.revision !== undefined && this.sameConversation(pane)
+      ? { generation: pane.generation, revision: pane.revision, firstItemId: pane.items[0]?.id ?? "" }
+      : undefined;
+    connection.request(chatOpen(this.target(pane), resume)).then(
       () => {
         if (this.opening.get(paneId) !== token) return;
         this.opening.delete(paneId);
@@ -309,7 +322,7 @@ export class ChatClient {
     if (!pane || !this.holders.has(event.paneId) || pane.status === "gone") return;
     const outcome = applyChatEvent(pane, event);
     this.put(outcome.pane);
-    if (event.change.case === "snapshot") this.resendUnsure(event.paneId);
+    if (event.change.case === "snapshot" && !outcome.reopen) this.resendUnsure(event.paneId);
     if (outcome.reopen) {
       this.log(`chat.resync pane=${event.paneId} held=${pane.revision ?? "none"} got=${event.revision} change=${event.change.case ?? "none"}`);
       this.open(event.paneId);
@@ -373,6 +386,9 @@ export class ChatClient {
     this.reopenWanted.clear();
     this.kept.clear();
     for (const paneId of Object.keys(this.options.store.getState().panes)) this.dropUnsure(paneId);
+    for (const pane of Object.values(this.options.store.getState().panes)) {
+      for (const message of pane.outgoing) if (!message.acked) this.lost.add(message.id);
+    }
     this.retries.clear();
     this.options.store.setState((state) => ({
       ...state,
@@ -391,12 +407,53 @@ export class ChatClient {
    * `text` may be empty.
    */
   async send(paneId: string, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<void> {
+    await this.post(paneId, text, attachments);
+  }
+
+  /**
+   * Sends `text` and settles once the host has it: true then, false when its
+   * chat went first. A SEND whose answer was lost waits for the snapshot that
+   * settles it. The caller holds the pane (`acquire`) until this settles.
+   */
+  async sendConfirmed(paneId: string, text: string): Promise<boolean> {
+    const id = await this.post(paneId, text, []);
+    return this.confirmed(paneId, id);
+  }
+
+  private async post(paneId: string, text: string, attachments: readonly OutgoingAttachment[]): Promise<string> {
     const pane = this.requirePane(paneId);
     if (!this.live()) throw new Error("Not connected.");
     const id = newClientMessageId();
     const message: OutgoingMessage = { id, text, acked: false, ...(attachments.length > 0 ? { attachments } : {}) };
     this.update(paneId, (held) => ({ ...held, outgoing: [...held.outgoing, message] }));
     await this.deliver(pane, id, text, true, attachments);
+    return id;
+  }
+
+  /**
+   * True once the host answered message `id`, or a snapshot replaced it; false
+   * when its pane went first, a reset dropped it, or the host refused it when
+   * it was sent again.
+   * A SEND sent again after a snapshot is waited for too.
+   */
+  private confirmed(paneId: string, id: string): Promise<boolean> {
+    const settled = (): boolean | undefined => {
+      if (this.lost.delete(id)) return false;
+      const pane = this.pane(paneId);
+      if (!pane || pane.status === "gone") return false;
+      const message = pane.outgoing.find((entry) => entry.id === id);
+      return !message || message.acked ? true : undefined;
+    };
+    const now = settled();
+    if (now !== undefined) return Promise.resolve(now);
+    return new Promise((resolve) => {
+      const unsubscribe = this.options.store.subscribe(() => {
+        const result = settled();
+        if (result === undefined) return;
+        unsubscribe();
+        resolve(result);
+      });
+    });
   }
 
   /** One SEND of an outgoing message. */
@@ -416,6 +473,8 @@ export class ChatClient {
           return;
         }
       } else if (error instanceof HostError) {
+        // Before the message goes, which is what a `confirmed` waiting on it sees.
+        if (!first) this.lost.add(id);
         mark(() => undefined);
         if (first) throw error;
         this.options.onUnconfirmed?.(paneId, text, error);
@@ -507,10 +566,26 @@ export class ChatClient {
     await this.request(chatStopTask(this.target(this.requirePane(paneId)), taskId));
   }
 
+  /** Keep the result on the exact row that asked. A replacement invalidates it. */
+  async loadTool(paneId: string, item: ChatItem): Promise<void> {
+    const pane = this.requirePane(paneId);
+    const key = item.tool?.detailsKey;
+    if (!key || !hasCurrentSnapshot(pane) || !pane.items.includes(item)) return;
+    const hold = this.holds.get(paneId);
+    const response = await this.request(chatToolDetails(this.target(pane), item.id, key));
+    const tool = response.chat?.tool;
+    if (!tool) throw new Error("Tool details unavailable.");
+    if (hold !== this.holds.get(paneId)) return;
+    this.update(paneId, (held) => ({
+      ...held,
+      items: held.items.map((row) => row === item ? { ...row, tool } : row),
+    }));
+  }
+
   /** The page before what the pane holds. */
   async loadOlder(paneId: string): Promise<void> {
     const pane = this.pane(paneId);
-    if (!pane || pane.status !== "open" || pane.loadingOlder || pane.olderCursor === "") return;
+    if (!pane || !hasCurrentSnapshot(pane) || pane.loadingOlder || pane.olderCursor === "") return;
     const snapshotSeq = pane.snapshotSeq;
     const cursor = pane.olderCursor;
     const hold = this.holds.get(paneId);

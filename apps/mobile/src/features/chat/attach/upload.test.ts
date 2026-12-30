@@ -60,6 +60,7 @@ interface Sent {
  * test replace one answer.
  */
 class FakeLane implements UploadLane {
+  serverIdentity = "server";
   readonly sent: Sent[] = [];
   readonly partials = new Map<string, { name: string; total: bigint; bytes: number[] }>();
   readonly published = new Map<string, Uint8Array>();
@@ -303,17 +304,31 @@ describe("an upload that fails", () => {
     }
   });
 
-  it("fails when the commit answer is lost, without asking what became of it", async () => {
+  it.each(["timeout", "closed", "changed server", "wrong receipt", "unknown", "published", "missing"])("reconciles one lost commit on the same server (%s)", async (reason) => {
     const lane = new FakeLane();
+    const fresh = new FakeLane();
+    if (reason === "changed server") fresh.serverIdentity = "other";
+    let receipt: Response;
     lane.answer = (sent, honest) => {
-      if (sent.operation === Operation.COMMIT_TERMINAL_UPLOAD) throw new RequestTimeoutError(9n);
-      return honest();
+      if (sent.operation !== Operation.COMMIT_TERMINAL_UPLOAD) return honest();
+      receipt = honest();
+      if (reason === "unknown") throw new HostError("upload_commit_outcome_unknown", "unknown");
+      if (reason === "published") throw new HostError("upload_commit_published_cleanup_failed", "cleanup failed");
+      if (reason === "missing") return ok({});
+      if (reason === "wrong receipt") receipt.file!.upload!.transferId = "other";
+      throw reason === "timeout" ? new RequestTimeoutError(9n) : new ConnectionClosedError("networkLost");
     };
-    const error = await failure(run(lane, sourceOf("a.txt", bytesOf(10))));
-    expect(error.message).toBe("The host didn't answer in time.");
-    expect(lane.operations()).not.toContain(Operation.RECONCILE_TERMINAL_UPLOAD);
-    expect(lane.operations().at(-1)).toBe(Operation.CANCEL_TERMINAL_UPLOAD);
+    fresh.answer = ({ request }) => {
+      expect(request.file!.transferId).toBe(lane.sent[0]!.request.file!.transferId);
+      return receipt;
+    };
+    const result = run(lane, sourceOf("a.txt", bytesOf(10)), { openLane: async () => lane.disconnects ? fresh : lane });
+    if (reason === "changed server" || reason === "wrong receipt") await failure(result);
+    else expect((await result).sizeBytes).toBe(10);
+    expect(fresh.operations()).toEqual(reason === "changed server" ? [] : [Operation.RECONCILE_TERMINAL_UPLOAD]);
+    expect(lane.operations().at(-1)).toBe(Operation.COMMIT_TERMINAL_UPLOAD);
     expect(lane.disconnects).toBe(1);
+    expect(fresh.disconnects).toBe(1);
   });
 
   it("sends no cancel down a connection that is gone, and still closes it", async () => {

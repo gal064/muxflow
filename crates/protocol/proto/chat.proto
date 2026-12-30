@@ -61,6 +61,8 @@ enum ChatAction {
   // ends, they are answered then, and the request is refused with
   // `chat_turn_busy` or a notice says so. Sent only while a message waits.
   CHAT_ACTION_SEND_NOW = 15;
+  // Fetch the full bounded tool for a row that the user expanded or copied.
+  CHAT_ACTION_GET_TOOL_DETAILS = 16;
 }
 
 enum ChatPermissionMode {
@@ -191,6 +193,11 @@ message ChatTool {
   uint64 tokens = 14;
   // SUBAGENT: it runs in the background, apart from the turn.
   bool background = 15;
+  // Nonempty when this row omits output or shortens detail. Identifies the
+  // omitted content so an answer cannot attach to a newer version.
+  string details_key = 16;
+  bool has_output = 17;
+  bool detail_truncated = 18;
 }
 
 // A file sent with a user message, already on the host.
@@ -352,8 +359,14 @@ message ChatState {
   uint64 turns_ended = 13;
 }
 
-// Everything a client needs to draw a chat it has just opened. It replaces
-// whatever the client held for the pane.
+// OPEN can resume a contiguous suffix through revision. The generation is
+// unique to this host timeline, including across daemon restarts and resets.
+message ChatResume {
+  string generation = 1;
+  uint64 revision = 2;
+  string first_item_id = 3;
+}
+
 message ChatSnapshot {
   // The revision of the last change included: the same as its event's.
   uint64 revision = 1;
@@ -361,9 +374,13 @@ message ChatSnapshot {
   ChatCatalog catalog = 3;
   // The newest items, oldest first, at most 200.
   repeated ChatItem items = 4;
-  // Passed to LOAD_OLDER for the items before `items`. Empty when there are
-  // none.
+  // LOAD_OLDER cursor before the merged window, empty at the beginning.
   string older_cursor = 5;
+  string generation = 6;
+  // Present only on resume. Upsert these whole items in timeline order over
+  // this exact base, retaining unchanged items and any omitted catalog.
+  // Without a base, replace everything. State and cursor are authoritative.
+  optional uint64 base_revision = 7;
 }
 
 message ChatRequest {
@@ -399,6 +416,9 @@ message ChatRequest {
   repeated ChatAttachment attachments = 13;
   // STOP_TASK: a `ChatBackgroundTask.id`.
   string task_id = 14;
+  ChatResume resume = 15;
+  // GET_TOOL_DETAILS pairs this with item_id.
+  string details_key = 16;
 }
 
 message ChatResponse {
@@ -420,6 +440,7 @@ message ChatResponse {
   uint64 revision = 5;
   // TERMINAL_COMMANDS: the agent's commands and skills, without Muxflow's own.
   repeated ChatCommand commands = 6;
+  ChatTool tool = 7;
 }
 
 // Text appended to a `streaming` item.

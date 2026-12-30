@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTimer } from "../../protocol/backgroundTimer";
 import { ConnectionClosedError, HostError } from "../../protocol/HostConnection";
 import { Operation, ResponseSchema, VoiceReadiness, VoiceResponseSchema, VoiceSpeechSchema, type VoiceSpeech } from "../../protocol/gen/envelope_pb";
+import type { VoiceAudioHold } from "./audioPorts";
 import type { VoiceHaptics } from "./haptics";
 import type { VoiceTones } from "./tones";
 import { VoiceRecorderCoordinator } from "./recorderCoordinator";
 import { FakeConnection, FakeFiles, FakePlayer, FakeRecorder, speechResponse, statusResponse, transcriptResponse } from "./testing";
-import { MAX_UTTERANCE_MS, MIN_UTTERANCE_MS, SCREEN_OFF_CHECK_MS, SESSION_REFRESH_MS, TRANSCRIBE_RECONNECT_WAIT_MS, VoiceController, type VoiceControllerOptions } from "./VoiceController";
+import { MAX_UTTERANCE_MS, MIN_UTTERANCE_MS, SCREEN_OFF_CHECK_MS, SESSION_REFRESH_MS, TRANSCRIBE_RECONNECT_WAIT_MS, TAKE_DEADLINE_MS, VoiceController, type TakeRoute, type VoiceControllerOptions } from "./VoiceController";
 import { createVoiceStore, latestReply } from "./voiceStore";
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -28,6 +29,16 @@ class FakeTones implements VoiceTones {
   failed() { this.calls.push("failed"); }
 }
 
+class FakeAudioHold implements VoiceAudioHold {
+  readonly calls: string[] = [];
+  private holders = 0;
+  /** Appended to each call, to see what else was true at that moment. */
+  probe: () => string = () => "";
+  get held() { return this.holders > 0; }
+  acquire() { this.holders += 1; this.calls.push(`acquire${this.probe()}`); }
+  release() { this.holders -= 1; this.calls.push(`release${this.probe()}`); }
+}
+
 function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHoldMs = 0, backgroundTimer?: BackgroundTimer) {
   const haptics = new FakeHaptics();
   const tones = new FakeTones();
@@ -39,7 +50,9 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
   const recorderCoordinator = new VoiceRecorderCoordinator();
   const player = new FakePlayer();
   const files = new FakeFiles();
+  const audioHold = new FakeAudioHold();
   let foreground = true;
+  let inBackground = false;
   let canSubmit = true;
   let autoPlay = true;
   let screenOff = false;
@@ -60,6 +73,7 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     player,
     files,
     appInForeground: () => foreground,
+    appInBackground: () => inBackground,
     canPlayScreenOff: () => screenOff,
     backgroundTimer,
     autoPlay,
@@ -70,6 +84,7 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     },
     haptics,
     tones,
+    audioHold,
     toast: (message) => toasts.push(message),
     log: (line) => logs.push(line),
     now: () => Date.now(),
@@ -83,11 +98,13 @@ function harness(agentId = "agent-a", paneId = "%3", submitDelayMs = 0, tailHold
     files,
     haptics,
     tones,
+    audioHold,
     controller,
     toasts,
     logs,
     keepAlive,
     setForeground: (value: boolean) => { foreground = value; },
+    setBackground: (value: boolean) => { inBackground = value; foreground = !value; },
     setScreenOff: (value: boolean) => { screenOff = value; },
     setCanSubmit: (value: boolean) => { canSubmit = value; },
     setAutoPlay: (value: boolean) => { autoPlay = value; controller.setAutoPlay(value); },
@@ -722,28 +739,44 @@ describe("VoiceController", () => {
       expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(2);
     });
 
-    it("gives up with the error when no connection comes back in time", async () => {
+    it("keeps waiting past one reconnect wait, and gives up at the take's deadline", async () => {
       const { h, utterance } = await dropDuringTranscription();
       await vi.advanceTimersByTimeAsync(TRANSCRIBE_RECONNECT_WAIT_MS);
+      expect(h.toasts).toEqual([]);
+      await vi.advanceTimersByTimeAsync(TAKE_DEADLINE_MS - TRANSCRIBE_RECONNECT_WAIT_MS);
       await utterance;
       expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
       expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
-      expect(h.toasts).toEqual(["Lost the connection to the host."]);
+      expect(h.toasts).toEqual(["Your voice message wasn't sent."]);
       expect(h.store.getState().sessions["agent-a"]?.phase).toBe("idle");
+      // A connection that comes back later transcribes nothing.
+      h.connection.state = "connected";
+      h.controller.onConnected();
+      await settle();
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
     });
 
-    it("retries only once: a second drop fails the take", async () => {
+    it("transcribes again after each drop, and sends once", async () => {
       const { h, utterance } = await dropDuringTranscription();
+      let calls = 0;
       h.connection.answer(Operation.VOICE_TRANSCRIBE, () => {
-        h.connection.state = "reconnecting";
-        throw new ConnectionClosedError("networkLost");
+        calls += 1;
+        if (calls === 1) {
+          h.connection.state = "reconnecting";
+          throw new ConnectionClosedError("networkLost");
+        }
+        return transcriptResponse("the long message");
       });
       h.connection.state = "connected";
       h.controller.onConnected();
+      await settle();
+      h.connection.state = "connected";
+      h.controller.onConnected();
       await utterance;
-      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(2);
-      expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
-      expect(h.toasts).toEqual(["Lost the connection to the host."]);
+      expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(3);
+      const input = h.connection.of(Operation.TERMINAL_INPUT).map((r) => new TextDecoder().decode(r.data));
+      expect(input).toEqual(["the long message", "\r"]);
+      expect(h.toasts).toEqual([]);
     });
 
     it("stops waiting when the session ends", async () => {
@@ -1667,7 +1700,7 @@ describe("VoiceController on a terminal's screen (voice mode and dictation)", ()
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  function terminal(submit?: VoiceControllerOptions["submit"]) {
+  function terminal(submit?: TakeRoute["submit"]) {
     const h = harness();
     const haptics = new FakeHaptics();
     const controller = new VoiceController({
@@ -1686,7 +1719,7 @@ describe("VoiceController on a terminal's screen (voice mode and dictation)", ()
       tailHoldMs: 0,
       canSubmit: () => present,
       haptics,
-      ...(submit ? { submit } : {}),
+      ...(submit ? { route: () => ({ submit }) } : {}),
     });
     let present = true;
     return { ...h, controller, haptics, leave: () => { present = false; } };
@@ -1730,8 +1763,257 @@ describe("VoiceController on a terminal's screen (voice mode and dictation)", ()
     t2.controller.beginUtterance();
     await settle();
     await t2.controller.endUtterance();
-    // The paste went, the Enter did not, and no "sent" is played for it.
+    // The paste went, the Enter did not: no "sent" is played for it, and the user is told.
     expect(t2.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(1);
-    expect(t2.haptics.calls).toEqual(["listening"]);
+    expect(t2.haptics.calls).toEqual(["listening", "failed"]);
+  });
+});
+
+describe("VoiceController after release, whatever the user does next", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  function released(route: () => TakeRoute) {
+    const h = harness();
+    const haptics = new FakeHaptics();
+    const toasts: string[] = [];
+    const controller = new VoiceController({
+      serverIdentity: "server-a",
+      sessionKey: "agent-r",
+      paneId: "%4",
+      sessionId: "$1",
+      store: h.store,
+      getConnection: () => h.connection.asHostConnection(),
+      recorder: h.recorder,
+      recorderCoordinator: h.recorderCoordinator,
+      player: h.player,
+      files: h.files,
+      appInForeground: () => true,
+      submitDelayMs: 0,
+      tailHoldMs: 0,
+      haptics,
+      toast: (message) => toasts.push(message),
+      route,
+    });
+    /** Records a take and releases it; resolves to the release's promise, which settles when the take has landed or failed. */
+    const take = async () => {
+      controller.focus(false);
+      await settle();
+      controller.beginUtterance();
+      await settle();
+      return { landed: controller.endUtterance() };
+    };
+    return { ...h, controller, haptics, toasts, take };
+  }
+
+  it("settles the route at release and lets go of what it holds once the take has landed", async () => {
+    const calls: string[] = [];
+    const t = released(() => {
+      calls.push("route");
+      return { submit: async (said) => { calls.push(`submit ${said}`); }, end: () => calls.push("end") };
+    });
+    t.connection.answer(Operation.VOICE_TRANSCRIBE, () => {
+      calls.push("transcribe");
+      return transcriptResponse("ship it");
+    });
+    await (await t.take()).landed;
+    expect(calls).toEqual(["route", "transcribe", "submit ship it", "end"]);
+    expect(t.haptics.calls).toEqual(["listening", "sent"]);
+  });
+
+  it("waits for a connection lost after the transcript, past one reconnect wait, then sends", async () => {
+    const sent: string[] = [];
+    const t = released(() => ({ submit: async (said) => { sent.push(said); } }));
+    t.connection.answer(Operation.VOICE_TRANSCRIBE, () => {
+      t.connection.state = "reconnecting";
+      return transcriptResponse("ship it");
+    });
+    const { landed } = await t.take();
+    // Longer than one TRANSCRIBE_RECONNECT_WAIT_MS, still inside the deadline.
+    await vi.advanceTimersByTimeAsync(TRANSCRIBE_RECONNECT_WAIT_MS + 30_000);
+    expect(sent).toEqual([]);
+    t.connection.state = "connected";
+    t.controller.onConnected();
+    await landed;
+    expect(sent).toEqual(["ship it"]);
+    expect(t.toasts).toEqual([]);
+  });
+
+  it("fails after the deadline, keeps the transcript in the reply field, and sends nothing late", async () => {
+    const sent: string[] = [];
+    const parked: string[] = [];
+    let ended = 0;
+    const t = released(() => ({
+      submit: async (said) => { sent.push(said); },
+      park: (said) => { parked.push(said); return true; },
+      end: () => { ended += 1; },
+    }));
+    // A slow transcript, then the connection is lost until well after the deadline.
+    t.connection.answer(Operation.VOICE_TRANSCRIBE, () => new Promise((resolve) => setTimeout(() => {
+      t.connection.state = "reconnecting";
+      resolve(transcriptResponse("ship it"));
+    }, TAKE_DEADLINE_MS - 30_000)));
+    const { landed } = await t.take();
+    await vi.advanceTimersByTimeAsync(TAKE_DEADLINE_MS);
+    await landed;
+    expect(parked).toEqual(["ship it"]);
+    expect(t.toasts).toEqual(["Your voice message wasn't sent. It's in the reply field."]);
+    expect(t.haptics.calls).toEqual(["listening", "failed"]);
+    expect(ended).toBe(1);
+    expect(t.store.getState().sessions["agent-r"]?.phase).toBe("idle");
+    // The connection comes back: the expired take stays unsent.
+    t.connection.state = "connected";
+    t.controller.onConnected();
+    await vi.advanceTimersByTimeAsync(TRANSCRIBE_RECONNECT_WAIT_MS);
+    expect(sent).toEqual([]);
+  });
+
+  it("puts a voice message the host never confirmed in the reply field, without the sent haptic", async () => {
+    const parked: string[] = [];
+    const t = released(() => ({ submit: async () => false, park: (said) => { parked.push(said); return true; } }));
+    await (await t.take()).landed;
+    expect(parked).toEqual(["list the files in this directory"]);
+    expect(t.toasts).toEqual(["Couldn't confirm your voice message was sent. It's in the reply field."]);
+    expect(t.haptics.calls).toEqual(["listening", "failed"]);
+  });
+
+  it("says a take whose transcription never answered was not sent", async () => {
+    const t = released(() => ({ submit: async () => undefined, park: () => true }));
+    t.connection.answer(Operation.VOICE_TRANSCRIBE, () => new Promise(() => undefined));
+    const { landed } = await t.take();
+    await vi.advanceTimersByTimeAsync(TAKE_DEADLINE_MS);
+    await landed;
+    expect(t.toasts).toEqual(["Your voice message wasn't sent."]);
+  });
+
+  it("puts a refused voice message in the reply field, and says when the agent left before it went", async () => {
+    const parked: string[] = [];
+    const t = released(() => ({ submit: async () => { throw new HostError("chat_turn_busy", "The agent is busy."); }, park: (said) => { parked.push(said); return true; } }));
+    await (await t.take()).landed;
+    expect(parked).toEqual(["list the files in this directory"]);
+    expect(t.toasts).toHaveLength(1);
+
+    const h = harness();
+    const left = new VoiceController({
+      serverIdentity: "server-a", sessionKey: "agent-l", paneId: "%5", sessionId: "$1", store: h.store,
+      getConnection: () => h.connection.asHostConnection(), recorder: h.recorder, recorderCoordinator: h.recorderCoordinator,
+      player: h.player, files: h.files, appInForeground: () => true, submitDelayMs: 0, tailHoldMs: 0,
+      canSubmit: () => false, toast: (message) => h.toasts.push(message),
+    });
+    left.focus(false);
+    await settle();
+    left.beginUtterance();
+    await settle();
+    await left.endUtterance();
+    expect(h.toasts).toEqual(["The agent has left. Your voice message wasn't sent."]);
+    expect(h.connection.of(Operation.TERMINAL_INPUT)).toHaveLength(0);
+  });
+});
+
+describe("VoiceController pausing other audio", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("holds from focus through a take and a reply, and gives it back on blur", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.controller.beginUtterance();
+    await settle();
+    await h.controller.endUtterance();
+    h.controller.onVoiceReply(reply("agent-a", "Done."));
+    expect(h.player.playing).toBe(true);
+    h.player.emit({ positionMs: 0, durationMs: 1_000, playing: false, finished: true });
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.controller.blur();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("keeps it through iOS inactive, gives it back in the background, and holds again on return", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+
+    h.setForeground(false);
+    h.controller.onAppInactive();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+    h.setBackground(true);
+    h.controller.onAppBackground();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+
+    h.setBackground(false);
+    h.controller.onAppActive();
+    expect(h.audioHold.calls).toEqual(["acquire", "release", "acquire"]);
+  });
+
+  it("keeps it while replies play with the phone off, until the phone is used elsewhere", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+
+    h.setBackground(true);
+    h.setScreenOff(true);
+    h.controller.onAppInactive();
+    h.controller.onAppBackground();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    h.setScreenOff(false);
+    await vi.advanceTimersByTimeAsync(SCREEN_OFF_CHECK_MS);
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("keeps it until a locked take left on blur has stopped recording", async () => {
+    const h = harness();
+    h.audioHold.probe = () => ` recording=${h.recorder.recording}`;
+    h.controller.focus();
+    await settle();
+    h.controller.beginUtterance();
+    await settle();
+    h.controller.lockUtterance();
+
+    h.controller.blur();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire recording=false", "release recording=false"]);
+    expect(h.connection.of(Operation.VOICE_TRANSCRIBE)).toHaveLength(1);
+  });
+
+  it("holds on the next focus after a screen that was left while the app was in the background", async () => {
+    const h = harness();
+    h.controller.focus();
+    await settle();
+    h.setBackground(true);
+    h.controller.onAppBackground();
+    // The screen goes while backgrounded (a take landed), so no `onAppActive` reaches it on return.
+    h.controller.blur();
+    h.setBackground(false);
+
+    h.controller.focus();
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release", "acquire"]);
+  });
+
+  it("keeps it until a recorder prepare still running at blur has settled", async () => {
+    const h = harness();
+    h.controller.focus();
+    h.controller.blur();
+    expect(h.audioHold.calls).toEqual(["acquire"]);
+
+    await settle();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
+  });
+
+  it("gives it back when the session ends, and never holds outside a focused screen", async () => {
+    const h = harness();
+    h.controller.onAppActive();
+    expect(h.audioHold.calls).toEqual([]);
+
+    h.controller.focus();
+    await settle();
+    h.controller.dispose();
+    expect(h.audioHold.calls).toEqual(["acquire", "release"]);
   });
 });

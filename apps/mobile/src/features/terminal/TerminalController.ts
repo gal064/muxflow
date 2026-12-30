@@ -47,6 +47,7 @@ export interface TerminalPage {
 
 /** Whether a person can be looking at the app; `appForeground.ts` reads it off `AppState`. */
 export interface AppForeground {
+  hideTerminal?: boolean;
   inForeground(): boolean;
   /** Calls `listener` each time the app comes to the foreground; returns the unsubscribe. */
   onForeground(listener: () => void): () => void;
@@ -197,11 +198,15 @@ export class TerminalController {
     this.unregister = this.options.registry.register(this.registration);
     this.options.store.getState().setFocusedPane(this.paneId);
     this.log("screen.focus");
-    this.unsubscribeBackground = this.foreground.onBackground(() => this.yieldSizing());
+    this.unsubscribeBackground = this.foreground.onBackground(() => {
+      this.yieldSizing();
+      if (this.foreground.hideTerminal) this.hideBackgroundTerminal();
+    });
     // A visible terminal claims sizing on return, including when its grid has
     // not changed. A reconnect still runs the complete attach sequence.
     this.unsubscribeForeground = this.foreground.onForeground(() => {
-      if (this.stopped) return;
+      if (this.stopped || this.options.registry.get(this.paneId) !== this.registration) return;
+      if (this.foreground.hideTerminal) this.options.store.getState().setFocusedPane(this.paneId);
       this.attachFailures = 0;
       if (this.attachRetryTimer !== undefined) clearTimeout(this.attachRetryTimer);
       this.attachRetryTimer = undefined;
@@ -369,6 +374,16 @@ export class TerminalController {
     // An attach still in flight hides itself when it completes (see attach()).
     if (!connection || !this.attached) return;
     await this.hide(connection);
+  }
+
+  private hideBackgroundTerminal(): void {
+    if (this.options.registry.get(this.paneId) !== this.registration) return;
+    this.clearSeedTimers();
+    // Otherwise the hide's PANE_RESOURCE can immediately request another seed.
+    const store = this.options.store.getState();
+    if (store.focusedPaneId === this.paneId) store.setFocusedPane(undefined);
+    const connection = this.liveConnection();
+    if (connection && this.attached) void this.hide(connection);
   }
 
   private async hide(connection: HostConnection): Promise<void> {
@@ -619,6 +634,10 @@ export class TerminalController {
         // whose own claim window size → attach this late hide would undo.
         if (this.options.registry.get(this.paneId) === undefined) await this.hide(connection);
         else this.attached = false;
+        return;
+      }
+      if (this.foreground.hideTerminal && !this.foreground.inForeground()) {
+        this.hideBackgroundTerminal();
         return;
       }
       this.log(`attached ${this.layoutSummary()}`);

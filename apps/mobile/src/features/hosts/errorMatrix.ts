@@ -69,6 +69,14 @@ export function describeTransportClose(
         action: SSH_KEY_ACTION,
         message: `${named(host)} rejected this phone's SSH login. Over Tailscale SSH, check the tailnet's SSH policy; otherwise add the key under Your SSH key to ~/.ssh/authorized_keys on the host.`,
       };
+    case "noKey":
+      return {
+        presentation: "fullScreen",
+        retryable: false,
+        action: SSH_KEY_ACTION,
+        message:
+          "This phone has no SSH key. Tailscale SSH doesn't need one — check your tailnet's SSH policy. For direct SSH, generate a key and append the public key to ~/.ssh/authorized_keys on the host.",
+      };
     case "hostKeyMismatch":
       // §9.10's second paragraph.
       return {

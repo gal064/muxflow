@@ -27,11 +27,13 @@ import { sendWithFiles, useAttachments } from "./attach/useAttachments";
 import { EDIT_STARTING, sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
+import { ToolDetailsContext } from "./ui/ToolRow";
 import { ChatView } from "./ui/ChatView";
 import type { PendingAnswer } from "./ui/PendingCard";
 import { useChatVoice } from "./useChatVoice";
 import { useFork } from "./useFork";
 import { useGitDetails } from "./useGitDetails";
+import { usePaneActions } from "../agents/ui/PaneActions";
 import { useReplyDraft } from "./useReplyDraft";
 
 const FORK_PANE_WAIT_MS = 3_000;
@@ -70,10 +72,10 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
     pathname: "/diff/[paneId]",
     params: { paneId: toRouteParam(paneId), repo: toRouteParam(place.repositoryId), path: toRouteParam(place.path), target: toRouteParam(targetParam(place.target)) },
   })), [folder, paneId, router, serverIdentity]);
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     fileLinks.show();
     return () => fileLinks.hide();
-  }, [fileLinks]);
+  }, [fileLinks]));
   useEffect(() => {
     if (connected) fileLinks.resume();
   }, [connected, fileLinks]);
@@ -104,9 +106,13 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const [sendWhenReady, setSendWhenReady] = useState<WaitingSend | undefined>();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const commands = useMemo(() => slashMatches(pane?.catalog, draft), [draft, pane?.catalog]);
+  const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  const actions = usePaneActions({ paneId, title, closeDetails });
   const git = useGitDetails({ paneId, serverIdentity, folder, turn: turnOf(pane), open: detailsOpen, connected });
 
   const focused = useIsFocused();
+  const loadTool = useCallback((item: ChatItem) => chatClient.loadTool(paneId, item), [paneId]);
+  const detailsReady = focused && connected && pane?.status === "open" && !pane.resyncing;
   const agentId = agent?.id;
   useFocusEffect(useCallback(() => (agentId ? notificationAttention.focusAgent(agentId) : undefined), [agentId]));
 
@@ -280,7 +286,8 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   }, [action, paneId, run, sendingNow]);
 
   const leaveVoiceMode = useCallback(() => setVoiceMode(paneId, false), [paneId]);
-  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping: stopping || sendingNow, sendsNow, onStop: stop, onKeyboard: leaveVoiceMode, dictate });
+  const parkVoice = useCallback((spoken: string) => setDraft((current) => withDictation(current, spoken)), [setDraft]);
+  const voice = useChatVoice({ paneId, sessionId, serverIdentity, pane, focused, voiceMode, connected, stopping: stopping || sendingNow, sendsNow, onStop: stop, onKeyboard: leaveVoiceMode, dictate, park: parkVoice });
 
   // A refusal is said as a toast, and passed on so the task's row can be stopped again.
   const stopTask = useCallback(async (taskId: string) => {
@@ -319,9 +326,11 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   return (
     <Animated.View style={[styles.root, { paddingTop: insets.top }, keyboardPadding]}>
       <ConnectionStrip />
+      <ToolDetailsContext.Provider value={detailsReady ? loadTool : undefined}>
       <ChatImagesContext.Provider value={images}>
         <ChatFilesContext.Provider value={fileLinks}>
         <ChatView
+          actions={actions}
           attach={files}
           busy={busy}
           commands={commands}
@@ -365,6 +374,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
         />
         </ChatFilesContext.Provider>
       </ChatImagesContext.Provider>
+      </ToolDetailsContext.Provider>
     </Animated.View>
   );
 }

@@ -206,6 +206,9 @@ fn spoken(entry: &HistoryEntry, now: &DateTime<Local>) -> String {
 
 /// The live agent behind a running entry.
 fn live_agent<'a>(profile_id: &str, entry: &HistoryEntry, cx: &'a App) -> Option<&'a AgentRecord> {
+    if !entry.running {
+        return None;
+    }
     let agents = cx.try_global::<Agents>()?;
     agents
         .runtime
@@ -364,9 +367,8 @@ impl HistoryOverlay {
     ) -> AnyElement {
         let colors = theme::palette(cx);
         let glyphs = crate::settings::get(cx).agent_state_glyphs;
-        let state = live_agent(&self.profile_id, entry, cx)
-            .filter(|_| entry.running)
-            .map_or(DisplayState::Idle, display_state);
+        let state =
+            live_agent(&self.profile_id, entry, cx).map_or(DisplayState::Idle, display_state);
         let title = entry_title(entry);
         let key = format!("{}-{}", entry.adapter_id, entry.native_session_id);
         let chosen = entry.clone();

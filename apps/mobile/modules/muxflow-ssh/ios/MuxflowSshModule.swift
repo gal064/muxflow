@@ -1,3 +1,4 @@
+import AVFoundation
 import ExpoModulesCore
 import Foundation
 import UIKit
@@ -99,7 +100,25 @@ public final class MuxflowSshModule: Module {
     AsyncFunction("endBackgroundTask") { (rawValue: Int) in
       self.finishBackgroundTask(UIBackgroundTaskIdentifier(rawValue: rawValue))
     }.runOnQueue(.main)
+    // Voice mode pauses other apps' audio by holding the app's one audio
+    // session active (expo-audio configures it not to mix) until voice mode is
+    // left; deactivating with `notifyOthersOnDeactivation` lets them resume.
+    // Not expo-audio's `setIsAudioActiveAsync`: turning that off also refuses
+    // every later `play()` until it is turned on again.
+    AsyncFunction("holdVoiceAudioFocus") { () -> Bool in
+      do {
+        try AVAudioSession.sharedInstance().setActive(true)
+        return true
+      } catch {
+        return false
+      }
+    }
+    AsyncFunction("releaseVoiceAudioFocus") {
+      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
     OnDestroy {
+      // A reload in voice mode must not leave other apps paused: the new JS starts with no hold.
+      _ = try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       self.registry.async {
         for (identifier, transport) in self.channels { transport.close(identifier) }
       }

@@ -1,5 +1,41 @@
 use super::*;
 
+/// A single pipe read often returns only 64 KiB. Fill more of the requested
+/// chunk without waiting indefinitely for tar while holding the transfers lock.
+/// Only a zero-length read proves EOF. A timeout can leave data in flight.
+fn read_archive_chunk(stdout: &mut ChildStdout, data: &mut [u8]) -> std::io::Result<(usize, bool)> {
+    let deadline = Instant::now() + Duration::from_millis(5);
+    let mut filled = 0;
+    while filled < data.len() && Instant::now() < deadline {
+        match stdout.read(&mut data[filled..]) {
+            Ok(0) => return Ok((filled, true)),
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let mut pipe = libc::pollfd {
+                    fd: stdout.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd, with stdout borrowed for the call.
+                let ready = unsafe { libc::poll(&mut pipe, 1, remaining.as_millis() as i32) };
+                if ready == 0 {
+                    break;
+                }
+                if ready < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.kind() != ErrorKind::Interrupted {
+                        return Err(error);
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((filled, false))
+}
+
 impl FileService {
     #[cfg(test)]
     pub(crate) fn start_download(
@@ -156,30 +192,18 @@ impl FileService {
         let mut data = vec![0; chunk_size];
         let count = match &mut transfer.source {
             TransferSource::File(file) => file.read(&mut data)?,
-            TransferSource::Archive { stdout, .. } => match stdout.read(&mut data) {
-                Ok(count) => count,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => 0,
-                Err(error) => return Err(error.into()),
-            },
+            TransferSource::Archive { stdout, child, .. } => {
+                let (count, eof) = read_archive_chunk(stdout, &mut data)?;
+                if eof && let Some(status) = child.try_wait()? {
+                    if !status.success() {
+                        bail!("folder archive failed with status {status}");
+                    }
+                    transfer.total = Some(offset + count as u64);
+                }
+                count
+            }
         };
         data.truncate(count);
-        if count == 0 && transfer.total.is_none() {
-            let TransferSource::Archive { child, .. } = &mut transfer.source else {
-                unreachable!()
-            };
-            match child.try_wait()? {
-                None => {
-                    return Ok(v1::TransferChunk {
-                        transfer_id: transfer_id.to_owned(),
-                        offset,
-                        total_known: false,
-                        ..Default::default()
-                    });
-                }
-                Some(status) if status.success() => transfer.total = Some(transfer.offset),
-                Some(status) => bail!("folder archive failed with status {status}"),
-            }
-        }
         transfer.hasher.update(&data);
         transfer.offset = transfer.offset.saturating_add(count as u64);
         let eof = transfer.total.is_some_and(|total| transfer.offset == total);

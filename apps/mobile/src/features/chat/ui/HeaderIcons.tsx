@@ -25,13 +25,31 @@ export function KeyboardIcon({ size = 18, color }: IconProps) {
   );
 }
 
-/** An i in a circle: Details. */
-export function InfoIcon({ size = 18, color }: IconProps) {
-  const line = outline(color);
+/** Four corners pointing out: voice mode's talk pane takes the whole screen. */
+export function FullScreenIcon({ size = 18, color }: IconProps) {
   return (
     <Svg height={size} viewBox="0 0 24 24" width={size}>
-      <Circle cx="12" cy="12" r="9" {...line} />
-      <Path d="M12 11v5M12 7.5v.5" {...line} />
+      <Path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" {...outline(color)} />
+    </Svg>
+  );
+}
+
+/** Four corners pointing in: the full-screen talk pane goes back to its place. */
+export function MinimizeIcon({ size = 18, color }: IconProps) {
+  return (
+    <Svg height={size} viewBox="0 0 24 24" width={size}>
+      <Path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" {...outline(color)} />
+    </Svg>
+  );
+}
+
+/** Three dots: Details, with the agent's Snooze and Close. */
+export function MoreIcon({ size = 20, color }: IconProps) {
+  return (
+    <Svg height={size} viewBox="0 0 24 24" width={size}>
+      <Circle cx="5" cy="12" fill={color} r="1.8" />
+      <Circle cx="12" cy="12" fill={color} r="1.8" />
+      <Circle cx="19" cy="12" fill={color} r="1.8" />
     </Svg>
   );
 }

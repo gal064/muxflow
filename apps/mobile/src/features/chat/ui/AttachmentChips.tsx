@@ -53,15 +53,14 @@ interface Viewing {
 export function AttachmentChips({ attachments, withText = false, onLongPress }: AttachmentChipsProps) {
   const images = useContext(ChatImagesContext);
   const [viewing, setViewing] = useState<Viewing | undefined>(undefined);
-  // Counts what was asked for, so an image that arrives after the viewer closed is not shown.
-  const asked = useRef(0);
+  const read = useRef<AbortController | undefined>(undefined);
   // Thumbnails whose file has gone from the phone: they are named chips from then on.
   const [gone, setGone] = useState<ReadonlySet<string>>(NONE);
 
   const last = useRef<Viewing | undefined>(undefined);
   last.current = viewing;
   const close = useCallback(() => {
-    asked.current += 1;
+    read.current?.abort();
     const fetched = last.current?.fetched;
     if (fetched !== undefined) images.release(fetched);
     setViewing(undefined);
@@ -70,22 +69,25 @@ export function AttachmentChips({ attachments, withText = false, onLongPress }: 
   const held = useRef(images);
   held.current = images;
   useEffect(() => () => {
-    asked.current += 1;
+    read.current?.abort();
     const fetched = last.current?.fetched;
     if (fetched !== undefined) held.current.release(fetched);
   }, []);
 
   const load = useCallback((attachment: ShownAttachment) => {
-    const token = ++asked.current;
+    read.current?.abort();
+    const controller = new AbortController();
+    read.current = controller;
+    const { signal } = controller;
     const name = attachment.name || "Image";
     setViewing({ name, image: { state: "loading" } });
-    images.load(attachment.path).then(
+    images.load(attachment.path, signal).then(
       ({ uri }) => {
-        if (asked.current !== token) return images.release(uri);
+        if (signal.aborted) return images.release(uri);
         setViewing({ name, image: { state: "image", uri }, fetched: uri });
       },
       (error: unknown) => {
-        if (asked.current === token) setViewing({ name, image: { state: "error", message: displayMessageFor(error) || "The image could not be loaded." } });
+        if (!signal.aborted) setViewing({ name, image: { state: "error", message: displayMessageFor(error) || "The image could not be loaded." } });
       },
     );
   }, [images]);

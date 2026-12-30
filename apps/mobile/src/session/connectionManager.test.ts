@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { PROTOCOL_MAJOR } from "../protocol/contract";
 import { EventKind, HostEventSchema, VoiceSpeechSchema } from "../protocol/gen/envelope_pb";
 import { voiceRegistry } from "../features/voice/voiceRegistry";
 import { voiceStore } from "../features/voice/voiceStore";
@@ -194,7 +195,7 @@ describe("connectionManager", () => {
     expect(getConnection()).toBeNull();
   });
 
-  it.each([5, 7])("does not let resume retry a protocol-major %s refusal", async (protocolMajor) => {
+  it.each([PROTOCOL_MAJOR - 1, PROTOCOL_MAJOR + 1])("does not let resume retry a protocol-major %s refusal", async (protocolMajor) => {
     const pending = connectHost(host).catch((error: Error) => error);
     await settle();
     dials[0]!.transport.feed(hostEnvelope({ case: "serverHello", value: serverHello() }, { requestId: 1n, protocolMajor }));

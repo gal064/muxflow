@@ -14,7 +14,7 @@ import { filesStore } from "./filesStore";
 
 /**
  * Larger images are their alt text: the bytes cross the bridge as base64. The
- * host has already sent them by then; this bounds the bridge, not the link.
+ * host applies this limit before streaming. Check it again before encoding.
  */
 export const MAX_MARKDOWN_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -71,14 +71,16 @@ export async function readMarkdownImage(
   root: ResolvedRoot,
   documentPath: string,
   src: string,
+  signal: AbortSignal,
 ): Promise<string | null> {
   const path = imagePath(documentPath, src);
   const connection = getConnection();
   if (!path || !connection) return null;
   try {
     const bulk = await openBulkConnection();
+    if (signal.aborted) return null;
     const readable = filesStore.getState().roots[root.paneId] ?? root;
-    const body = await readFile(bulk.request.bind(bulk), rooted(readable, path), connection.serverIdentity);
+    const body = await readFile(bulk.request.bind(bulk), rooted(readable, path), connection.serverIdentity, { maxPreviewBytes: MAX_MARKDOWN_IMAGE_BYTES, signal });
     if (body.kind !== "image" || !body.bytes || body.bytes.byteLength > MAX_MARKDOWN_IMAGE_BYTES) return null;
     return imageDataUrl(path, body.bytes);
   } catch {

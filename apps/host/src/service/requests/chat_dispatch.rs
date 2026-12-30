@@ -377,7 +377,7 @@ fn dispatch(
     };
     match action {
         Action::Open => {
-            runtime.open(connection_id, &key, &adapter_id)?;
+            runtime.open(connection_id, &key, &adapter_id, request.resume.as_ref())?;
             Ok(v1::ChatResponse::default())
         }
         Action::Send => command(SessionCommand::Send {
@@ -408,6 +408,9 @@ fn dispatch(
         Action::StopTask => command(SessionCommand::StopTask {
             task_id: request.task_id,
         }),
+        Action::GetToolDetails => {
+            runtime.tool_details(&key, &adapter_id, &request.item_id, &request.details_key)
+        }
         Action::LoadOlder => runtime.load_older(&key, &adapter_id, &request.older_cursor),
         // The pane's own tag says whether it is a chat: the topology this
         // connection saw may be from before it became one.

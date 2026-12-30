@@ -1,3 +1,4 @@
+import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
@@ -19,7 +20,7 @@ export function HistoryScreen() {
   const { busyKey, open } = useResumeSession();
 
   // Lists again on open, so the screen never starts from a stale list.
-  useEffect(() => (connected ? historyClient.watch() : undefined), [connected]);
+  useFocusEffect(useCallback(() => historyClient.watch(), []));
   // Relative times ("14:05", "yesterday") move on while the screen stays open.
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);

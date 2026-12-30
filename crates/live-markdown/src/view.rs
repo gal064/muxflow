@@ -899,7 +899,18 @@ fn caret_bounds(frame: &Frame, head: usize) -> Option<Bounds<Pixels>> {
     let (p, leaf, disp) = frame.locate(head)?;
     let geometry = frame.geometry.get(&p.leaves[leaf].key)?;
     let origin = caret_origin(frame, p, leaf, disp, head)?;
-    Some(Bounds::new(origin, size(px(1.5), geometry.caret_height())))
+    Some(caret_in_line(
+        origin,
+        geometry.line_height(),
+        geometry.caret_height(),
+    ))
+}
+
+/// The caret on the line whose box starts at `top`: GPUI centres a line's
+/// glyphs in its box, so the caret, ascent to descent, is centred there too.
+fn caret_in_line(top: Point<Pixels>, line_height: Pixels, height: Pixels) -> Bounds<Pixels> {
+    let origin = point(top.x, top.y + (line_height - height) / 2.);
+    Bounds::new(origin, size(px(1.5), height))
 }
 
 /// Where the caret at `rect` is painted: on whole device pixels, one past
@@ -1738,7 +1749,8 @@ impl EntityInputHandler for LiveView {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, painted_caret, point, px, size, to_byte, to_byte_range, to_utf16_range, utf16_len,
+        Bounds, caret_in_line, painted_caret, point, px, size, to_byte, to_byte_range,
+        to_utf16_range, utf16_len,
     };
 
     #[test]
@@ -1751,6 +1763,16 @@ mod tests {
         assert_eq!(to_byte(text, 5), 9);
         assert_eq!(to_utf16_range(text, 4..8), 2..4);
         assert_eq!(to_byte_range(text, &(2..4)), 4..8);
+    }
+
+    #[test]
+    fn caret_is_centred_in_its_line_box_like_the_glyphs() {
+        // Inter at 16px with a 1.65 line: a 26.4px box, 19.36px ascent+descent.
+        let caret = caret_in_line(point(px(10.), px(100.)), px(26.4), px(19.36));
+        assert_eq!(caret.origin.x, px(10.));
+        assert!((f32::from(caret.origin.y) - 103.52).abs() < 1e-3);
+        assert_eq!(caret.size.height, px(19.36));
+        assert!((f32::from(caret.center().y) - 113.2).abs() < 1e-3);
     }
 
     #[test]

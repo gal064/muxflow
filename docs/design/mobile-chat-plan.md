@@ -88,10 +88,10 @@ messages are prepended with nothing holding the reader's place.
   keyboard resizes it, and follows new text only while the reader is within
   about 80 dp of the end. Away from the end, new rows and growing text do not
   move what is being read.
-- Earlier messages load by themselves when the top comes within reach (D9),
-  under a "Loading earlier messages…" line; "Earlier messages are not
-  available." stays for an incomplete history. Loading does not move the
-  reader.
+- Earlier messages load when the reader scrolls near the top (D9). A short
+  chat offers "Load earlier messages" so opening never triggers a second page.
+  "Earlier messages are not available." stays for an incomplete history.
+  Loading does not move the reader.
 - A **Latest** pill shows whenever the reader is away from the end; its dot
   shows once anything arrived below since they left it. Tapping it goes to the
   end.
@@ -284,6 +284,9 @@ Where the phone departs from the desktop, on purpose:
   `base_ref` is "HEAD".
 - The branch name is `GitBranchList.current` from `OPERATION_GIT_BRANCHES`
   (empty on a detached HEAD: "Detached HEAD").
+- Compact Git reads keep the patch, current branch and summary totals.
+  The host omits the diff's file bodies and repeated status, branch names
+  and per-file summary rows. Desktop still requests full results.
 - The phone has no Git watch. It reads when Details opens, and again when a
   turn ends while Details is open.
 - Folder label (`folder_label` in `details.rs`): inside a repository, the
@@ -305,8 +308,10 @@ Where the phone departs from the desktop, on purpose:
   `verified` and the size and digest match). `CANCEL_TERMINAL_UPLOAD` with the
   transfer id, or dropping the connection, removes a partial. Client code to
   mirror: `crates/desktop-core/src/connection/files/upload_manager.rs`.
-- The phone has no BLAKE3. `@noble/hashes` (MIT, pure JavaScript) is added
-  for it.
+- After an ambiguous commit, ask once with `RECONCILE_TERMINAL_UPLOAD`
+  on a fresh bulk lane bound to the same server. Check the transfer ID,
+  published path, size and digest. Never repeat the write. The phone
+  computes BLAKE3 with `@noble/hashes` (MIT, pure JavaScript).
 - SEND takes at most 10 attachments, each `{ path: final_path, name }`
   directly in the host's upload folder. The host works out type and size
   itself. Text may be empty when there are attachments. An image whose

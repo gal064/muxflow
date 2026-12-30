@@ -49,3 +49,15 @@ export interface VoiceFiles {
   writeReply(agentId: string, bytes: Uint8Array): string;
   delete(uri: string): void;
 }
+
+/**
+ * Pauses other apps' audio (music, podcasts) while voice mode is in use and
+ * lets it resume afterwards. Each controller acquires once while it is in use
+ * and releases once when it is done; the pause holds while anyone holds it.
+ */
+export interface VoiceAudioHold {
+  acquire(): void;
+  release(): void;
+  /** Some controller holds it now. */
+  readonly held: boolean;
+}

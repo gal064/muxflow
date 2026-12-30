@@ -22,6 +22,7 @@ function attached(path: string, name: string, mediaType: string, sizeBytes = 0n)
 
 interface Asked {
   path: string;
+  signal?: AbortSignal;
   answer: (uri: string) => void;
   refuse: (error: unknown) => void;
 }
@@ -34,7 +35,7 @@ function host(): { images: ChatImages; asked: Asked[]; released: string[] } {
     asked,
     released,
     images: {
-      load: (path) => new Promise((resolve, reject) => asked.push({ path, answer: (uri) => resolve({ uri }), refuse: reject })),
+      load: (path, signal) => new Promise((resolve, reject) => asked.push({ path, signal, answer: (uri) => resolve({ uri }), refuse: reject })),
       release: (uri) => released.push(uri),
     },
   };
@@ -170,6 +171,7 @@ describe("a message's files", () => {
     const view = chips([attached(`${UPLOADS}/slow.png`, "slow.png", "image/png")], reads.images);
     press(byLabel(view, "Image slow.png"));
     press(byLabel(view, "Close"));
+    expect(reads.asked[0]!.signal?.aborted).toBe(true);
     reads.asked[0]!.answer("file:///cache/chat-images/3.png");
     await settle();
     expect(viewer(view)).toBeUndefined();

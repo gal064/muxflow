@@ -630,6 +630,7 @@ impl Stage {
             catalog: Some(catalog()),
             items,
             older_cursor: String::new(),
+            ..Default::default()
         };
         self.revision -= 1;
         self.chat(ChatChange::Snapshot(snapshot));

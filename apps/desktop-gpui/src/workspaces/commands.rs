@@ -412,17 +412,19 @@ impl Workspaces {
     /// Closes one document. Closing the one on screen goes back to what was
     /// showing before it, else to a neighbouring document, else to the
     /// terminal; a bulk close and a docked layout skip both.
-    pub fn close_document(&mut self, tab_id: &str, single: bool, cx: &mut Context<Self>) {
+    fn close_document(&mut self, tab: &AppTabRecord, cx: &mut Context<Self>) {
         let view = self.view(cx);
-        let Some(tab) = view.app_tabs.iter().find(|tab| tab.id == tab_id).cloned() else {
+        // A preview slot can have been reused while the save was pending.
+        if !view.app_tabs.contains(tab) {
             return;
-        };
+        }
+        let tab_id = tab.id.as_str();
         let host = view.host.clone();
         let on_screen = view
             .selected_app_tab
             .as_ref()
             .is_some_and(|selected| selected.id == tab_id);
-        if single && view.docked.is_none() && on_screen && !self.back_from_closing(tab_id, cx) {
+        if view.docked.is_none() && on_screen && !self.back_from_closing(tab_id, cx) {
             let neighbours: Vec<&AppTabRecord> = view
                 .app_tabs
                 .iter()
@@ -475,10 +477,27 @@ impl Workspaces {
             );
             return;
         };
+        let Some(state) = self
+            .controller
+            .as_ref()
+            .and_then(|c| c.read(cx).app_state().ok())
+        else {
+            return;
+        };
+        let closing: Vec<_> = state
+            .app_tabs
+            .iter()
+            .filter(|tab| {
+                tab.host_profile_id == host
+                    && tab.server_identity == server
+                    && tabs.iter().any(|item| item.app_tab_id() == Some(&tab.id))
+            })
+            .cloned()
+            .collect();
         self.bulk_closing = true;
-        let flush = crate::editor::flush_all(cx);
+        let flush = crate::editor::flush_tabs(&closing, cx);
         cx.spawn(async move |this, cx| {
-            // Every buffer saves before anything closes; a failed save closes nothing.
+            // Save the documents in this set before closing anything.
             if let Err(error) = flush.await {
                 this.update(cx, |this, cx| {
                     this.bulk_closing = false;
@@ -585,22 +604,20 @@ impl Workspaces {
                 if failed > 0 || skipped > 0 || !this.scope_current(&host, &scope, cx) {
                     return;
                 }
-                // By id on the set's host: the workspace on screen may be
-                // another by now. Only what was still open is counted.
-                let mut documents = 0;
-                this.update_app_state(
-                    |state| {
-                        for tab in &tabs {
-                            if let TabKind::App { tab_id, .. } = &tab.kind
-                                && close_app_tab(state, &host, tab_id)
-                            {
-                                documents += 1;
-                            }
+                if crate::editor::tabs_owe_save(&closing, cx) {
+                    this.report("Documents stayed open because they changed while closing tabs.", cx);
+                    return;
+                }
+                // A preview slot might now hold a different file or root.
+                this.update_app_state(|state| {
+                    let mut changed = false;
+                    for tab in &closing {
+                        if state.app_tabs.contains(tab) {
+                            changed |= close_app_tab(state, &host, &tab.id);
                         }
-                        documents > 0
-                    },
-                    cx,
-                );
+                    }
+                    changed
+                }, cx);
             })
             .ok();
             finish(cx);
@@ -718,11 +735,12 @@ pub fn run(
     if id == "window.close"
         && let Some(tab) = &subject.app_tab
     {
-        // Every buffer saves first, and a failed save keeps the tab. No
+        // The buffer saves first, and a failed save keeps the tab. No
         // notice otherwise: the tab leaving the strip is the whole message.
-        let (tab, title) = (tab.id.clone(), tab.title.clone());
+        let closing = [tab.clone()];
+        let title = tab.title.clone();
         let (host, scope) = (subject.host.clone(), subject.scope.clone());
-        let flush = crate::editor::flush_all(cx);
+        let flush = crate::editor::flush_tabs(&closing, cx);
         let this = this.downgrade();
         cx.spawn(async move |cx| {
             let saved = flush.await;
@@ -731,7 +749,11 @@ pub fn run(
                     return;
                 }
                 match saved {
-                    Ok(()) => this.close_document(&tab, true, cx),
+                    Ok(()) if crate::editor::tabs_owe_save(&closing, cx) => this.report(
+                        format!("{title} stayed open because it changed while closing."),
+                        cx,
+                    ),
+                    Ok(()) => this.close_document(&closing[0], cx),
                     Err(error) => this.report(
                         format!("Could not close {title} because its editor did not save: {error}"),
                         cx,

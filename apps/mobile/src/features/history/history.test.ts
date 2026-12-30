@@ -123,6 +123,21 @@ describe("HistoryClient", () => {
   }
   const lists = (connection: FakeConnection) => connection.of(Operation.SESSION_HISTORY).filter((request) => request.history?.action === HistoryAction.LIST).length;
 
+  it("keeps wake notifications live and defers refreshes until a consumer returns", async () => {
+    const { client, connection, woke } = setup();
+    client.onConnected();
+    expect(lists(connection)).toBe(0);
+    client.watch("agents")();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    client.watch("agents")();
+    expect(lists(connection)).toBe(1);
+    client.onEvent(create(HistoryEventSchema, { generation: 2n, woke: [{ title: "Ready" }] }));
+    expect(woke).toEqual(["Ready"]);
+    expect(lists(connection)).toBe(1);
+    client.watch("agents")();
+    expect(lists(connection)).toBe(2);
+  });
+
   it("lists when watched and after a change, not while nobody looks", async () => {
     const { connection, store, client } = setup();
     client.onEvent(create(HistoryEventSchema, { generation: 2n }));

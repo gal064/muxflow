@@ -10,6 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { liveHostAvailability, startHostHarness, type HostHarness } from "../../../scripts/host-harness";
 import { HostConnection } from "../../protocol/HostConnection";
+import { GitDiffTarget } from "../../protocol/gen/envelope_pb";
+import { gitBranches, gitBranchSummary, gitDiff, gitStatus, newOperationId } from "../../protocol/requests";
+import { resolveRoot } from "../files/activeRoot";
 import { createSessionStore } from "../../store/sessionStore";
 import { folderLabel, gitRows, NO_GIT_DETAILS, type GitDetails } from "./gitDetails";
 import { readGitDetails, type GitChange } from "./useGitDetails";
@@ -101,6 +104,32 @@ describe.skipIf(!availability.available || !hasGit)(`live Git details (${availab
     // Against HEAD: only the line not committed, and the answer says it is against HEAD.
     expect(details.uncommitted).toMatchObject({ status: "ready", value: { baseRef: "HEAD" } });
     expect(rows.uncommitted).toMatchObject({ title: "Uncommitted", count: { kind: "lines", added: "+1", removed: "−0", files: "1 file" } });
+
+    const root = await resolveRoot(control.request.bind(control), pane.id, control.serverIdentity);
+    const target = [root.root, root.rootToken, control.serverIdentity] as const;
+    const status = (await control.request(gitStatus(newOperationId(), ...target))).git!.status!;
+    const diff = gitDiff(newOperationId(), ...target, status.repository!.repositoryId, new TextEncoder().encode("README.md"), GitDiffTarget.UNSTAGED);
+    const compact = (await control.request(diff)).git!;
+    expect(compact.status).toBeUndefined();
+    expect(compact.diff!.oldContent).toHaveLength(0);
+    expect(compact.diff!.newContent).toHaveLength(0);
+    expect(compact.diff!.oldContentRef).toBeUndefined();
+    expect(compact.diff!.newContentRef).toBeUndefined();
+    expect(new TextDecoder().decode(compact.diff!.patch)).toContain("+A line not committed.");
+    diff.git!.compact = false;
+    diff.git!.operationId = newOperationId();
+    const hunks = (await control.request(diff)).git!;
+    expect(hunks.diff!.patch).toEqual(compact.diff!.patch);
+    expect(hunks.status).toBeDefined();
+    expect(hunks.diff!.oldContentRef).toBeDefined();
+    diff.git!.hunksOnly = false;
+    diff.git!.operationId = newOperationId();
+    const full = (await control.request(diff)).git!;
+    expect(full.diff!.patch).toEqual(compact.diff!.patch);
+    expect(full.status).toBeDefined();
+    expect(full.diff!.oldContent.length).toBeGreaterThan(0);
+    expect((await control.request(gitBranches(newOperationId(), ...target))).git!.branches!.branches).toEqual([]);
+    expect((await control.request(gitBranchSummary(newOperationId(), ...target))).git!.branchSummary!.files).toEqual([]);
 
     // A clean tree on a detached HEAD.
     git("commit", "--quiet", "-am", "Say more");

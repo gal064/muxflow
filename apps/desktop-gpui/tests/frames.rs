@@ -242,6 +242,7 @@ mod frames {
         };
     }
 
+    mod automations;
     mod terminal;
 
     /// Menus, notices, tooltips and context menus, each against the same window
@@ -348,6 +349,7 @@ mod frames {
             render_surfaces(theme);
             render_context_menu(theme);
             chat::run(theme);
+            automations::run(theme);
         }
         terminal::run();
     }

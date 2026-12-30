@@ -54,6 +54,35 @@ describe("framing", () => {
     expect(decoder.nextFrame()).toBeUndefined();
   });
 
+  it("bounds storage across misaligned reads without overwriting delivered bytes", () => {
+    const decoder = new FrameAccumulator();
+    const data = new Uint8Array(64 * 1024);
+    const frame = (id: number) => {
+      data.fill(id);
+      return encodeFrame(hostEnvelope({
+        case: "request",
+        value: create(RequestSchema, { operation: Operation.TERMINAL_INPUT, data }),
+      }));
+    };
+    let current = frame(0);
+    decoder.push(current.subarray(0, 1));
+    const delivered: Uint8Array[] = [];
+    for (let id = 1; id <= 64; id++) {
+      const next = frame(id);
+      const chunk = new Uint8Array(current.length);
+      chunk.set(current.subarray(1));
+      chunk.set(next.subarray(0, 1), current.length - 1);
+      decoder.push(chunk);
+      const payload = decoder.nextFrame()?.payload;
+      if (payload?.case !== "request") throw new Error("expected a request");
+      delivered.push(payload.value.data);
+      expect(payload.value.data.buffer.byteLength).toBeLessThanOrEqual(1024 * 1024);
+      current = next;
+    }
+    expect(decoder.buffered).toBe(1);
+    expect(delivered.every((bytes, id) => bytes.every((byte) => byte === id))).toBe(true);
+  });
+
   it("rejects an advertised body longer than 16 MiB before buffering it", () => {
     const decoder = new FrameAccumulator();
     const prefix = new Uint8Array(4);
