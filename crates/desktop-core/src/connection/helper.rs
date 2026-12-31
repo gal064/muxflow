@@ -148,13 +148,13 @@ fn install_remote_helper_inner(
     #[cfg(windows)]
     {
         let _ = (&lease, remote_arch);
-        return helper_cli_windows::install_target(
+        helper_cli_windows::install_target(
             &target,
             config_path.as_deref(),
             &artifact,
             &digest,
             allow_upgrade,
-        );
+        )
     }
     #[cfg(not(windows))]
     {
@@ -194,7 +194,7 @@ fn run_remote_probe(
     validate_ssh_target(target)?;
     #[cfg(windows)]
     {
-        return helper_cli_windows::probe_target(target, config_path);
+        helper_cli_windows::probe_target(target, config_path)
     }
     #[cfg(not(windows))]
     {
@@ -212,7 +212,7 @@ fn run_remote_probe_with_lease(
 ) -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
-        return helper_cli_windows::probe_target(target, config_path);
+        helper_cli_windows::probe_target(target, config_path)
     }
     #[cfg(not(windows))]
     {

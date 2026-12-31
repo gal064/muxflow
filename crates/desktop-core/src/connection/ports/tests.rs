@@ -1,7 +1,9 @@
+#[cfg(not(windows))]
+use std::process::Stdio;
 use std::{
     fs,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -13,23 +15,75 @@ fn quiet() -> Notify {
     Arc::new(|_: &str| {})
 }
 
-/// A stand-in for ssh: records its pid, writes `stderr` the way `ssh -v`
-/// would — `\r\n` line endings included — and stays up like `-N` does.
-fn fake_ssh(pid_file: &Path, stderr: &str) -> Command {
+/// A stand-in for ssh: records its pid, writes `stderr` lines the way
+/// `ssh -v` would — `\r\n` line endings included — and stays up like `-N` does.
+#[cfg(not(windows))]
+fn fake_ssh(pid_file: &Path, lines: &[&str]) -> Command {
+    let quoted: Vec<String> = lines
+        .iter()
+        .map(|line| format!("'{}'", line.replace('\'', "'\\''")))
+        .collect();
     let mut fake = Command::new("sh");
     fake.arg("-c").arg(format!(
-        "echo $$ > '{}'; printf '%s\\r\\n' {stderr} >&2; exec sleep 30",
-        pid_file.display()
+        "echo $$ > '{}'; printf '%s\\r\\n' {} >&2; exec sleep 30",
+        pid_file.display(),
+        quoted.join(" ")
     ));
     guarded(&fake)
 }
 
+#[cfg(windows)]
+fn fake_ssh(pid_file: &Path, lines: &[&str]) -> Command {
+    let mut fake = Command::new("powershell.exe");
+    crate::platform::hide_console(&mut fake);
+    fake.env("MUXFLOW_TEST_PID_FILE", pid_file)
+        .env("MUXFLOW_TEST_STDERR", lines.join("\n"))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Set-Content -Path $env:MUXFLOW_TEST_PID_FILE -Value $PID -NoNewline;
+             foreach ($line in ($env:MUXFLOW_TEST_STDERR -split \"`n\")) {
+                 if ($line.Length -gt 0) { [Console]::Error.Write(\"$line`r`n\") }
+             };
+             Start-Sleep -Seconds 30",
+        ]);
+    fake
+}
+
+#[cfg(not(windows))]
+fn fake_exiting_ssh(lines: &[&str], code: i32) -> Command {
+    let body: Vec<String> = lines
+        .iter()
+        .map(|line| format!("echo '{}' >&2", line.replace('\'', "'\\''")))
+        .collect();
+    let mut fake = Command::new("sh");
+    fake.arg("-c")
+        .arg(format!("{}; exit {code}", body.join("; ")));
+    guarded(&fake)
+}
+
+#[cfg(windows)]
+fn fake_exiting_ssh(lines: &[&str], code: i32) -> Command {
+    let mut fake = Command::new("powershell.exe");
+    crate::platform::hide_console(&mut fake);
+    fake.env("MUXFLOW_TEST_STDERR", lines.join("\n")).args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!(
+            "foreach ($line in ($env:MUXFLOW_TEST_STDERR -split \"`n\")) {{
+                     if ($line.Length -gt 0) {{ [Console]::Error.Write(\"$line`r`n\") }}
+                 }}; exit {code}"
+        ),
+    ]);
+    fake
+}
+
 /// A forward whose listener on `local_port` comes up.
 fn fake_forward(pid_file: &Path, local_port: u16) -> Command {
-    fake_ssh(
-        pid_file,
-        &format!("'debug1: {}'", listening_line(local_port)),
-    )
+    let line = format!("debug1: {}", listening_line(local_port));
+    fake_ssh(pid_file, &[&line])
 }
 
 fn read_pid(pid_file: &Path) -> i32 {
@@ -104,6 +158,7 @@ fn a_forward_is_active_once_listening_and_stopping_it_ends_ssh() {
     assert!(process_ends(pid), "ssh outlived its removed forward");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn ssh_ends_when_the_guard_holder_is_killed() {
     let dir = tempfile::tempdir().unwrap();
@@ -131,18 +186,35 @@ fn ssh_ends_when_the_guard_holder_is_killed() {
     wrapper.wait().unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn ssh_ends_when_the_job_guard_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let mut command = fake_forward(&pid_file, 3000);
+    let (mut child, guard, _stderr) = spawn_forward(&mut command).unwrap();
+    let pid = read_pid(&pid_file);
+
+    drop(guard);
+    assert!(
+        process_ends(pid),
+        "ssh outlived its Windows Job Object guard"
+    );
+    let _ = child.wait();
+}
+
 #[test]
 fn a_forward_that_exits_fails_with_ssh_s_own_words() {
     let registry = Arc::new(Registry::default());
-    let mut fake = Command::new("sh");
-    fake.arg("-c").arg(
-        "echo 'OpenSSH_10.0p1, OpenSSL 3.5' >&2; \
-         echo 'debug1: Connecting to devbox' >&2; \
-         echo 'Timeout, server devbox not responding.' >&2; exit 255",
+    let fake = fake_exiting_ssh(
+        &[
+            "OpenSSH_10.0p1, OpenSSL 3.5",
+            "debug1: Connecting to devbox",
+            "Timeout, server devbox not responding.",
+        ],
+        255,
     );
-    registry
-        .start("devbox", 3000, 3000, guarded(&fake), quiet())
-        .unwrap();
+    registry.start("devbox", 3000, 3000, fake, quiet()).unwrap();
 
     let failed = wait_for_state(&registry, 3000, ForwardState::Failed);
     assert_eq!(
@@ -159,13 +231,14 @@ fn a_refused_bind_fails_the_forward_and_ends_ssh() {
     // What OpenSSH really prints, in its order: the listening line comes
     // before the bind, so it is the refusal that decides. Without
     // `ExitOnForwardFailure`, ssh then stays up.
+    let listening = format!("debug1: {}", listening_line(3000));
     let fake = fake_ssh(
         &pid_file,
-        &format!(
-            "'debug1: {}' 'bind [127.0.0.1]:3000: Address already in use' \
-             'Could not request local forwarding.'",
-            listening_line(3000)
-        ),
+        &[
+            &listening,
+            "bind [127.0.0.1]:3000: Address already in use",
+            "Could not request local forwarding.",
+        ],
     );
     registry.start("devbox", 3000, 3000, fake, quiet()).unwrap();
 
@@ -186,14 +259,15 @@ fn forwards_from_the_host_s_ssh_config_neither_fail_nor_activate_ours() {
     let pid_file = dir.path().join("pid");
     let registry = Arc::new(Registry::default());
     // A `LocalForward 8080` in the config, already held by the control master.
+    let other = format!("debug1: {}", listening_line(8080));
+    let ours = format!("debug1: {}", listening_line(3000));
     let fake = fake_ssh(
         &pid_file,
-        &format!(
-            "'bind [127.0.0.1]:8080: Address already in use' \
-             'debug1: {}' 'debug1: {}'",
-            listening_line(8080),
-            listening_line(3000)
-        ),
+        &[
+            "bind [127.0.0.1]:8080: Address already in use",
+            &other,
+            &ours,
+        ],
     );
     registry.start("devbox", 3000, 3000, fake, quiet()).unwrap();
 
@@ -247,10 +321,8 @@ fn a_port_is_forwarded_once_and_a_failed_forward_can_be_retried() {
         Err("ports must be between 1 and 65535".into())
     );
 
-    let mut failing = Command::new("sh");
-    failing.arg("-c").arg("exit 255");
     registry
-        .start("devbox", 8080, 8080, guarded(&failing), quiet())
+        .start("devbox", 8080, 8080, fake_exiting_ssh(&[], 255), quiet())
         .unwrap();
     wait_for_state(&registry, 8080, ForwardState::Failed);
     registry
@@ -270,15 +342,23 @@ fn a_port_is_forwarded_once_and_a_failed_forward_can_be_retried() {
 #[test]
 fn the_ssh_command_forwards_loopback_to_loopback_without_the_master() {
     let command = forward_command("devbox", Some("/home/me/.ssh/alt"), 3000, 8080);
-    assert_eq!(command.get_program(), "sh");
     let args: Vec<_> = command
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    assert_eq!(args[0], "-c");
-    assert_eq!(args[1], GUARD_SCRIPT);
-    let ssh = &args[3..];
-    assert_eq!(ssh[0], "ssh");
+    #[cfg(not(windows))]
+    let ssh = {
+        assert_eq!(command.get_program(), "sh");
+        assert_eq!(args[0], "-c");
+        assert_eq!(args[1], GUARD_SCRIPT);
+        assert_eq!(args[3], "ssh");
+        &args[4..]
+    };
+    #[cfg(windows)]
+    let ssh = {
+        assert_eq!(command.get_program(), "ssh");
+        &args[..]
+    };
     for expected in [
         ["-F", "/home/me/.ssh/alt"],
         ["-o", "ControlPath=none"],

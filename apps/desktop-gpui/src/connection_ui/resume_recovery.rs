@@ -138,7 +138,7 @@ pub fn suspend_aware_now_ms() -> u64 {
             fn GetTickCount64() -> u64;
         }
         // SAFETY: GetTickCount64 takes no arguments and cannot fail.
-        return unsafe { GetTickCount64() };
+        unsafe { GetTickCount64() }
     }
 
     #[cfg(not(windows))]
@@ -166,7 +166,7 @@ pub fn suspend_aware_now_ms() -> u64 {
 pub fn network_online() -> bool {
     #[cfg(windows)]
     {
-        return true;
+        true
     }
 
     #[cfg(not(windows))]

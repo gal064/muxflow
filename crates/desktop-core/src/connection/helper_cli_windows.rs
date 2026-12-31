@@ -321,7 +321,7 @@ pub(super) fn install_target(
     let ssh = Ssh::new(target, config_path)?;
     let remote_path = DEFAULT_REMOTE_PATH;
     let expand_path = expand_remote_path(remote_path);
-    let before = probe(&ssh, &remote_path)?;
+    let before = probe(&ssh, remote_path)?;
     let before_os = metadata_string(&before, "operatingSystem")
         .ok_or("remote helper probe omitted operating system")?;
     if before_os != artifact_os {

@@ -151,14 +151,6 @@ impl ControlWriterHandle {
         Self::start_with_epoch(writer, name, 0)
     }
 
-    #[cfg(all(test, windows))]
-    pub(super) fn start_with<W>(writer: W, name: &str) -> Result<Self, String>
-    where
-        W: Write + Send + 'static,
-    {
-        Self::start_with_epoch(writer, name, 0)
-    }
-
     #[cfg(not(windows))]
     fn start_with_epoch<W>(writer: W, name: &str, input_epoch: u64) -> Result<Self, String>
     where

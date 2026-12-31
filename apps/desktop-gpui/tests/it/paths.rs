@@ -61,7 +61,6 @@ fn native_dirs_match() {
             config.parent().zip(data.parent()).map(|(a, b)| a == b),
             Some(true)
         );
-        return;
     }
 
     #[cfg(not(windows))]

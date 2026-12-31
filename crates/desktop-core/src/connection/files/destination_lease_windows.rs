@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -25,12 +25,24 @@ struct DestinationKey {
     leaf: OsStringKey,
 }
 
+/// Case-folded key matching NTFS/Win32 filename semantics (case-insensitive,
+/// ignoring trailing dots/spaces that Win32 strips).
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct OsStringKey(String);
 
+impl OsStringKey {
+    fn from_os_str(value: &OsStr) -> Self {
+        let trimmed = value
+            .to_string_lossy()
+            .trim_end_matches(['.', ' '])
+            .to_uppercase();
+        Self(trimmed)
+    }
+}
+
 struct DestinationReservation {
     owner: Uuid,
-    display: PathBuf,
+    display_folded: String,
 }
 
 #[derive(Default)]
@@ -61,11 +73,15 @@ impl Drop for DestinationLease {
     }
 }
 
+fn fold_path(path: &Path) -> String {
+    path.to_string_lossy().to_uppercase()
+}
+
 impl DestinationReservations {
     fn key(directory: FileIdentity, leaf: &OsStr) -> DestinationKey {
         DestinationKey {
             directory,
-            leaf: OsStringKey(leaf.to_string_lossy().into_owned()),
+            leaf: OsStringKey::from_os_str(leaf),
         }
     }
 
@@ -84,11 +100,12 @@ impl DestinationReservations {
         if state.entries.contains_key(&key) {
             return Ok(None);
         }
+        let display: PathBuf = directory_path.join(leaf);
         state.entries.insert(
             key.clone(),
             DestinationReservation {
                 owner,
-                display: directory_path.join(leaf),
+                display_folded: fold_path(&display),
             },
         );
         Ok(Some(DestinationLease {
@@ -108,14 +125,13 @@ impl DestinationReservations {
     }
 
     fn release(&self, key: &DestinationKey, owner: Uuid) {
-        if let Ok(mut state) = self.state.lock() {
-            if state
+        if let Ok(mut state) = self.state.lock()
+            && state
                 .entries
                 .get(key)
                 .is_some_and(|entry| entry.owner == owner)
-            {
-                state.entries.remove(key);
-            }
+        {
+            state.entries.remove(key);
         }
     }
 
@@ -128,9 +144,15 @@ impl DestinationReservations {
     }
 
     pub(super) fn contains_display_path(&self, path: &Path) -> bool {
+        let folded = fold_path(path);
         self.state
             .lock()
-            .map(|state| state.entries.values().any(|entry| entry.display == path))
+            .map(|state| {
+                state
+                    .entries
+                    .values()
+                    .any(|entry| entry.display_folded == folded)
+            })
             .unwrap_or(true)
     }
 }
@@ -174,11 +196,10 @@ pub(super) fn reserve_name(
     let mut externally_reserved = Vec::new();
     loop {
         let chosen = first_free_name(requested, name_max, |candidate| {
+            let candidate_key = OsStringKey::from_os_str(candidate);
             Ok(inspect(candidate)?.is_some()
                 || reservations.contains(directory_identity, candidate)?
-                || externally_reserved
-                    .iter()
-                    .any(|name: &OsStringKey| name.0 == candidate.to_string_lossy().as_ref()))
+                || externally_reserved.contains(&candidate_key))
         })?;
         if let Some(lease) =
             reservations.try_reserve(directory_identity, directory_path, &chosen)?
@@ -189,8 +210,6 @@ pub(super) fn reserve_name(
                 lease,
             });
         }
-        externally_reserved.push(OsStringKey(chosen.to_string_lossy().into_owned()));
+        externally_reserved.push(OsStringKey::from_os_str(&chosen));
     }
 }
-
-use std::ffi::OsString;

@@ -80,7 +80,7 @@ cannot be read, it uses the tag pinned in
 helpers from a real release. Override it for offline or unreleased builds:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File release/windows/build-package.ps1 -ReleaseTag v0.1.53-ios
+powershell -ExecutionPolicy Bypass -File release/windows/build-package.ps1 -ReleaseTag v0.1.58
 ```
 
 The script writes a portable zip and a SHA-256 file under `tmp/release`. The

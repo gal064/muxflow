@@ -1,12 +1,12 @@
 use super::*;
 #[cfg(unix)]
-use std::{fs::File, os::fd::FromRawFd};
+use std::{fs::File, os::fd::FromRawFd, sync::mpsc, thread};
 use std::{
     io::Cursor,
-    sync::{Arc, Mutex, mpsc},
-    thread,
+    sync::{Arc, Mutex},
 };
 
+#[cfg(unix)]
 use crate::connection::DeliveryWindow;
 
 struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
@@ -477,6 +477,7 @@ impl Drop for StreamHarness {
     }
 }
 
+#[cfg(unix)]
 fn ordered_event(sequence: u64, name: &str) -> v1::Envelope {
     envelope(
         0,
@@ -489,6 +490,7 @@ fn ordered_event(sequence: u64, name: &str) -> v1::Envelope {
     )
 }
 
+#[cfg(unix)]
 fn charged_output(sequence: u64, bytes: &[u8]) -> v1::Envelope {
     envelope(
         0,
@@ -508,6 +510,7 @@ fn charged_output(sequence: u64, bytes: &[u8]) -> v1::Envelope {
     )
 }
 
+#[cfg(unix)]
 fn resync_required(sequence: u64, detail: &str) -> v1::Envelope {
     envelope(
         0,
@@ -520,6 +523,7 @@ fn resync_required(sequence: u64, detail: &str) -> v1::Envelope {
     )
 }
 
+#[cfg(unix)]
 fn resync_response(request_id: u64, accepted_sequence: u64) -> v1::Envelope {
     envelope(
         request_id,
@@ -725,6 +729,7 @@ fn credit_for_quarantined_events_is_acknowledged_at_the_barrier() {
     assert_eq!(ack.cumulative_records, 2);
 }
 
+#[cfg(unix)]
 fn attach_answer(refusal: Option<&str>) -> v1::Envelope {
     envelope(
         ATTACH_REQUEST_ID,

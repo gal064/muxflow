@@ -1097,6 +1097,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
 ]
 

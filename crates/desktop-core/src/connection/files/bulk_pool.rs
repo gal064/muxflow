@@ -261,7 +261,7 @@ impl Bridge {
         }
         #[cfg(windows)]
         {
-            return true;
+            true
         }
         #[cfg(not(windows))]
         {

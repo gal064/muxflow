@@ -66,10 +66,10 @@ pub async fn check_for_update(running: (u64, u64, u64)) -> Result<Option<Availab
 pub async fn install_update() -> Result<(), String> {
     #[cfg(windows)]
     {
-        return Err(
+        Err(
             "Automatic updates are not supported in the Windows portable build; download the new package from the release page."
                 .into(),
-        );
+        )
     }
     #[cfg(not(windows))]
     {

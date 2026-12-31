@@ -19,7 +19,7 @@ fn weights_are_distinct_faces() {
     use std::sync::Arc;
 
     let mut cx = HeadlessAppContext::with_platform(
-        gpui_kit::platform::current_platform(true).text_system(),
+        gpui_kit::platform::current_platform(!cfg!(windows)).text_system(),
         Arc::new(Assets),
         gpui_kit::platform::current_headless_renderer,
     );
@@ -364,7 +364,7 @@ fn terminal_styles_are_distinct_faces() {
     use std::sync::Arc;
 
     let mut cx = HeadlessAppContext::with_platform(
-        gpui_kit::platform::current_platform(true).text_system(),
+        gpui_kit::platform::current_platform(!cfg!(windows)).text_system(),
         Arc::new(Assets),
         gpui_kit::platform::current_headless_renderer,
     );

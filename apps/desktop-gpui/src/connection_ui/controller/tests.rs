@@ -2222,7 +2222,8 @@ mod surface {
     use std::path::Path;
 
     use gpui_kit::{
-        KeyDownEvent, KeyUpEvent, Keystroke, Role, TestAppContext, VisualTestContext,
+        KeyDownEvent, KeyUpEvent, Keystroke, Role, ScrollDelta, TestAppContext, VisualTestContext,
+        point,
         test::{TestQueryExt, TestWindowExt},
     };
 
@@ -2730,6 +2731,12 @@ mod surface {
         let role = visual.update(|window, _| window.find_by_label("Transport").role());
         assert_eq!(role, Some(Role::RadioGroup), "Transport names its radios");
         visual.update(|window, cx| {
+            if cfg!(windows) {
+                // On Windows, `local_profile` uses SSH mode, which adds the
+                // SSH host and config fields above the saved-host section and
+                // pushes the letter input below the dialog's initial viewport.
+                window.scroll("settings-body", ScrollDelta::Lines(point(0., -10.)), cx);
+            }
             window.click("connection-host-letter", cx);
             window.input("z", cx);
         });
