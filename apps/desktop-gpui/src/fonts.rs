@@ -9,6 +9,10 @@ use std::borrow::Cow;
 use gpui_kit::App;
 
 /// Family name for chrome text.
+// DirectWrite reports the family name embedded in the static Windows faces.
+#[cfg(windows)]
+pub const SANS: &str = "Inter Variable Text";
+#[cfg(not(windows))]
 pub const SANS: &str = "Inter Variable";
 /// Family name for terminal and code text.
 pub const MONO: &str = "JetBrains Mono";

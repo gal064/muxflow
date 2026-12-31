@@ -100,6 +100,14 @@ pub fn parse_file_uri_list(value: &str) -> Result<Vec<String>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        #[cfg(windows)]
+        if is_windows_absolute_path(line) {
+            if line.contains(['\0', '\r', '\n']) {
+                return Err("The clipboard file list contains an invalid path.".into());
+            }
+            paths.push(line.to_owned());
+            continue;
+        }
         let Some(rest) = line
             .get(..5)
             .filter(|scheme| scheme.eq_ignore_ascii_case("file:"))
@@ -128,6 +136,17 @@ pub fn parse_file_uri_list(value: &str) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
+#[cfg(windows)]
+fn is_windows_absolute_path(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path
+            .as_bytes()
+            .get(2)
+            .is_some_and(|byte| matches!(byte, b'\\' | b'/'))
+        || path.starts_with("\\\\")
+}
+
 fn percent_decode(text: &str) -> Result<String, String> {
     let invalid = || "The clipboard file list contains an invalid URI.".to_owned();
     let bytes = text.as_bytes();
@@ -147,8 +166,11 @@ fn percent_decode(text: &str) -> Result<String, String> {
 }
 
 pub fn basename(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    let name = &trimmed[trimmed.rfind('/').map_or(0, |slash| slash + 1)..];
+    // Windows paths from drag-and-drop or the clipboard use backslashes;
+    // remote POSIX paths keep slashes, so accept both on Windows.
+    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    let trimmed = path.trim_end_matches(separators);
+    let name = &trimmed[trimmed.rfind(separators).map_or(0, |slash| slash + 1)..];
     if name.is_empty() {
         "upload".into()
     } else {
@@ -624,6 +646,20 @@ mod tests {
         assert!(parse_file_uri_list("https://example.com/a").is_err());
         assert!(parse_file_uri_list("file:///bad%zz").is_err());
         assert!(parse_file_uri_list("file:///bad%ff").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_windows_paths_from_the_native_file_clipboard() {
+        assert_eq!(
+            parse_file_uri_list("C:\\Users\\Alice\\Pictures\\screen shot.png\nD:\\work\\notes.txt")
+                .unwrap(),
+            [
+                "C:\\Users\\Alice\\Pictures\\screen shot.png",
+                "D:\\work\\notes.txt"
+            ]
+        );
+        assert!(parse_file_uri_list("relative\\file.txt").is_err());
     }
 
     #[test]

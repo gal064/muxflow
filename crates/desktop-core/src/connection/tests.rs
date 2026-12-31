@@ -40,6 +40,7 @@ fn disconnected_client_rejects_mutation_without_queueing() {
 /// not a lane that has stopped answering. The bridge stays up through two
 /// late answers; the third in a row, with nothing answered between them, is
 /// the stalled lane and is still torn down.
+#[cfg(unix)]
 #[test]
 fn a_late_answer_keeps_the_bridge_and_a_run_of_them_does_not() {
     use std::{fs::File, os::fd::FromRawFd};
@@ -107,6 +108,7 @@ fn a_late_answer_keeps_the_bridge_and_a_run_of_them_does_not() {
 /// no tokio runtime, and hands its send to the blocking pool. A bare
 /// `tokio::task::spawn_blocking` panics there, so this goes through to the bytes
 /// the host would read.
+#[cfg(unix)]
 #[test]
 fn terminal_colors_reach_the_host_from_a_thread_without_a_runtime() {
     use std::{fs::File, io::Read, os::fd::FromRawFd};
@@ -149,6 +151,7 @@ fn terminal_colors_reach_the_host_from_a_thread_without_a_runtime() {
         .expect("the colors never reached the host side of the pipe");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_fire_and_forget_input_write_reconnects_the_transport() {
     use std::{fs::File, os::fd::FromRawFd};

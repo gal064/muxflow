@@ -1,9 +1,11 @@
 use std::{
     io::{BufReader, Read, Write},
-    os::fd::AsRawFd,
     process::{ChildStdin, ChildStdout},
     time::{Duration, Instant},
 };
+
+#[cfg(not(windows))]
+use std::os::fd::AsRawFd;
 
 use tmux_agent_protocol::{
     FrameAccumulator, encode_frame, envelope,
@@ -111,8 +113,11 @@ impl<'a> BulkProtocolClient<'a> {
         cancelled: &dyn Fn() -> bool,
         deadline: &DeadlineGuard,
     ) -> Result<(), String> {
-        set_nonblocking(reader.get_ref().as_raw_fd(), "response")?;
-        set_nonblocking(stdin.as_raw_fd(), "request")?;
+        #[cfg(not(windows))]
+        {
+            set_nonblocking(reader.get_ref().as_raw_fd(), "response")?;
+            set_nonblocking(stdin.as_raw_fd(), "request")?;
+        }
         let mut decoder = FrameAccumulator::default();
         let mut next_id = 2;
         let mut clean = true;
@@ -157,7 +162,7 @@ impl<'a> BulkProtocolClient<'a> {
                     deadline.touch();
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_ready(client.reader.get_ref().as_raw_fd(), libc::POLLIN, 20)?;
+                    wait_reader(client.reader.get_ref(), 20)?;
                 }
                 Err(error) => return Err(error.to_string()),
             }
@@ -337,8 +342,7 @@ impl<'a> BulkProtocolClient<'a> {
                 Ok(0) => return Err(RequestFailure::Transport("bulk bridge disconnected".into())),
                 Ok(count) => count,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_ready(self.reader.get_ref().as_raw_fd(), libc::POLLIN, 20)
-                        .map_err(RequestFailure::Transport)?;
+                    wait_reader(self.reader.get_ref(), 20).map_err(RequestFailure::Transport)?;
                     continue;
                 }
                 Err(error) => return Err(RequestFailure::Transport(error.to_string())),
@@ -373,7 +377,7 @@ impl<'a> BulkProtocolClient<'a> {
                 Ok(0) => return,
                 Ok(written) => offset += written,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if wait_ready(self.stdin.as_raw_fd(), libc::POLLOUT, 10).is_err() {
+                    if wait_writer(self.stdin, 10).is_err() {
                         return;
                     }
                 }
@@ -414,8 +418,7 @@ impl<'a> BulkProtocolClient<'a> {
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_ready(self.stdin.as_raw_fd(), libc::POLLOUT, 10)
-                        .map_err(RequestFailure::Transport)?;
+                    wait_writer(self.stdin, 10).map_err(RequestFailure::Transport)?;
                 }
                 Err(error) => return Err(RequestFailure::Transport(error.to_string())),
             }
@@ -473,6 +476,7 @@ impl<'a> BulkProtocolClient<'a> {
     }
 }
 
+#[cfg(not(windows))]
 fn set_nonblocking(fd: i32, label: &str) -> Result<(), String> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -484,6 +488,7 @@ fn set_nonblocking(fd: i32, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn wait_ready(fd: i32, events: libc::c_short, timeout_ms: libc::c_int) -> Result<(), String> {
     let mut descriptor = libc::pollfd {
         fd,
@@ -502,7 +507,29 @@ fn wait_ready(fd: i32, events: libc::c_short, timeout_ms: libc::c_int) -> Result
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(not(windows))]
+fn wait_reader(reader: &ChildStdout, timeout_ms: u64) -> Result<(), String> {
+    wait_ready(reader.as_raw_fd(), libc::POLLIN, timeout_ms as libc::c_int)
+}
+
+#[cfg(windows)]
+fn wait_reader(_reader: &ChildStdout, timeout_ms: u64) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(timeout_ms));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn wait_writer(writer: &ChildStdin, timeout_ms: u64) -> Result<(), String> {
+    wait_ready(writer.as_raw_fd(), libc::POLLOUT, timeout_ms as libc::c_int)
+}
+
+#[cfg(windows)]
+fn wait_writer(_writer: &ChildStdin, timeout_ms: u64) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(timeout_ms));
+    Ok(())
+}
+
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use std::{

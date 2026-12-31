@@ -622,6 +622,7 @@ mod tests {
         worker.join().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_paste_is_its_own_request_in_order_with_the_keys_around_it() {
         use super::super::writer::ControlWriterHandle;

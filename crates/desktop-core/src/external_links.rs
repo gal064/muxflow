@@ -31,7 +31,50 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     Err("macOS refused to open the link".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn open_in_browser(url: &str) -> Result<(), String> {
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+
+    fn wide(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().chain(Some(0)).collect()
+    }
+
+    let operation = wide(OsStr::new("open"));
+    let file = wide(OsStr::new(url));
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not open the link (ShellExecuteW returned {})",
+            result as isize
+        ))
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn open_in_browser(url: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
 

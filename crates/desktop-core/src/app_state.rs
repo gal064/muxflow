@@ -1,10 +1,12 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -455,11 +457,13 @@ fn load_value(path: &Path) -> Result<PersistedAppState, String> {
 fn write_private_atomic(path: &Path, value: &PersistedAppState) -> Result<(), String> {
     let parent = path.parent().ok_or("app-state path has no parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
     let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     let temporary = path.with_extension(format!("{}.partial", Uuid::new_v4()));
     fs::write(&temporary, data).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
     if let Err(error) = fs::rename(&temporary, path) {
@@ -534,7 +538,9 @@ fn validate(value: &PersistedAppState) -> Result<(), String> {
         validate_text("tab resource", &tab.resource, false)?;
         if let Some(root_path) = tab.root_path.as_deref() {
             validate_text("tab root path", root_path, false)?;
-            if !std::path::Path::new(root_path).is_absolute() {
+            // Root paths name directories on the remote host. A Windows client
+            // manages Linux/macOS hosts, whose absolute paths start with `/`.
+            if !std::path::Path::new(root_path).is_absolute() && !root_path.starts_with('/') {
                 return Err("tab root path must be absolute".into());
             }
         }
@@ -846,6 +852,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn app_state_round_trips_atomically_with_private_permissions() {
         let root = std::env::temp_dir().join(format!("ade-app-state-{}", Uuid::new_v4()));

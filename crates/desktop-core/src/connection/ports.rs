@@ -10,10 +10,12 @@
 //! Nothing here is persisted. Forwards live exactly as long as this process:
 //! see [`GUARD_SCRIPT`] for how that holds even through `kill -9`.
 
+#[cfg(not(windows))]
+use std::process::ChildStdin;
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStderr, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -60,6 +62,7 @@ const DIAGNOSTIC_LINE_CHARS: usize = 300;
 /// keeps the pipe it inherited, while the shell's job notices — macOS `sh`
 /// reports the killed watcher as "Terminated: 15" — never reach the error a
 /// failed forward shows.
+#[cfg(not(windows))]
 const GUARD_SCRIPT: &str = r#"exec 3<&0
 "$@" </dev/null 3<&- &
 forward=$!
@@ -70,6 +73,119 @@ wait "$forward"
 status=$?
 kill "$watch" 2>/dev/null
 exit "$status""#;
+
+#[cfg(not(windows))]
+struct ForwardGuard(ChildStdin);
+
+#[cfg(windows)]
+struct ForwardGuard {
+    _job: win_job::JobGuard,
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::{ffi::c_void, io, os::windows::io::AsRawHandle, process::Child, ptr};
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *const c_void,
+            info_len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    /// Owns an anonymous Windows Job Object configured with
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Dropping it — or terminating
+    /// Muxflow itself — closes the handle and ends every assigned process.
+    pub(super) struct JobGuard(*mut c_void);
+
+    // Safety: Windows kernel handles are process-wide and safe to send/drop
+    // from any thread; JobGuard is never aliased mutably across threads.
+    unsafe impl Send for JobGuard {}
+    unsafe impl Sync for JobGuard {}
+
+    impl JobGuard {
+        pub(super) fn new() -> io::Result<Self> {
+            let handle = unsafe { CreateJobObjectW(ptr::null_mut(), ptr::null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let guard = Self(handle);
+            let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    guard.0,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(guard)
+        }
+
+        pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
+            let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) };
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -100,8 +216,8 @@ pub struct DetectedPort {
 struct Entry {
     id: u64,
     forward: PortForward,
-    /// The guard pipe. Dropping it ends the forward.
-    guard: Option<ChildStdin>,
+    /// Lifetime guard. Dropping it ends the forward.
+    guard: Option<ForwardGuard>,
 }
 
 type Notify = Arc<dyn Fn(&str) + Send + Sync>;
@@ -158,14 +274,7 @@ impl Registry {
                 "local port {local_port} is already used by another forward"
             ));
         }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("failed to start ssh: {error}"))?;
-        let guard = child.stdin.take();
-        let stderr = child.stderr.take().expect("stderr is piped");
+        let (child, guard, stderr) = spawn_forward(&mut command)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         entries.push(Entry {
             id,
@@ -342,11 +451,20 @@ fn forward_command(
     // servers bound only to `::1` (Vite and others) are reachable.
     .arg(format!("127.0.0.1:{local_port}:localhost:{remote_port}"))
     .arg(target);
-    guarded(&ssh)
+    #[cfg(not(windows))]
+    {
+        guarded(&ssh)
+    }
+    #[cfg(windows)]
+    {
+        ssh
+    }
 }
 
+#[cfg(not(windows))]
 fn guarded(inner: &Command) -> Command {
     let mut command = Command::new("sh");
+    crate::platform::hide_console(&mut command);
     command
         .arg("-c")
         .arg(GUARD_SCRIPT)
@@ -354,6 +472,51 @@ fn guarded(inner: &Command) -> Command {
         .arg(inner.get_program())
         .args(inner.get_args());
     command
+}
+
+#[cfg(not(windows))]
+fn spawn_forward(
+    command: &mut Command,
+) -> Result<(Child, Option<ForwardGuard>, ChildStderr), String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("failed to start ssh: {error}"))?;
+    let guard = child.stdin.take().map(ForwardGuard);
+    let stderr = child.stderr.take().expect("stderr is piped");
+    Ok((child, guard, stderr))
+}
+
+#[cfg(windows)]
+fn spawn_forward(
+    command: &mut Command,
+) -> Result<(Child, Option<ForwardGuard>, ChildStderr), String> {
+    let job = win_job::JobGuard::new()
+        .map_err(|error| format!("failed to create port-forward job object: {error}"))?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("failed to start ssh: {error}"))?;
+    let guard = match job.assign(&child) {
+        Ok(()) => Some(ForwardGuard { _job: job }),
+        Err(error) => {
+            // If ssh already exited before assignment, let monitor() report
+            // its diagnostics; otherwise kill it so it cannot outlive Muxflow.
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                None
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed to assign ssh to job object: {error}"));
+            }
+        }
+    };
+    let stderr = child.stderr.take().expect("stderr is piped");
+    Ok((child, guard, stderr))
 }
 
 /// Lists listening TCP sockets: `ss` on Linux, `lsof` where there is no `ss`

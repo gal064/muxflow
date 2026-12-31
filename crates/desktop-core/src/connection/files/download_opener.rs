@@ -51,18 +51,86 @@ fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     launch("/usr/bin/open", &["-R"], path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn open_with_default_application(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("the download is no longer where it was saved".into());
+    }
+    shell_open(path.as_os_str(), None)
+}
+
+#[cfg(windows)]
+fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("the download is no longer where it was saved".into());
+    }
+    let parameters = format!("/select,\"{}\"", path.display());
+    shell_open(std::ffi::OsStr::new("explorer.exe"), Some(&parameters))
+}
+
+/// Opens a file with its default application, or opens `explorer.exe` with
+/// arguments, through the user's shell. Unlike spawning `explorer.exe <file>`
+/// this launches the file's registered application rather than a folder window.
+#[cfg(windows)]
+fn shell_open(file: &std::ffi::OsStr, parameters: Option<&str>) -> Result<(), String> {
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+
+    fn wide(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().chain(Some(0)).collect()
+    }
+
+    let operation = wide(OsStr::new("open"));
+    let file = wide(file);
+    let parameters = parameters.map(|value| wide(OsStr::new(value)));
+    // SW_SHOWNORMAL = 1; ShellExecuteW returns a value above 32 on success.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            parameters
+                .as_ref()
+                .map_or(std::ptr::null(), |value| value.as_ptr()),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not open the download (ShellExecuteW returned {})",
+            result as isize
+        ))
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn open_with_default_application(path: &Path) -> Result<(), String> {
     launch("xdg-open", &[], path)
 }
 
 /// No `xdg` verb selects a file, so the parent directory is the closest honest
 /// answer on this platform.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     launch("xdg-open", &[], path.parent().unwrap_or(path))
 }
 
+#[cfg(not(windows))]
 fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
@@ -84,6 +152,7 @@ fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
 
 /// Starts a program without waiting for it, and waits on a thread of its own:
 /// a child nobody waits for stays a zombie until the app exits.
+#[cfg(not(windows))]
 fn spawn_reaped(mut command: std::process::Command) -> std::io::Result<u32> {
     let mut child = command.spawn()?;
     let pid = child.id();

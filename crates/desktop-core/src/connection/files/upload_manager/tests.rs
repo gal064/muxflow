@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
@@ -39,13 +40,23 @@ fn failed_upload_cleanup_is_not_downgraded_by_noop_cancel() {
 fn local_path_inspection_is_ordered_opaque_and_no_follow() {
     let root = std::env::temp_dir().join(format!("inspect-upload-{}", Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
-    let names = [
-        "with spaces",
-        "quote'\"",
-        "line\nbreak",
-        "-leading",
-        "東京.png",
-    ];
+    let names: &[&str] = if cfg!(windows) {
+        &[
+            "with spaces",
+            "apostrophe'quote",
+            "paren (1)",
+            "-leading",
+            "東京.png",
+        ]
+    } else {
+        &[
+            "with spaces",
+            "quote'\"",
+            "line\nbreak",
+            "-leading",
+            "東京.png",
+        ]
+    };
     let mut paths = Vec::new();
     for (index, name) in names.iter().enumerate() {
         let path = root.join(name);
@@ -62,22 +73,29 @@ fn local_path_inspection_is_ordered_opaque_and_no_follow() {
 
     let target = root.join("target");
     std::fs::write(&target, b"target").unwrap();
-    let link = root.join("link");
-    symlink(&target, &link).unwrap();
-    assert!(inspect_local_terminal_paths(vec![link.to_string_lossy().into_owned()]).is_err());
+    #[cfg(unix)]
+    {
+        let link = root.join("link");
+        symlink(&target, &link).unwrap();
+        assert!(inspect_local_terminal_paths(vec![link.to_string_lossy().into_owned()]).is_err());
+    }
     assert!(inspect_local_terminal_paths(vec![root.to_string_lossy().into_owned()]).is_err());
     assert!(
         inspect_local_terminal_paths(vec![root.join("missing").to_string_lossy().into_owned()])
             .is_err()
     );
     assert!(inspect_local_terminal_paths(vec!["relative".into()]).is_err());
-    let unreadable = root.join("unreadable");
-    std::fs::write(&unreadable, b"private").unwrap();
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if unsafe { libc::geteuid() } != 0 {
-        assert!(
-            inspect_local_terminal_paths(vec![unreadable.to_string_lossy().into_owned()]).is_err()
-        );
+    #[cfg(unix)]
+    {
+        let unreadable = root.join("unreadable");
+        std::fs::write(&unreadable, b"private").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(
+                inspect_local_terminal_paths(vec![unreadable.to_string_lossy().into_owned()])
+                    .is_err()
+            );
+        }
     }
     std::fs::remove_dir_all(root).unwrap();
 }

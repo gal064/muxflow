@@ -508,12 +508,20 @@ mod tests {
     }
 
     fn profiles() -> ProfileStore {
-        // A path that does not exist loads the defaults, whose one profile is
-        // the "local" identity the valid command below names.
-        ProfileStore::load(
-            std::env::temp_dir().join(format!("git-content-tests-{}", Uuid::new_v4())),
-        )
-        .unwrap()
+        let path = std::env::temp_dir().join(format!("git-content-tests-{}", Uuid::new_v4()));
+        #[cfg(windows)]
+        {
+            // Windows has no default local host; write a profile named "local"
+            // so the tests exercise the same identity lookup.
+            std::fs::write(
+                &path,
+                r#"{"schemaVersion":1,"profiles":[{"id":"local","label":"Local","connection":{"mode":"ssh","profileId":"local","target":"local"},"shown":true}],"lastProfileId":"local"}"#,
+            )
+            .unwrap();
+        }
+        // On Unix a path that does not exist loads the defaults, whose one
+        // profile is the "local" identity the valid command below names.
+        ProfileStore::load(path).unwrap()
     }
 
     fn command() -> GitDiffContentCommand {

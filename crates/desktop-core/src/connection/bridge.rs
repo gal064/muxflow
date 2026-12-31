@@ -1,9 +1,15 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::fd::AsRawFd,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
+
+#[cfg(not(windows))]
+use std::os::fd::AsRawFd;
+#[cfg(windows)]
+trait AsRawFd {}
+#[cfg(windows)]
+impl<T: ?Sized> AsRawFd for T {}
 
 use tmux_agent_protocol::{
     HostStream, envelope, read_frame_sync,

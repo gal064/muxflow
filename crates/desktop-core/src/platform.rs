@@ -13,6 +13,19 @@ use tokio::{
 static RUNTIME: LazyLock<Runtime> =
     LazyLock::new(|| Runtime::new().expect("start the backend's tokio runtime"));
 
+/// Keeps a console child process (ssh, powershell, taskkill) from opening its
+/// own console window when this process is a GUI-subsystem executable.
+#[cfg(windows)]
+pub(crate) fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_console(_command: &mut std::process::Command) {}
+
 /// The backend's runtime, for an embedder that wants its async work on it too.
 pub fn runtime_handle() -> Handle {
     RUNTIME.handle().clone()
