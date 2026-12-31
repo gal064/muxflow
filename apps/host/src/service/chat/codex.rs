@@ -246,6 +246,11 @@ enum Asked {
     /// `thread/compact/start` or `review/start`, for a built-in.
     Command,
     Revert,
+    /// `thread/goal/get`, once the thread is open.
+    Goal,
+    /// A change to the goal the user asked for, and what the chat says once
+    /// it is made.
+    GoalChange(&'static str),
     Other,
 }
 
@@ -278,6 +283,9 @@ struct Held {
     text: String,
     item_id: String,
     attachments: Vec<Attached>,
+    /// The goal it gives was set. It may be sent again, after a Stop that
+    /// paused the goal.
+    goal_set: bool,
 }
 
 impl Held {
@@ -346,8 +354,9 @@ pub(super) struct Codex {
     pending: VecDeque<Pending>,
     /// The agent runtime has been told the agent waits on the user.
     reported_blocked: bool,
-    /// The user messages that opened a turn, oldest first: the item's id and
-    /// the turn's, which is empty until the server has named it.
+    /// The turns, oldest first: the id of the user message that opened it
+    /// and its own, which is empty until the server has named it. A turn
+    /// Codex started by itself, as it does for a goal, has no message.
     turns: Vec<(String, String)>,
     /// Tools still running and text still streaming, by item id.
     open: BTreeMap<String, v1::ChatItem>,
@@ -383,6 +392,9 @@ pub(super) struct Codex {
     naming: Naming,
     /// The thread being opened is a new one: started, or a copy.
     new_thread: bool,
+    goal: Option<Goal>,
+    /// The turn each of the user's messages was said in, by item id.
+    said_in: BTreeMap<String, String>,
 }
 
 type Output = Out<Job>;
@@ -421,6 +433,7 @@ enum Builtin {
     Compact,
     Review,
     Init,
+    Goal,
 }
 
 /// Each built-in as the composer lists it: its name, description and what
@@ -444,7 +457,79 @@ const BUILTINS: &[(Builtin, &str, &str, &str)] = &[
         "Create an AGENTS.md with instructions for this folder",
         "",
     ),
+    (
+        Builtin::Goal,
+        "goal",
+        "Keep working until an objective is met",
+        "[objective | pause | resume | clear]",
+    ),
 ];
+
+/// What a `/goal` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoalCommand<'a> {
+    Show,
+    Pause,
+    Clear,
+    Resume,
+    Set(&'a str),
+}
+
+fn goal_command(text: &str) -> Option<GoalCommand<'_>> {
+    let (Builtin::Goal, what) = builtin(text)? else {
+        return None;
+    };
+    Some(match what {
+        "" => GoalCommand::Show,
+        "pause" => GoalCommand::Pause,
+        "clear" => GoalCommand::Clear,
+        "resume" => GoalCommand::Resume,
+        objective => GoalCommand::Set(objective),
+    })
+}
+
+/// The thread's goal, which Codex works towards turn after turn while it is
+/// `active`.
+struct Goal {
+    objective: String,
+    status: String,
+}
+
+impl Goal {
+    fn read(goal: &Value) -> Option<Self> {
+        goal.is_object().then(|| Self {
+            objective: string(goal, "objective").to_owned(),
+            status: string(goal, "status").to_owned(),
+        })
+    }
+
+    fn is_active(&self) -> bool {
+        self.status == "active"
+    }
+
+    /// What the chat says of a goal Codex itself stopped working towards.
+    fn ended(&self) -> Option<&'static str> {
+        Some(match self.status.as_str() {
+            "complete" => "Goal complete",
+            "blocked" => "Goal blocked. /goal resume continues it.",
+            "usageLimited" => "Goal stopped at the usage limit. /goal resume continues it.",
+            "budgetLimited" => "Goal stopped at its token budget.",
+            _ => return None,
+        })
+    }
+
+    fn describe(&self) -> String {
+        let status = match self.status.as_str() {
+            "usageLimited" => "stopped at the usage limit",
+            "budgetLimited" => "stopped at its token budget",
+            status => status,
+        };
+        format!("Goal ({status}): {}", self.objective)
+    }
+}
+
+const GOAL_KEEPS_OPTIONS: &str = "The running goal keeps its old settings. Stop it, then send /goal resume to apply the new ones.";
+const NO_GOAL: &str = "No goal is set. /goal <objective> sets one.";
 
 /// What `/init` asks of the agent.
 const INIT_PROMPT: &str = "Create a file named AGENTS.md in this folder: a short guide for \
@@ -454,9 +539,13 @@ const INIT_PROMPT: &str = "Create a file named AGENTS.md in this folder: a short
     If an AGENTS.md is already here, improve it instead of starting over.";
 
 /// A built-in the server runs as a request: it opens no turn of a message,
-/// and its turn takes no message.
+/// and its turn, if it has one, takes no message.
 fn is_request(text: &str) -> bool {
     matches!(builtin(text), Some((Builtin::Compact | Builtin::Review, _)))
+        || matches!(
+            goal_command(text),
+            Some(GoalCommand::Show | GoalCommand::Pause | GoalCommand::Clear)
+        )
 }
 
 /// The built-in a message is, and what follows its name.
@@ -1058,6 +1147,7 @@ impl Codex {
 
         let mut timeline: Vec<v1::ChatItem> = Vec::new();
         self.turns.clear();
+        self.said_in.clear();
         // Text that was arriving when the link was lost is not in the thread
         // until it is whole.
         let mut streamed = std::mem::take(&mut self.open);
@@ -1089,6 +1179,7 @@ impl Codex {
                 };
             }
             let mut opened = false;
+            let mut worked = false;
             let start = timeline.len();
             // A review runs in a turn of its own that names the review's
             // turn as its root. It is read before that turn, and as
@@ -1096,16 +1187,14 @@ impl Codex {
             // notice, and its prompt, which Codex wrote, is not shown.
             let root = string(turn, "rootTurnId");
             let inner = !root.is_empty() && root != turn_id;
-            if running {
-                // A review or a compaction still running is a built-in's
-                // turn, which nothing joins, as when it was started here.
-                let sources = turn["items"].as_array().map_or(&[][..], Vec::as_slice);
-                let has = |kind: &str| sources.iter().any(|source| string(source, "type") == kind);
-                self.command_turn |= inner
-                    || has("enteredReviewMode")
-                    || (has("contextCompaction") && !has("userMessage"));
-            }
             let sources = turn["items"].as_array().map_or(&[][..], Vec::as_slice);
+            // A review or a compaction is a built-in's turn. A goal's has no
+            // message either, and may compact.
+            let is = |kind: &'static str| move |source: &Value| string(source, "type") == kind;
+            let commanded = sources.iter().any(is("enteredReviewMode"))
+                || (!sources.is_empty() && sources.iter().all(is("contextCompaction")));
+            // Nothing joins one still running, as when it was started here.
+            self.command_turn |= running && (inner || commanded);
             for (at, source) in sources.iter().enumerate() {
                 if inner && string(source, "type") == "userMessage" {
                     continue;
@@ -1147,11 +1236,18 @@ impl Codex {
                     self.note_spawn(source, turn_id);
                 }
                 // Going back to a message goes back to before its turn, so
-                // only the message that opened a turn can be gone back to.
-                if item.kind == i32::from(Kind::User) && !std::mem::replace(&mut opened, true) {
-                    item.rewindable = true;
-                    self.turns.push((item.id.clone(), turn_id.to_owned()));
+                // only the message that opened a turn can be gone back to. One
+                // after the agent's work joined a turn of a goal's.
+                if item.kind == i32::from(Kind::User) {
+                    self.said_in.insert(item.id.clone(), turn_id.to_owned());
+                    if !worked && !std::mem::replace(&mut opened, true) {
+                        item.rewindable = true;
+                        self.turns.push((item.id.clone(), turn_id.to_owned()));
+                    }
                 }
+                worked |= ![Kind::User, Kind::Notice]
+                    .map(i32::from)
+                    .contains(&item.kind);
                 if item.streaming || items::is_running(&item) {
                     self.open.insert(item.id.clone(), item.clone());
                     if is_exec(source) {
@@ -1174,6 +1270,11 @@ impl Codex {
                     timeline.extend(reviews.remove(turn_id).unwrap_or_default());
                 }
             }
+            // A goal's that Codex dropped as it started, to run a built-in.
+            let dropped = !running && sources.is_empty();
+            if !inner && !opened && !commanded && !dropped {
+                self.turns.push((String::new(), turn_id.to_owned()));
+            }
             if !inner && let Some(steps) = reviews.remove(turn_id) {
                 // A review that was never entered: its steps where it ran,
                 // after what opened its turn and before what it said.
@@ -1183,7 +1284,7 @@ impl Codex {
                 let at = start + usize::from(opened_by);
                 timeline.splice(at..at, steps);
             }
-            if string(turn, "status") == "interrupted" && !inner {
+            if string(turn, "status") == "interrupted" && !inner && !dropped {
                 let id = format!("{turn_id}-interrupted");
                 timeline.push(items::text(id, Kind::Notice, "Interrupted"));
             }
@@ -1227,6 +1328,8 @@ impl Codex {
         if let Some(name) = self.naming.unsent.take() {
             self.tell_name(name, out);
         }
+        let params = json!({"threadId": self.thread});
+        self.request("thread/goal/get", params, Asked::Goal, out);
         self.send_held(out);
         // A thread resumed with no name is named too.
         self.ask_title(out);
@@ -1263,16 +1366,21 @@ impl Codex {
                 self.held.push_front(held);
                 break;
             }
+            if self.awaits_goal(&held.text) {
+                self.held.push_front(held);
+                break;
+            }
             self.send(held, out);
         }
     }
 
     /// A built-in, or a message that names a skill: it cannot join a turn
     /// that runs. Codex steers a skill into one as an empty message, and
-    /// the model never reads the skill (0.173.0).
+    /// the model never reads the skill (0.173.0). A `/goal` is a message
+    /// like any other here.
     fn opens_its_turn(&self, text: &str) -> bool {
         let skill = |input: &Value| input["type"] == "skill";
-        builtin(text).is_some()
+        builtin(text).is_some_and(|(builtin, _)| builtin != Builtin::Goal)
             || self
                 .input(text)
                 .as_array()
@@ -1288,6 +1396,27 @@ impl Codex {
             let skill = self.skills.iter().find(|(skill, _, _)| skill == name)?;
             Some((skill, rest.trim()))
         });
+        // The model never reads a skill handed over while a goal is active
+        // (0.180.0). It opens the file of one that the text names; one only
+        // the user may call is not in its own list.
+        if self.goal_is_active() {
+            let mut text = leading.map_or_else(
+                || text.to_owned(),
+                |((name, _, _), rest)| format!("${name} {rest}"),
+            );
+            let named: BTreeSet<&str> = super::dollar_names(&text).collect();
+            let files: String = self
+                .skills
+                .iter()
+                .filter(|(name, _, _)| named.contains(name.as_str()))
+                .map(|(name, _, path)| format!("\n${name}: {path}"))
+                .collect();
+            text.push_str(&files);
+            return match text.trim() {
+                "" => json!([]),
+                text => json!([{"type": "text", "text": text}]),
+            };
+        }
         let item = |name: &str, path: &str| json!({"type": "skill", "name": name, "path": path});
         let (mut input, text, mut named) = match leading {
             Some(((name, _, path), rest)) => (vec![item(name, path)], rest, vec![name.as_str()]),
@@ -1330,11 +1459,81 @@ impl Codex {
         input
     }
 
-    fn send(&mut self, held: Held, out: &mut Output) {
+    /// What a `/goal` does depends on the goal there is, which is asked for
+    /// as the thread opens.
+    fn awaits_goal(&self, text: &str) -> bool {
+        let asking = |asked: &Asked| matches!(asked, Asked::Goal);
+        goal_command(text).is_some() && self.asked.values().any(asking)
+    }
+
+    /// A `/goal` that is no message to the agent: it only asks about the
+    /// goal or changes it, whatever the agent does meanwhile.
+    fn is_goal_request(&self, text: &str) -> bool {
+        match goal_command(text) {
+            Some(GoalCommand::Show | GoalCommand::Pause | GoalCommand::Clear) => true,
+            Some(GoalCommand::Resume) => self.goal.is_none(),
+            Some(GoalCommand::Set(_)) | None => false,
+        }
+    }
+
+    fn goal_request(&mut self, held: &Held, out: &mut Output) {
+        self.unqueue(&held.item_id, out);
+        let Some(goal) = &self.goal else {
+            return self.notice(format!("{}-goal", held.item_id), NO_GOAL, out);
+        };
+        match goal_command(&held.text) {
+            Some(GoalCommand::Pause) => self.pause_goal(out),
+            Some(GoalCommand::Clear) => {
+                let params = json!({"threadId": self.thread});
+                let asked = Asked::GoalChange("Goal cleared");
+                self.request("thread/goal/clear", params, asked, out);
+            }
+            _ => self.notice(format!("{}-goal", held.item_id), &goal.describe(), out),
+        }
+    }
+
+    fn goal_is_active(&self) -> bool {
+        self.goal.as_ref().is_some_and(Goal::is_active)
+    }
+
+    fn pause_goal(&mut self, out: &mut Output) {
+        let params = json!({"threadId": self.thread, "status": "paused", "origin": "user"});
+        let asked = Asked::GoalChange("Goal paused. /goal resume continues it.");
+        self.request("thread/goal/set", params, asked, out);
+    }
+
+    /// Sends a message, and sets the goal it gives or resumes. The message
+    /// goes first: Codex starts a turn by itself for a goal set while none
+    /// runs, and that one would have neither the message, which the thread
+    /// keeps, nor the options chosen in the chat (0.180.0).
+    fn send(&mut self, mut held: Held, out: &mut Output) {
+        if self.is_goal_request(&held.text) {
+            return self.goal_request(&held, out);
+        }
+        let mut params = json!({"threadId": self.thread, "status": "active", "origin": "user"});
+        let said = match goal_command(&held.text) {
+            _ if held.goal_set => None,
+            Some(GoalCommand::Set(objective)) => {
+                params["objective"] = json!(objective);
+                Some("Goal set")
+            }
+            Some(GoalCommand::Resume) => Some("Goal resumed"),
+            _ => None,
+        };
+        held.goal_set |= said.is_some();
+        self.send_message(held, out);
+        if let Some(said) = said {
+            self.request("thread/goal/set", params, Asked::GoalChange(said), out);
+        }
+    }
+
+    fn send_message(&mut self, held: Held, out: &mut Output) {
         // Once it opens its own turn it no longer waits behind another,
         // even if Codex refuses the turn without echoing the message.
         if self.turn.is_none() {
             self.unqueue(&held.item_id, out);
+            // A stop asked for before it is not for its turn.
+            self.stop_wanted = false;
         }
         let thread = self.thread.clone();
         let text = match builtin(&held.text) {
@@ -1353,7 +1552,7 @@ impl Codex {
                 return self.publish_state(out);
             }
             Some((Builtin::Init, _)) => INIT_PROMPT,
-            None => held.text.as_str(),
+            Some((Builtin::Goal, _)) | None => held.text.as_str(),
         };
         let input = self.input_with(text, &held.attachments);
         if let Some(turn) = self.turn.clone() {
@@ -1382,7 +1581,10 @@ impl Codex {
             let fast = options.speed == i32::from(Speed::Fast);
             params["serviceTier"] = json!(if fast { FAST_TIER } else { "default" });
         }
-        if std::mem::take(&mut self.permission_chosen) {
+        if self.permission_chosen {
+            // The message may join the turn an active goal goes on with, which
+            // keeps its own options: they are said again with the next.
+            self.permission_chosen = self.goal_is_active();
             if options.permission == i32::from(Permission::Full) {
                 params["approvalPolicy"] = json!("never");
                 params["approvalsReviewer"] = json!("user");
@@ -1469,6 +1671,7 @@ impl Codex {
         if item.kind == i32::from(Kind::User) {
             // The first message of a turn is the one a rewind can name.
             let turn = string(params, "turnId");
+            self.said_in.insert(item.id.clone(), turn.to_owned());
             let opened = self
                 .turns
                 .iter_mut()
@@ -1578,6 +1781,20 @@ impl Codex {
             .as_deref()
             .is_some_and(|running| running != id && self.root.as_deref() != Some(id))
         {
+            return;
+        }
+        // A built-in asked for between two turns of a goal: Codex drops the
+        // goal's next turn as it starts, and then runs the built-in's
+        // (0.180.0).
+        if self.command_turn
+            && self.goal_is_active()
+            && string(turn, "status") == "interrupted"
+            && !self.stopping
+            && self.rewind.is_none()
+        {
+            self.turn = None;
+            self.root = None;
+            self.starting = true;
             return;
         }
         self.turn = None;
@@ -1973,6 +2190,11 @@ impl Codex {
                         self.open.remove(&row);
                     }
                     self.sync_agent_tasks(out);
+                    // Codex keeps the goal, which may have been given in
+                    // what is gone (0.180.0).
+                    if self.goal_is_active() {
+                        self.pause_goal(out);
+                    }
                     // A message sent meanwhile is the next one of the
                     // conversation as it now is.
                     for (index, held) in self.held.iter().enumerate() {
@@ -2025,6 +2247,19 @@ impl Codex {
                     steered.taken = true;
                 }
             }
+            Asked::Goal => {
+                self.goal = Goal::read(&result["goal"]);
+                self.send_held(out);
+            }
+            Asked::GoalChange(_) if failed => {
+                let reason = string(&message["error"], "message");
+                let text = format!("The goal was not changed: {reason}");
+                self.notice(format!("request-{id}-failed"), &text, out);
+            }
+            Asked::GoalChange(said) => {
+                self.goal = Goal::read(&result["goal"]);
+                self.notice(format!("request-{id}-goal"), said, out);
+            }
             Asked::Command | Asked::Models | Asked::Skills | Asked::Other => {}
         }
     }
@@ -2065,12 +2300,17 @@ impl Codex {
         match method {
             "turn/started" => {
                 let turn = &params["turn"];
-                self.turn = Some(string(turn, "id").to_owned());
+                let id = string(turn, "id").to_owned();
+                self.turn = Some(id.clone());
                 self.root = match string(turn, "rootTurnId") {
                     "" => None,
                     root => Some(root.to_owned()),
                 };
                 self.starting = false;
+                let opened = |(_, known): &(String, String)| known.is_empty() || *known == id;
+                if !self.command_turn && !self.turns.last().is_some_and(opened) {
+                    self.turns.push((String::new(), id));
+                }
                 self.stop_if_wanted(out);
                 self.note_thread(out);
                 self.publish_state(out);
@@ -2140,6 +2380,22 @@ impl Codex {
                     out.name(name);
                 }
             }
+            // Said after every step of a goal's turn, with what it has used.
+            "thread/goal/updated" => {
+                let goal = Goal::read(&params["goal"]);
+                if self.goal_is_active()
+                    && let Some(said) = goal.as_ref().and_then(Goal::ended)
+                {
+                    let id = format!(
+                        "goal-{}-{}",
+                        string(params, "turnId"),
+                        super::now_unix_millis()
+                    );
+                    self.notice(id, said, out);
+                }
+                self.goal = goal;
+            }
+            "thread/goal/cleared" => self.goal = None,
             "skills/changed" => {
                 let params = json!({"cwds": [self.cwd]});
                 self.request("skills/list", params, Asked::Skills, out);
@@ -2359,6 +2615,7 @@ impl Dialect for Codex {
         // What a rewind waited for was asked over the link that is gone. The
         // thread says where it stands when it is opened again.
         self.rewind = None;
+        self.goal = None;
         self.stop_wanted = false;
         self.stopping = false;
         self.steered.clear();
@@ -2425,6 +2682,7 @@ impl Dialect for Codex {
                     || self.starting
                     || self.command_turn
                     || !self.held.is_empty()
+                    || self.awaits_goal(&text)
                     || (self.turn.is_some() && self.opens_its_turn(&text));
                 if waits && self.held.len() >= MAX_HELD {
                     return Err(not_ready());
@@ -2433,13 +2691,31 @@ impl Dialect for Codex {
                     text,
                     item_id,
                     attachments,
+                    goal_set: false,
                 };
                 // A message that joins a running turn cannot be gone back to
                 // on its own.
-                let opens = self.turn.is_none() && !self.starting && self.held.is_empty();
-                let item = held.record_item(opens, &mut self.queued);
+                // Nor does it go ahead of a `/goal` that waits.
+                let request = self.ready
+                    && !self.awaits_goal(&held.text)
+                    && !self
+                        .held
+                        .iter()
+                        .any(|held| goal_command(&held.text).is_some())
+                    && self.is_goal_request(&held.text);
+                let opens =
+                    request || (self.turn.is_none() && !self.starting && self.held.is_empty());
+                let mut item = held.record_item(opens, &mut self.queued);
+                item.rewindable &= !request;
+                if (request || is_request(&held.text))
+                    && let Some((_, turn)) = self.turns.last()
+                {
+                    self.said_in.insert(item.id.clone(), turn.clone());
+                }
                 out.publish(Change::Item(item));
-                if waits {
+                if request {
+                    self.goal_request(&held, out);
+                } else if waits {
                     self.held.push_back(held);
                 } else {
                     self.send(held, out);
@@ -2450,6 +2726,14 @@ impl Dialect for Codex {
             SessionCommand::Interrupt => {
                 if !self.ready {
                     return Err(not_ready());
+                }
+                // Codex keeps a goal active past a stopped turn, and would
+                // take it up again after the next one (0.180.0).
+                let being_set = |asked: &Asked| matches!(asked, Asked::GoalChange(_));
+                if self.goal_is_active() || self.asked.values().any(being_set) {
+                    self.pause_goal(out);
+                    // Between two of its turns, the next may be starting.
+                    self.stop_wanted |= self.turn.is_none();
                 }
                 self.interrupt(out);
                 Ok(())
@@ -2517,6 +2801,12 @@ impl Dialect for Codex {
                 let current = self.state.options.clone().unwrap_or_default();
                 self.permission_chosen |= options.permission != current.permission;
                 self.speed_chosen |= options.speed != current.speed;
+                // Codex starts a goal's turns by itself, as the last one was
+                // set.
+                if options != current && self.goal_is_active() {
+                    let id = format!("goal-options-{}", super::now_unix_millis());
+                    self.notice(id, GOAL_KEEPS_OPTIONS, out);
+                }
                 // They go with the next turn, which is when they apply.
                 self.state.options = Some(options);
                 self.publish_state(out);
@@ -2562,11 +2852,22 @@ impl Dialect for Codex {
             ));
         }
         // The turn the newest message that opened one opened: a message
-        // sent into a running turn joined it.
+        // sent into a running turn joined it. The turns Codex went on with
+        // by itself are the reply's too, up to the one the next message was
+        // said in.
+        let next = self.said_in.get(&at.next);
+        let next = next.and_then(|next| self.turns.iter().position(|(_, turn)| turn == next));
         let turn = at
             .before
             .iter()
-            .find_map(|id| self.turns.iter().find(|(opened, _)| opened == id))
+            .find_map(|id| self.turns.iter().position(|(opened, _)| opened == id))
+            .and_then(|opened| {
+                let own = |(by, _): &&(String, String)| by.is_empty();
+                let went_on = self.turns[opened + 1..].iter().take_while(own).count();
+                let last = opened + went_on;
+                self.turns
+                    .get(next.map_or(last, |next| last.min(next.max(opened))))
+            })
             .map(|(_, turn)| turn.clone())
             .ok_or_else(|| {
                 ChatError::new("chat_fork_unavailable", "That reply cannot be forked.")

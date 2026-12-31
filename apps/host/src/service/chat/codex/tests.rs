@@ -1433,7 +1433,7 @@ async fn the_agents_commands_are_listed_and_run_as_requests_not_messages() {
         .iter()
         .map(|command| command.name.as_str())
         .collect();
-    for name in ["compact", "review", "init"] {
+    for name in ["compact", "review", "init", "goal"] {
         assert!(names.contains(&name), "{name} is listed");
     }
 
@@ -1552,6 +1552,388 @@ async fn a_command_typed_during_a_turn_waits_for_it_to_end() {
     assert_eq!(
         replay.last_asked("turn/start")["params"]["clientUserMessageId"],
         "m2"
+    );
+}
+
+// Seen live on 0.180.0: a goal set beside a turn is worked towards from that
+// turn on, and Codex starts the next one by itself while the goal is active.
+
+fn goal(status: &str) -> Value {
+    json!({"threadId": THREAD, "objective": "ship it", "status": status})
+}
+
+fn goal_event(status: &str) -> String {
+    let params = json!({"threadId": THREAD, "turnId": "t1", "goal": goal(status)});
+    json!({"method": "thread/goal/updated", "params": params}).to_string()
+}
+
+fn goal_answer(method: &str, status: &str) -> String {
+    json!({"id": format!("@{method}"), "result": {"goal": goal(status)}}).to_string()
+}
+
+fn turn_event(method: &str, id: &str, status: &str) -> String {
+    json!({"method": method, "params": {"threadId": THREAD,
+        "turn": {"id": id, "rootTurnId": id, "status": status}}})
+    .to_string()
+}
+
+/// How often `method` was asked for.
+fn times_asked(replay: &Replay<Codex>, method: &str) -> usize {
+    let asked = replay.written.iter();
+    asked.filter(|written| written["method"] == method).count()
+}
+
+fn notices(replay: &Replay<Codex>) -> Vec<&str> {
+    let items = replay.client.items.iter();
+    items
+        .filter(|item| item.kind == i32::from(Kind::Notice))
+        .map(|item| item.text.as_str())
+        .collect()
+}
+
+/// A chat whose thread is open and has no goal.
+fn opened_without_goal() -> Replay<Codex> {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.agent(&json!({"id": "@thread/goal/get", "result": {"goal": null}}).to_string());
+    replay
+}
+
+#[tokio::test]
+async fn a_goal_opens_a_turn_of_its_message_and_is_set_beside_it() {
+    let mut replay = opened_without_goal();
+    replay.send("g1", "/goal ship it");
+    let turn = &replay.last_asked("turn/start")["params"];
+    assert_eq!(turn["input"][0]["text"], "/goal ship it");
+    assert_eq!(turn["clientUserMessageId"], "g1");
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"],
+        json!({"threadId": THREAD, "objective": "ship it", "status": "active", "origin": "user"})
+    );
+    let at = |method: &str| {
+        let mut written = replay.written.iter();
+        written.position(|written| written["method"] == method)
+    };
+    assert!(
+        at("turn/start") < at("thread/goal/set"),
+        "a goal set first would open a turn without the message"
+    );
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.agent(&goal_answer("thread/goal/set", "active"));
+    replay.agent(&goal_event("active"));
+    assert_eq!(notices(&replay), ["Goal set"]);
+
+    // The next turn is Codex's own.
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    replay.agent(&turn_event("turn/started", "t2", "inProgress"));
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    // A goal changed during a turn joins it.
+    replay.send("g2", "/goal ship it twice");
+    let steer = &replay.last_asked("turn/steer")["params"];
+    assert_eq!(steer["input"][0]["text"], "/goal ship it twice");
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"]["objective"],
+        "ship it twice"
+    );
+    replay.agent(&goal_answer("thread/goal/set", "active"));
+
+    replay.agent(&goal_event("complete"));
+    replay.agent(&goal_event("complete"));
+    assert_eq!(notices(&replay), ["Goal set", "Goal set", "Goal complete"]);
+}
+
+#[tokio::test]
+async fn a_goal_is_shown_paused_and_cleared_during_a_turn_with_no_message() {
+    let mut replay = opened_without_goal();
+    replay.send("g1", "/goal ship it");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.agent(&goal_answer("thread/goal/set", "active"));
+
+    replay.send("g2", "/goal");
+    assert_eq!(
+        replay.client.item("g2-goal").unwrap().text,
+        "Goal (active): ship it"
+    );
+    replay.send("g3", "/goal pause");
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"],
+        json!({"threadId": THREAD, "status": "paused", "origin": "user"})
+    );
+    let shown = replay.client.item("g3").unwrap();
+    assert!(!shown.queued && !shown.rewindable, "it waits for nothing");
+    replay.agent(&goal_answer("thread/goal/set", "paused"));
+    replay.agent(&goal_event("paused"));
+    replay.send("g4", "/goal clear");
+    replay.agent(&json!({"id": "@thread/goal/clear", "result": {"cleared": true}}).to_string());
+    replay.send("g5", "/goal resume");
+    assert_eq!(
+        notices(&replay),
+        [
+            "Goal set",
+            "Goal (active): ship it",
+            "Goal paused. /goal resume continues it.",
+            "Goal cleared",
+            NO_GOAL,
+        ]
+    );
+    assert_eq!(times_asked(&replay, "turn/start"), 1);
+    assert_eq!(times_asked(&replay, "turn/steer"), 0);
+
+    replay.send("g6", "/goal ship it");
+    let refused = json!({"id": "@thread/goal/set", "error": {"message": "too long"}});
+    replay.agent(&refused.to_string());
+    assert_eq!(
+        notices(&replay).last(),
+        Some(&"The goal was not changed: too long")
+    );
+}
+
+#[tokio::test]
+async fn stop_pauses_an_active_goal_before_it_stops_the_turn() {
+    let mut replay = opened_without_goal();
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.command(SessionCommand::Interrupt).unwrap();
+    assert_eq!(
+        times_asked(&replay, "thread/goal/set"),
+        0,
+        "there is no goal"
+    );
+    replay.agent(&turn_event("turn/completed", "t1", "interrupted"));
+
+    // Also one whose setting is not answered yet.
+    replay.send("g1", "/goal ship it");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t2"}}}).to_string());
+    replay.command(SessionCommand::Interrupt).unwrap();
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"]["status"],
+        "paused"
+    );
+    let last = replay.written.last().unwrap();
+    assert_eq!(last["method"], "turn/interrupt");
+    assert_eq!(last["params"]["turnId"], "t2");
+}
+
+/// A chat whose goal is set and whose first turn, `t1`, runs.
+fn working_on_a_goal() -> Replay<Codex> {
+    let mut replay = opened_without_goal();
+    replay.send("g1", "/goal ship it");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.agent(&turn_event("turn/started", "t1", "inProgress"));
+    replay.agent(&goal_answer("thread/goal/set", "active"));
+    let message = json!({"type": "userMessage", "id": "u1", "clientId": "g1",
+        "content": [{"type": "text", "text": "/goal ship it"}]});
+    let params = json!({"threadId": THREAD, "turnId": "t1", "item": message});
+    replay.agent(&json!({"method": "item/completed", "params": params}).to_string());
+    replay
+}
+
+fn says(replay: &mut Replay<Codex>, turn: &str, id: &str) {
+    let item = json!({"type": "agentMessage", "id": id, "text": "done"});
+    let params = json!({"threadId": THREAD, "turnId": turn, "item": item});
+    replay.agent(&json!({"method": "item/completed", "params": params}).to_string());
+}
+
+#[tokio::test]
+async fn a_stopped_goal_message_is_sent_again_without_setting_its_goal_again() {
+    let mut replay = opened_without_goal();
+    replay.send("m1", "go");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t1"}}}).to_string());
+    replay.send("g1", "/goal ship it");
+    replay.agent(&json!({"id": "@turn/steer", "result": {"turnId": "t1"}}).to_string());
+    replay.agent(&goal_answer("thread/goal/set", "active"));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(&goal_answer("thread/goal/set", "paused"));
+    replay.agent(&turn_event("turn/completed", "t1", "interrupted"));
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "g1"
+    );
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"]["status"],
+        "paused"
+    );
+}
+
+#[tokio::test]
+async fn a_fork_of_a_goals_reply_holds_the_turns_codex_went_on_with() {
+    let mut replay = working_on_a_goal();
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    replay.agent(&turn_event("turn/started", "t2", "inProgress"));
+    says(&mut replay, "t2", "a2");
+    replay.agent(&turn_event("turn/completed", "t2", "completed"));
+    assert_eq!(replay.fork("a2").unwrap().resume_at, "t2");
+
+    // Up to the one the next message was said in.
+    replay.agent(&turn_event("turn/started", "t3", "inProgress"));
+    says(&mut replay, "t3", "a3");
+    replay.send("m2", "and this");
+    let message = json!({"type": "userMessage", "id": "u2", "clientId": "m2",
+        "content": [{"type": "text", "text": "and this"}]});
+    let params = json!({"threadId": THREAD, "turnId": "t3", "item": message});
+    replay.agent(&json!({"method": "item/completed", "params": params}).to_string());
+    replay.agent(&turn_event("turn/completed", "t3", "completed"));
+    replay.agent(&turn_event("turn/started", "t4", "inProgress"));
+    says(&mut replay, "t4", "a4");
+    assert_eq!(replay.fork("a3").unwrap().resume_at, "t3");
+    replay.agent(&turn_event("turn/completed", "t4", "completed"));
+    assert_eq!(replay.fork("a3").unwrap().resume_at, "t3");
+    assert_eq!(replay.fork("a4").unwrap().resume_at, "t4");
+}
+
+/// Going back to it would drop the work before it in that turn.
+#[tokio::test]
+async fn a_message_that_joined_a_goals_turn_is_not_read_back_as_its_opener() {
+    let mut replay = replay();
+    replay.connect(&tag(THREAD, Launch::default()));
+    replay.agent(&json!({"id": "@initialize", "result": {}}).to_string());
+    let user = |id: &str| {
+        json!({"type": "userMessage", "id": format!("u-{id}"), "clientId": id,
+            "content": [{"type": "text", "text": id}]})
+    };
+    let agent = |id: &str| json!({"type": "agentMessage", "id": id, "text": id});
+    let turn = |id: &str, items: Value| json!({"id": id, "rootTurnId": id, "status": "completed", "items": items});
+    let turns = [
+        turn("t1", json!([user("g1"), agent("a1")])),
+        turn("t2", json!([agent("a2"), user("m2"), agent("a3")])),
+        json!({"id": "t3", "rootTurnId": "t3", "status": "interrupted", "items": []}),
+        turn("k1", json!([{"type": "contextCompaction", "id": "cc1"}])),
+    ];
+    let thread = json!({"id": THREAD, "turns": turns});
+    replay.agent(&json!({"id": "@thread/resume", "result": {"thread": thread}}).to_string());
+    assert!(replay.client.item("g1").unwrap().rewindable);
+    assert!(!replay.client.item("m2").unwrap().rewindable);
+    assert_eq!(replay.fork("a2").unwrap().resume_at, "t2");
+    assert_eq!(notices(&replay), ["Context compacted"]);
+    assert_eq!(replay.fork("a3").unwrap().resume_at, "t2");
+}
+
+#[tokio::test]
+async fn options_chosen_while_a_goal_runs_go_with_the_turn_that_resumes_it() {
+    let mut replay = working_on_a_goal();
+    let full = v1::ChatOptions {
+        permission: Permission::Full.into(),
+        ..Default::default()
+    };
+    replay.command(SessionCommand::SetOptions(full)).unwrap();
+    assert_eq!(notices(&replay), ["Goal set", GOAL_KEEPS_OPTIONS]);
+    // A message sent between two turns may join the goal's next.
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    replay.send("m2", "and this");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t2"}}}).to_string());
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(&goal_answer("thread/goal/set", "paused"));
+    replay.agent(&turn_event("turn/completed", "t2", "interrupted"));
+    replay.send("g2", "/goal resume");
+    let params = &replay.last_asked("turn/start")["params"];
+    assert_eq!(params["clientUserMessageId"], "g2");
+    assert_eq!(params["approvalPolicy"], "never");
+}
+
+#[tokio::test]
+async fn a_stop_between_a_goals_turns_stops_the_next_and_no_later_one() {
+    let mut replay = working_on_a_goal();
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(&goal_answer("thread/goal/set", "paused"));
+    replay.agent(&turn_event("turn/started", "t2", "inProgress"));
+    assert_eq!(
+        replay.last_asked("turn/interrupt")["params"]["turnId"],
+        "t2"
+    );
+    replay.agent(&turn_event("turn/completed", "t2", "interrupted"));
+
+    // The pause came first: no turn of the goal's starts.
+    let mut replay = working_on_a_goal();
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    replay.command(SessionCommand::Interrupt).unwrap();
+    replay.agent(&goal_answer("thread/goal/set", "paused"));
+    replay.send("m2", "and this");
+    replay.agent(&json!({"id": "@turn/start", "result": {"turn": {"id": "t2"}}}).to_string());
+    replay.agent(&turn_event("turn/started", "t2", "inProgress"));
+    assert_eq!(times_asked(&replay, "turn/interrupt"), 0);
+}
+
+#[tokio::test]
+async fn going_back_pauses_the_goal_codex_would_go_on_with() {
+    let mut replay = working_on_a_goal();
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    let back = SessionCommand::Rewind {
+        item_id: "g1".into(),
+        after_item_id: String::new(),
+    };
+    replay.command(back).unwrap();
+    replay.agent(&json!({"id": "@thread/revert", "result": {}}).to_string());
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"]["status"],
+        "paused"
+    );
+}
+
+/// Seen live on 0.180.0: the goal's next turn starts, is dropped, and the
+/// compaction's follows.
+#[tokio::test]
+async fn a_command_between_a_goals_turns_waits_out_the_turn_codex_drops() {
+    let mut replay = working_on_a_goal();
+    replay.send("c1", "/compact");
+    replay.send("m2", "then this");
+    replay.agent(&turn_event("turn/completed", "t1", "completed"));
+    replay.agent(&json!({"id": "@thread/compact/start", "result": {}}).to_string());
+    let starts = times_asked(&replay, "turn/start");
+    replay.agent(&turn_event("turn/started", "t2", "inProgress"));
+    replay.agent(&turn_event("turn/completed", "t2", "interrupted"));
+    assert_eq!(replay.client.state.turn, i32::from(Turn::Working));
+    assert_eq!(
+        notices(&replay),
+        ["Goal set"],
+        "nobody interrupted anything"
+    );
+    replay.agent(&turn_event("turn/started", "k1", "inProgress"));
+    assert_eq!(times_asked(&replay, "turn/start"), starts, "it still waits");
+    assert_eq!(times_asked(&replay, "turn/steer"), 0);
+    replay.agent(&turn_event("turn/completed", "k1", "completed"));
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "m2"
+    );
+}
+
+/// Seen live on 0.180.0: the model reads no skill handed over while a goal is
+/// active, and opens one that is named.
+#[tokio::test]
+async fn a_skill_named_while_a_goal_runs_joins_its_turn_by_name() {
+    let mut replay = working_on_a_goal();
+    replay.send("s1", "/release-notes since v1.2");
+    assert_eq!(
+        replay.last_asked("turn/steer")["params"]["input"],
+        json!([{"type": "text", "text": "$release-notes since v1.2\n\
+            $release-notes: /work/.codex/skills/release-notes/SKILL.md"}])
+    );
+}
+
+#[tokio::test]
+async fn a_goal_request_does_not_overtake_a_goal_that_waits() {
+    let mut replay = opened_without_goal();
+    replay.send("c1", "/compact");
+    replay.send("g1", "/goal ship it");
+    replay.send("g2", "/goal pause");
+    assert_eq!(notices(&replay), Vec::<&str>::new());
+    assert!(!replay.client.item("g2").unwrap().rewindable);
+}
+
+#[tokio::test]
+async fn a_goal_command_waits_to_hear_of_the_goal_the_thread_has() {
+    let (mut replay, _lines) = opened(Launch::default());
+    replay.send("g1", "/goal resume");
+    assert_eq!(times_asked(&replay, "turn/start"), 0);
+    assert_eq!(notices(&replay), Vec::<&str>::new());
+    replay.agent(&goal_answer("thread/goal/get", "paused"));
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["clientUserMessageId"],
+        "g1"
+    );
+    assert_eq!(
+        replay.last_asked("thread/goal/set")["params"],
+        json!({"threadId": THREAD, "status": "active", "origin": "user"})
     );
 }
 
