@@ -24,7 +24,7 @@ import { targetParam } from "./chatDiff";
 import { chatFileLinks } from "./chatFileLinks";
 import { ChatFilesContext } from "./markdown/ChatMarkdown";
 import { sendWithFiles, useAttachments } from "./attach/useAttachments";
-import { EDIT_STARTING, sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
+import { EDIT_STARTING, SEND_NOW_SETTLE_MS, sideQuestion, slashMatches, STOP_WAIT_MS, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
 import { ToolDetailsContext } from "./ui/ToolRow";
@@ -37,10 +37,6 @@ import { usePaneActions } from "../agents/ui/PaneActions";
 import { useReplyDraft } from "./useReplyDraft";
 
 const FORK_PANE_WAIT_MS = 3_000;
-/** A Stop the host has not answered, with the turn still working, is Stop again after this long. */
-const STOP_WAIT_MS = 10_000;
-/** After Send now, Stop stays off this long once the message is read: a double tap does not stop the turn. */
-const SEND_NOW_SETTLE_MS = 1_000;
 
 export interface ChatScreenProps {
   paneId: string;

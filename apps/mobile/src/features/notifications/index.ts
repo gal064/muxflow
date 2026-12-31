@@ -17,6 +17,7 @@ import { backgroundSleep } from "../../session/backgroundTimer";
 import { onAgentTransition } from "../../session/connectionManager";
 import { log } from "../../session/log";
 import { sessionStore } from "../../store/sessionStore";
+import { talkingWith, talkStore } from "../talk/talkRuntime";
 
 let started = false;
 const tapNavigator = createTapNavigator({
@@ -47,6 +48,7 @@ export function startNotifications(): void {
     onAgentTransition,
     appInForeground: () => AppState.currentState === "active",
     viewedAgentId: () => notificationAttention.viewedAgentId(),
+    talkingWith: (paneId) => talkingWith(talkStore.getState().active, sessionStore.getState().serverIdentity, paneId),
     // Android uses native background wakes. iOS uses JS timers while active;
     // suspended delivery needs the separate push milestone.
     sleep: backgroundSleep,

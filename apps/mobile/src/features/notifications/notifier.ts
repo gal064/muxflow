@@ -23,6 +23,8 @@ export interface AgentNotifierDeps {
   appInForeground: () => boolean;
   /** Agent shown by a focused agent-specific screen, if any. */
   viewedAgentId: () => string | undefined;
+  /** A talk is on with the agent in `paneId` of the connected host. */
+  talkingWith: (paneId: string) => boolean;
   /** Injected for the post/cancel settle guard; the default is the real clock. */
   now?: (() => number) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
@@ -135,6 +137,7 @@ export function createAgentNotifier(deps: AgentNotifierDeps): AgentNotifier {
       focusedPaneId: state.focusedPaneId,
       viewedAgentId: deps.viewedAgentId(),
       appInForeground: deps.appInForeground(),
+      talking: deps.talkingWith(transition.next.route.paneId),
       workspaceName: agentWorkspaceName(state, transition.next),
       agentName: agentTitle(state, transition.next),
     });

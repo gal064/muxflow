@@ -5,6 +5,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 
 import { ConnectionModals } from "../src/features/hosts/ConnectionModals";
 import { notificationsNavigatorReady } from "../src/features/notifications";
+import { TalkFrame } from "../src/features/talk/TalkBar";
 import { wireApp } from "../src/session/appWiring";
 import { colors, typeScale } from "../src/ui/tokens";
 
@@ -22,6 +23,7 @@ export default function RootLayout() {
   return (
     <KeyboardProvider>
       <StatusBar style="light" />
+      <TalkFrame>
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: colors.chromeBg },
@@ -50,6 +52,7 @@ export default function RootLayout() {
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
         <Stack.Screen name="about" options={{ title: "About" }} />
       </Stack>
+      </TalkFrame>
       {/* §9.8 and §9.10 are raised over whatever screen is on top (§9 global chrome). */}
       <ConnectionModals />
     </KeyboardProvider>

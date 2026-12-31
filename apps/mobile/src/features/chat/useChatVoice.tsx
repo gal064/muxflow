@@ -3,12 +3,14 @@
 // controller registers nothing with the host and no reply is pushed twice.
 
 import { useLayoutEffect, useMemo } from "react";
+import { useStore } from "zustand";
 
 import { ChatConnection, ChatTurnState } from "../../protocol/gen/chat_pb";
 import { useVoiceMode, type TypeIntoPane, type VoiceModeParts, type VoiceRouting } from "../voice/useVoiceMode";
 import { sessionStore } from "../../store/sessionStore";
 import { canStop, hasCurrentSnapshot, turnOf, withDictation, type ChatPane } from "./chatModel";
 import { chatClient, chatStore } from "./chatRuntime";
+import { talkingWith, talkStore } from "../talk/talkRuntime";
 import { followChatReplies } from "./followChatReplies";
 import { readDraft, writeDraft } from "./drafts";
 
@@ -81,11 +83,13 @@ export function useChatVoice({ paneId, sessionId, serverIdentity, pane, focused,
     routing,
   });
 
+  // A talk with this chat follows its replies itself, with or without this screen.
+  const talking = useStore(talkStore, (s) => talkingWith(s.active, serverIdentity, paneId));
   // Settle ownership before focus can autoplay a cached reply.
   useLayoutEffect(() => {
-    if (!focused || !controller || controller.isDisposed) return;
+    if (!focused || talking || !controller || controller.isDisposed) return;
     return followChatReplies(chatStore, paneId, controller, () => sessionStore.getState().connection.state === "connected");
-  }, [controller, focused, paneId]);
+  }, [controller, focused, paneId, talking]);
 
   return parts;
 }

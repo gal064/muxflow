@@ -1,0 +1,27 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.muxflow.talk'
+version = '0.1.0'
+
+android {
+  namespace "dev.muxflow.talk"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+  // The speech detection model is read as one asset; compressing 2 MB of weights gains nothing.
+  androidResources {
+    noCompress += ['onnx']
+  }
+}
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+
+  // Runs the Silero speech detection model (MIT) on the phone.
+  implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
+}

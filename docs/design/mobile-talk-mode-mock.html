@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muxflow phone: Talk</title>
+<style>
+:root{--pg:#f6f6f7;--card:#fff;--ink:#1c1c20;--dim:#5d5d68;--line:#dcdce1;--acc:#2f6fe0;--bad:#b91c1c;--good:#15803d;--tag:#ececf0}
+@media (prefers-color-scheme:dark){:root{--pg:#17191d;--card:#1f2228;--ink:#e8e8ea;--dim:#a0a4ad;--line:#343842;--acc:#7aa6da;--bad:#e79596;--good:#5fd27a;--tag:#2a2e36}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1340px;margin:0 auto;padding:28px 20px}
+h1{font-size:26px;margin:0 0 6px}
+h2{font-size:20px;margin:0 0 6px}
+p{margin:0 0 10px;max-width:80ch}
+code{font:12.5px ui-monospace,"JetBrains Mono",Menlo,monospace;background:var(--tag);padding:1px 5px;border-radius:4px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px;margin:22px 0}
+ul.plain{margin:0 0 10px;padding-left:20px;max-width:82ch}
+ul.plain li{margin:3px 0}
+.stage{display:flex;flex-wrap:wrap;gap:22px;margin:0 0 4px;align-items:flex-start}
+figure{margin:0;width:300px}
+figcaption{font-size:13px;color:var(--dim);margin-top:8px;line-height:1.4}
+figcaption b{color:var(--ink)}
+.lab{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;border-radius:4px;padding:1px 7px;margin-bottom:6px}
+.lab.now{background:rgba(204,101,102,.18);color:var(--bad)}
+.lab.new{background:rgba(40,200,64,.16);color:var(--good)}
+
+/* ---- the phone, in the app's own colours ---- */
+.phone{--bg:#282c34;--rs:#2c313a;--hl:#313640;--bd:#3e4451;--k:#c4c8c6;--ks:#fff;--dm:#a4abb6;--ft:#7f8794;--ac:#7aa6da;--ai:#282c34;--wash:rgba(122,166,218,.12);--dg:#cc6566;--dgi:#e79596;--wk:#f0c674;
+  width:300px;height:620px;border-radius:26px;border:1px solid var(--bd);background:var(--bg);color:var(--k);overflow:hidden;display:flex;flex-direction:column;position:relative;font:12.5px/1.45 Roboto,system-ui,sans-serif}
+.phone svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sb{height:22px;flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 16px;font-size:10.5px;color:var(--ks)}
+.hd{height:46px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--hl)}
+.hd .ib{width:32px;height:32px;display:flex;align-items:center;justify-content:center;color:var(--ks)}
+.hd .tt{flex:1;min-width:0}
+.hd .t1{color:var(--ks);font-weight:600;font-size:14.5px}
+.hd .t2{color:var(--dm);font-size:11px;display:flex;align-items:center;gap:5px}
+.dot{width:7px;height:7px;border-radius:4px;background:var(--ft);flex:none;display:inline-block}
+.tl{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:9px;padding:10px}
+.u{align-self:flex-end;max-width:86%;background:var(--rs);border:1px solid var(--hl);border-radius:11px 11px 3px 11px;padding:6px 10px;color:var(--ks)}
+.a code{font:11.5px ui-monospace,Menlo,monospace;background:var(--rs);color:var(--ks);padding:0 3px;border-radius:3px}
+.rp{border:1px solid var(--hl);border-radius:8px;display:flex;align-items:center;gap:8px;padding:6px 8px}
+.pl{width:28px;height:28px;border-radius:14px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;flex:none}
+.pl svg{width:13px;height:13px;fill:currentColor;stroke:none}
+.trk{flex:1;height:3px;border-radius:2px;background:var(--bd);position:relative}.trk i{position:absolute;left:0;top:0;height:3px;width:40%;border-radius:2px;background:var(--ac)}
+.rp small{color:var(--ft);font-size:10.5px}
+
+/* full screen: the top strip with the working line and the latest reply */
+.top{flex:none;padding:8px 10px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--hl)}
+.wkl{display:flex;align-items:center;gap:8px;color:var(--wk);font-weight:600;font-size:13px;padding:2px 2px 0}
+.wkl small{color:var(--dm);font-weight:400;font-size:12px;font-variant-numeric:tabular-nums}
+.spin{width:14px;height:14px;border-radius:7px;border:2px solid var(--bd);border-top-color:var(--wk);flex:none}
+.lr{display:flex;align-items:center;gap:10px;border:1px solid var(--hl);border-radius:10px;padding:8px 10px}
+.lr.new{border-color:var(--ac);background:var(--wash)}
+.lr .pl{width:40px;height:40px;border-radius:20px}
+.lr .pl svg{width:17px;height:17px}
+.lr .mid{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.lr .ln{display:flex;justify-content:space-between;font-size:11px;color:var(--dm)}
+.lr .ln b{color:var(--ks);font-weight:600}
+.lr .trk{flex:none;height:4px}.lr .trk i{height:4px}
+.lr .ud{width:8px;height:8px;border-radius:4px;background:var(--ac);flex:none}
+
+/* the voice pane: controls row over the hold surface */
+.vp{flex:none;border-top:1px solid var(--hl);display:flex;flex-direction:column}
+.vp.full{flex:1;border-top:0;min-height:0}
+.vc{display:flex;align-items:center;gap:7px;padding:7px 10px;flex:none}
+.vc .cp{color:var(--ft);font-size:11px}
+.pb{height:30px;border-radius:8px;background:var(--rs);display:flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;font-weight:600;font-size:11.5px;color:var(--k);flex:none}
+.pb.on{background:var(--ac);color:var(--ai)}
+.pb.stop{background:transparent;border:1px solid var(--dg);color:var(--dgi)}
+.pb.ic{padding:0;width:34px}
+.pb.new{outline:2px solid #28c840;outline-offset:2px}
+.pb.off{opacity:.35}
+.vc .sp{flex:1}
+.hold{height:200px;background:var(--rs);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;position:relative}
+.full .hold{height:auto;flex:1}
+.hold.rec{background:var(--wash)}
+.disc{width:72px;height:72px;border-radius:36px;background:var(--ac);color:var(--ai);display:flex;align-items:center;justify-content:center;position:relative;margin-bottom:6px}
+.disc svg{width:32px;height:32px}
+.disc.rec{background:var(--dg);color:var(--ks);box-shadow:0 0 0 12px rgba(204,101,102,.22)}
+.disc .lk{position:absolute;right:-4px;top:-4px;width:26px;height:26px;border-radius:13px;background:var(--ac);color:var(--ai);border:3px solid var(--rs);display:flex;align-items:center;justify-content:center}
+.disc .lk svg{width:12px;height:12px}
+.h1{color:var(--ks);font-weight:600;font-size:13px}
+.h2{color:var(--ft);font-size:10.5px;text-align:center;padding:0 20px}
+.tg{position:absolute;width:58px;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;top:calc(50% - 62px)}
+.tg i{width:44px;height:44px;border-radius:22px;border:1px solid;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+.tg i svg{width:20px;height:20px}
+.tg.l{left:12px;color:var(--ac)}.tg.l i{border-color:var(--ac)}
+.tg.r{right:12px;color:var(--dgi)}.tg.r i{border-color:var(--dg)}
+
+/* ---- talk mode additions ---- */
+.lab.later{background:rgba(240,198,116,.18);color:#b7791f}
+@media (prefers-color-scheme:dark){.lab.later{color:#f0c674}}
+.pb.talk{border:1px solid var(--rs)}
+.pb.talk.live{background:var(--wash);border-color:var(--ac);color:var(--ac)}
+.pb.talk.live::before{content:"";width:7px;height:7px;border-radius:4px;background:var(--ac)}
+.hold.talk{gap:5px}
+.hold.talk.hear{background:var(--wash)}
+.hold.talk.speak{background:rgba(240,198,116,.07)}
+.ring{width:72px;height:72px;border-radius:36px;border:2px solid var(--ac);color:var(--ac);display:flex;align-items:center;justify-content:center;margin-bottom:6px;position:relative}
+.ring svg{width:30px;height:30px}
+.ring.hear{background:var(--ac);color:var(--ai);box-shadow:0 0 0 12px rgba(122,166,218,.2)}
+.ring.speak{border-color:var(--wk);color:var(--wk)}
+.ring.off{border-color:var(--bd);color:var(--ft)}
+.bars{display:flex;align-items:center;gap:3px;height:16px;margin-bottom:2px}
+.bars i{width:3px;border-radius:2px;background:var(--bd);height:4px}
+.bars.on i{background:var(--ac)}
+.bars.amb i{background:var(--wk)}
+.said{position:absolute;top:10px;left:12px;right:12px;display:flex;gap:6px;align-items:baseline;font-size:11px;color:var(--dm);justify-content:center}
+.said q{color:var(--k);quotes:"\201C" "\201D";overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.said b{color:var(--ac);font-weight:600;flex:none}
+.mus{position:absolute;bottom:9px;left:0;right:0;display:flex;justify-content:center;align-items:center;gap:5px;font-size:10.5px;color:var(--ft)}
+.mus svg{width:12px;height:12px}
+.mus.play{color:var(--dm)}
+/* the bar other screens show while a talk goes on */
+.call{flex:none;height:34px;display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;background:var(--wash);border-top:1px solid var(--ac);font-size:11.5px;color:var(--k)}
+.call b{color:var(--ks);font-weight:600}
+.call .dot{background:var(--ac)}
+.call .sp{flex:1}
+.call .end{height:24px;border-radius:7px;border:1px solid var(--dg);color:var(--dgi);font-weight:600;font-size:11px;padding:0 10px;display:flex;align-items:center}
+.list{flex:1;min-height:0;display:flex;flex-direction:column}
+.list .lh{padding:12px 14px 6px;font-size:17px;font-weight:600;color:var(--ks)}
+.ag{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--hl)}
+.ag .av{width:30px;height:30px;border-radius:8px;background:var(--rs);display:flex;align-items:center;justify-content:center;color:var(--dm);font-weight:700;font-size:12px;flex:none}
+.ag .n{color:var(--ks);font-weight:600;font-size:13px}
+.ag .s{color:var(--dm);font-size:11px}
+.ag.cur{background:var(--rs)}
+/* Android's own surfaces: the notification shade and the lock screen */
+.sys{flex:1;min-height:0;background:#111317;display:flex;flex-direction:column;padding:10px 10px 0;gap:8px}
+.qs{display:flex;gap:8px;margin-bottom:4px}
+.qs i{flex:1;height:38px;border-radius:19px;background:#262a31}
+.qs i.on{background:#3b5f8f}
+.nt{background:#1d2026;border-radius:16px;padding:11px 12px;display:flex;flex-direction:column;gap:3px}
+.nt .ap{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#9aa1ad}
+.nt .ap i{width:14px;height:14px;border-radius:4px;background:var(--ac);display:inline-block}
+.nt .ap i.sp{background:#1db954;border-radius:7px}
+.nt .ti{color:#fff;font-weight:600;font-size:13px}
+.nt .tx{color:#c4c8c6;font-size:12px}
+.nt .ac{display:flex;gap:18px;margin-top:7px;font-size:11.5px;font-weight:700;letter-spacing:.04em;color:var(--ac)}
+.nt .ac .end{color:var(--dgi)}
+.lock{flex:1;min-height:0;background:linear-gradient(#15181d,#0d0f12);display:flex;flex-direction:column;padding:0 10px;gap:8px}
+.lock .clk{text-align:center;color:#fff;font-size:54px;font-weight:300;line-height:1;margin-top:34px}
+.lock .dt{text-align:center;color:#c4c8c6;font-size:12px;margin-bottom:22px}
+.lock .un{margin-top:auto;text-align:center;color:#7f8794;font-size:10.5px;padding-bottom:14px}
+.micdot{width:7px;height:7px;border-radius:4px;background:#28c840;display:inline-block;margin-left:6px}
+/* settings and the voice set-up */
+.set{flex:1;min-height:0;display:flex;flex-direction:column}
+.set .gh{padding:14px 14px 6px;font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--ft)}
+.rw{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--hl)}
+.rw .tx{flex:1;min-width:0}
+.rw .n{color:var(--ks);font-size:13px;font-weight:600}
+.rw .s{color:var(--dm);font-size:11px}
+.rw .v{color:var(--dm);font-size:12px;flex:none}
+.sw{width:34px;height:20px;border-radius:10px;background:var(--bd);position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:var(--k)}
+.sw.on{background:var(--ac)}.sw.on::after{left:16px;background:#fff}
+.seg{display:flex;border:1px solid var(--bd);border-radius:8px;overflow:hidden;flex:none;font-size:11px;font-weight:600}
+.seg span{padding:5px 9px;color:var(--dm)}
+.seg span.on{background:var(--wash);color:var(--ac)}
+.enr{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;padding:22px 20px 16px;gap:12px;text-align:center}
+.enr .q{color:var(--dm);font-size:12px}
+.enr .rd{color:var(--ks);font-size:17px;line-height:1.45;font-weight:500;border:1px solid var(--hl);border-radius:12px;padding:16px 14px;background:var(--rs)}
+.enr .rd span{color:var(--ft)}
+.enr .pg{width:100%;height:5px;border-radius:3px;background:var(--bd);position:relative;margin-top:6px}
+.enr .pg i{position:absolute;left:0;top:0;height:5px;width:55%;border-radius:3px;background:var(--ac)}
+.enr .ct{color:var(--dm);font-size:11.5px;font-variant-numeric:tabular-nums}
+.enr .cx{margin-top:auto;color:var(--dm);font-weight:600;font-size:12.5px}
+table.states{border-collapse:collapse;font-size:14px;margin:6px 0 4px}
+table.states th,table.states td{border:1px solid var(--line);padding:7px 11px;text-align:left;vertical-align:top}
+table.states th{background:var(--tag);font-weight:600}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-micoff" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 4h4v16H7zM13 4h4v16h-4z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+</svg>
+
+<main>
+<h1>Phone voice mode: Talk</h1>
+<p>Talk turns voice mode into a call with the agent. You talk, the agent answers aloud, and you can talk over it to interrupt. There is nothing to hold or press. It keeps going when you leave the screen or lock the phone, until you end it.</p>
+<p>The phone screens are drawings in the app's colours. Step 1 is built, Android only: everything except the last section. Step 2 is "Only listen to me".</p>
+
+<section>
+  <h2>In voice mode</h2>
+  <p>One new switch in the controls row. With Talk on, the hold surface becomes the talk surface: it shows what is happening and takes two taps, one to mute and one to stop a reply.</p>
+  <div class="stage">
+    <figure><span class="lab now">Voice mode today</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Does the suite pass now?</div>
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="rp"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="trk"><i></i></span><small>0:04 / 0:11</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="pb">1.5×</span><span class="pb on">Autoplay On</span><span class="sp"></span><span class="pb talk new">Talk</span><span class="pb ic"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold"><div class="disc"><svg><use href="#i-mic"/></svg></div><div class="h1">Hold anywhere here to talk</div><div class="h2">Just one message? Hold the mic in the reply field.</div></div>
+        </div>
+      </div>
+      <figcaption><b>The switch</b> (green outline). Off, voice mode is exactly as today: hold to talk. Tap Talk to start.</figcaption></figure>
+
+    <figure><span class="lab new">Talk · listening</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Does the suite pass now?</div>
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="rp"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="trk"><i style="width:100%"></i></span><small>0:11 / 0:11</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="pb">1.5×</span><span class="sp"></span><span class="pb talk live">Talk</span><span class="pb ic"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold talk">
+            <div class="ring"><svg><use href="#i-mic"/></svg></div>
+            <div class="bars"><i></i><i style="height:6px"></i><i></i><i style="height:5px"></i><i></i><i></i><i style="height:6px"></i><i></i><i></i></div>
+            <div class="h1">Listening</div><div class="h2">Just talk. Tap here to mute.</div>
+            <div class="mus play"><svg><use href="#i-music"/></svg>Music is playing</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>Talk is on.</b> The switch is lit and the microphone is open. Autoplay is gone from the row, because replies always play. Your music keeps playing while nobody talks.</figcaption></figure>
+
+    <figure><span class="lab new">Talk · you speak</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Does the suite pass now?</div>
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="rp"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="trk"><i style="width:100%"></i></span><small>0:11 / 0:11</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="pb">1.5×</span><span class="sp"></span><span class="pb talk live">Talk</span><span class="pb ic"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold talk hear">
+            <div class="ring hear"><svg><use href="#i-mic"/></svg></div>
+            <div class="bars on"><i style="height:7px"></i><i style="height:13px"></i><i style="height:16px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:16px"></i><i style="height:10px"></i><i style="height:13px"></i><i style="height:6px"></i></div>
+            <div class="h1">Hearing you</div><div class="h2">Stop talking and it is sent.</div>
+            <div class="mus"><svg><use href="#i-music"/></svg>Music paused</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>You started talking.</b> The surface lights up and the music pauses. A short pause to think does not send half a sentence; about a second of silence does.</figcaption></figure>
+
+    <figure><span class="lab new">Talk · sent, agent working</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot" style="background:var(--wk)"></i>Claude Code · working 0:18</div></div></div>
+        <div class="tl">
+          <div class="a">Yes. All 412 tests pass, and <code>wrap_url</code> has two new cases.</div>
+          <div class="u">Run the full suite again on the release branch.</div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="pb">1.5×</span><span class="sp"></span><span class="pb talk live">Talk</span><span class="pb stop">Stop</span><span class="pb ic"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold talk">
+            <div class="said"><b>Sent</b><q>Run the full suite again on the release branch.</q></div>
+            <div class="ring"><svg><use href="#i-mic"/></svg></div>
+            <div class="bars"><i></i><i></i><i style="height:5px"></i><i></i><i></i><i style="height:6px"></i><i></i><i></i><i></i></div>
+            <div class="h1">Listening</div><div class="h2">Say more and the agent gets it at once.</div>
+            <div class="mus play"><svg><use href="#i-music"/></svg>Music is playing</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>Sent.</b> What was heard shows at the top of the surface and in the conversation. Music comes back while the agent works. Anything you say now is sent now: it interrupts the agent, and commands it is running move to the background. There is no queue and no Send now button.</figcaption></figure>
+
+    <figure><span class="lab new">Talk · agent answers</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">fix-wrap</div><div class="t2"><i class="dot"></i>Claude Code · idle</div></div></div>
+        <div class="tl">
+          <div class="u">Run the full suite again on the release branch.</div>
+          <div class="a">It passes on release too. One test was slow, <code>wrap_long_url</code>, at 4 seconds.</div>
+          <div class="rp" style="border-color:var(--ac);background:var(--wash)"><span class="pl"><svg><use href="#i-pause"/></svg></span><span class="trk"><i style="width:45%"></i></span><small>0:04 / 0:09</small></div>
+        </div>
+        <div class="vp">
+          <div class="vc"><span class="pb">1.5×</span><span class="sp"></span><span class="pb talk live">Talk</span><span class="pb ic"><svg><use href="#i-expand"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold talk speak">
+            <div class="ring speak"><svg><use href="#i-wave"/></svg></div>
+            <div class="bars amb"><i style="height:8px"></i><i style="height:14px"></i><i style="height:10px"></i><i style="height:16px"></i><i style="height:12px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:9px"></i><i style="height:5px"></i></div>
+            <div class="h1">Agent is talking</div><div class="h2">Talk over it to interrupt, or tap to stop it.</div>
+            <div class="mus"><svg><use href="#i-music"/></svg>Music paused</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>The reply plays</b> and the music pauses for it. Start talking and the reply pauses within about half a second. "Stop" or "wait" only silences it. "Uh-huh" does not interrupt. When it ends, the music comes back.</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>Away from the screen</h2>
+  <p>A talk is like a call: it belongs to one agent and keeps going until you end it. Leave the agent, open another app or lock the phone, and it is still listening and still answers aloud.</p>
+  <div class="stage">
+    <figure><span class="lab new">Elsewhere in Muxflow</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="list">
+          <div class="lh">Agents</div>
+          <div class="ag cur"><span class="av">CC</span><div><div class="n">fix-wrap</div><div class="s">Claude Code · idle</div></div></div>
+          <div class="ag"><span class="av">CX</span><div><div class="n">release-notes</div><div class="s">Codex · working 2:10</div></div></div>
+          <div class="ag"><span class="av">CC</span><div><div class="n">ci-audit</div><div class="s">Claude Code · waiting for you</div></div></div>
+          <div class="ag"><span class="av">PI</span><div><div class="n">docs-pass</div><div class="s">pi · idle</div></div></div>
+        </div>
+        <div class="call"><i class="dot"></i><span><b>Talk</b> · fix-wrap · Listening</span><span class="sp"></span><span class="end">End</span></div>
+      </div>
+      <figcaption><b>A bar at the bottom of every other screen</b> names the agent and what the talk is doing. Tap it to go back to the agent. End hangs up. It is under the screen, not over it: Android's own app bars keep the top.</figcaption></figure>
+
+    <figure><span class="lab new">Another app · notification</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="sys">
+          <div class="qs"><i class="on"></i><i class="on"></i><i></i><i></i></div>
+          <div class="nt">
+            <div class="ap"><i></i>Muxflow · now</div>
+            <div class="ti">Talking with fix-wrap</div>
+            <div class="tx">Listening</div>
+            <div class="ac"><span>MUTE</span><span class="end">END</span></div>
+          </div>
+          <div class="nt">
+            <div class="ap"><i class="sp"></i>Spotify · playing</div>
+            <div class="ti">Weightless</div>
+            <div class="tx">Marconi Union</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>The notification</b> stays for as long as the talk is on, as a call's does. It says Listening, Hearing you, Working or Agent is talking. Mute and End work from here.</figcaption></figure>
+
+    <figure><span class="lab new">Phone locked</span>
+      <div class="phone">
+        <div class="sb"><span></span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="lock">
+          <div class="clk">9:41</div>
+          <div class="dt">Wed 23 Dec</div>
+          <div class="nt">
+            <div class="ap"><i></i>Muxflow · now</div>
+            <div class="ti">Talking with fix-wrap</div>
+            <div class="tx">Agent is talking</div>
+            <div class="ac"><span>MUTE</span><span class="end">END</span></div>
+          </div>
+          <div class="un">Swipe up to unlock</div>
+        </div>
+      </div>
+      <figcaption><b>Locked, in a pocket or on the dash.</b> It still hears you and answers. The green dot is Android's own sign that the microphone is on. It never ends by itself.</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>Full screen</h2>
+  <p>The full-screen view from the driving design, with the talk surface in the hold surface's place.</p>
+  <div class="stage">
+    <figure><span class="lab new">Full screen · listening</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="top">
+          <div class="wkl"><span class="spin"></span>Working <small>0:18</small></div>
+          <div class="lr"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="mid"><span class="ln"><b>Latest reply</b><span>0:00 / 0:11</span></span><span class="trk"><i style="width:0"></i></span></span></div>
+        </div>
+        <div class="vp full">
+          <div class="vc"><span class="pb">1.5×</span><span class="sp"></span><span class="pb talk live">Talk</span><span class="pb stop">Stop</span><span class="pb ic"><svg><use href="#i-shrink"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold talk">
+            <div class="said"><b>Sent</b><q>Run the full suite again on the release branch.</q></div>
+            <div class="ring"><svg><use href="#i-mic"/></svg></div>
+            <div class="bars"><i></i><i style="height:6px"></i><i></i><i></i><i style="height:5px"></i><i></i><i></i><i style="height:6px"></i><i></i></div>
+            <div class="h1">Listening</div><div class="h2">Just talk. Tap here to mute.</div>
+            <div class="mus play"><svg><use href="#i-music"/></svg>Music is playing</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>Nothing to aim at.</b> The whole surface is one large target for mute. What it last heard stays at the top, so a glance tells you it understood.</figcaption></figure>
+
+    <figure><span class="lab new">Full screen · muted</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="top">
+          <div class="lr"><span class="pl"><svg><use href="#i-play"/></svg></span><span class="mid"><span class="ln"><b>Latest reply</b><span>0:00 / 0:09</span></span><span class="trk"><i style="width:0"></i></span></span></div>
+        </div>
+        <div class="vp full">
+          <div class="vc"><span class="pb">1.5×</span><span class="sp"></span><span class="pb talk live">Talk</span><span class="pb ic"><svg><use href="#i-shrink"/></svg></span><span class="pb ic"><svg><use href="#i-kbd"/></svg></span></div>
+          <div class="hold talk">
+            <div class="ring off"><svg><use href="#i-micoff"/></svg></div>
+            <div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="h1">Microphone off</div><div class="h2">Tap to turn it on. Replies still play.</div>
+            <div class="mus play"><svg><use href="#i-music"/></svg>Music is playing</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>Muted.</b> For a word with a passenger or a phone call. The talk stays on and replies still play; nothing you say is heard until you tap again.</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>Music</h2>
+  <p>No setting. Other apps' music plays while nobody talks and pauses for each of you.</p>
+  <table class="states">
+    <tr><th>Moment</th><th>Music</th></tr>
+    <tr><td>Talk is on, nobody is talking</td><td>Plays</td></tr>
+    <tr><td>You talk</td><td>Pauses</td></tr>
+    <tr><td>The agent is working on your message</td><td>Comes back after a few seconds</td></tr>
+    <tr><td>The agent answers</td><td>Pauses</td></tr>
+    <tr><td>The answer has ended</td><td>Comes back</td></tr>
+  </table>
+  <p>On the phone's own speaker, music at a normal volume hid your voice in the tests. There the music plays quietly while Talk listens, and this still needs testing. On headphones it plays at its normal volume.</p>
+</section>
+
+<section>
+  <h2><span class="lab later">Step 2</span><br>Only listen to me</h2>
+  <p>In the tests, other people's speech nearby became a message every time. This teaches Talk your voice once and has it ignore everyone else, the TV and the agent's own voice. It comes right after step 1.</p>
+  <div class="stage">
+    <figure><span class="lab later">Settings · Voice</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮</span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">Voice</div></div></div>
+        <div class="set">
+          <div class="gh">Talk</div>
+          <div class="rw"><div class="tx"><div class="n">Only listen to me</div><div class="s">Other voices and the TV are ignored.</div></div><span class="sw on"></span></div>
+          <div class="rw"><div class="tx"><div class="n">My voice</div><div class="s">Record again if Talk stops recognising you.</div></div><span class="v">Recorded ›</span></div>
+          <div class="rw"><div class="tx"><div class="n">Audio</div><div class="s">Phone call is for cars that only carry calls.</div></div><span class="seg"><span class="on">Standard</span><span>Phone call</span></span></div>
+        </div>
+      </div>
+      <figcaption><b>Two rows for your voice.</b> The third row, Audio, is part of step 1: Standard keeps media volume and Bluetooth music; Phone call makes the car treat Talk as a call. It stays until the car is tested.</figcaption></figure>
+
+    <figure><span class="lab later">Teaching it your voice</span>
+      <div class="phone">
+        <div class="sb"><span>9:41</span><span>5G ▮▮▮<i class="micdot"></i></span></div>
+        <div class="hd"><span class="ib"><svg><use href="#i-back"/></svg></span><div class="tt"><div class="t1">My voice</div></div></div>
+        <div class="enr">
+          <div class="q">Read this aloud, in your normal voice.</div>
+          <div class="rd">Open the release branch and run the tests. <span>Tell me which ones fail, then wait for me before you change anything.</span></div>
+          <div class="bars on" style="height:22px"><i style="height:9px"></i><i style="height:18px"></i><i style="height:22px"></i><i style="height:12px"></i><i style="height:19px"></i><i style="height:22px"></i><i style="height:14px"></i><i style="height:17px"></i><i style="height:8px"></i></div>
+          <div class="pg"><i></i></div>
+          <div class="ct">8 of 15 seconds</div>
+          <div class="cx">Cancel</div>
+        </div>
+      </div>
+      <figcaption><b>Once, about 15 seconds.</b> The phone keeps a numeric fingerprint of your voice, not the recording, and it never leaves the phone.</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>Defaults</h2>
+  <ul class="plain">
+    <li>Talk is off until you tap it. Tap it again, or End in the bar or the notification, to hang up. It never ends by itself.</li>
+    <li>A talk belongs to one agent. Starting one with another agent ends the first.</li>
+    <li>With Talk on there is no holding: the surface mutes on a tap, and stops a reply on a tap while one plays. Autoplay and Send now are not shown, because replies always play and messages always go at once.</li>
+    <li>Send now works for Claude Code and Codex chats. OpenCode chats and terminal agents take the message as they do today.</li>
+    <li>The screen stays on while the agent's screen is in front with Talk on. Locking the phone does not stop the talk.</li>
+    <li>Android first. The iPhone, the host, the protocol and the desktop do not change in this step.</li>
+  </ul>
+</section>
+</main>
+</body>
+</html>

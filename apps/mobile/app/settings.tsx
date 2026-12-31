@@ -6,6 +6,7 @@ import { useStore } from "zustand";
 import { TERMINAL_FONT_SIZES } from "../src/features/terminal/sizing";
 import { refreshAgents } from "../src/features/agents/refresh";
 import { agentModeLabel } from "../src/features/chat/chatModel";
+import { talkNative } from "../src/features/talk/native";
 import { useSession } from "../src/ui/hooks";
 import { findHost, hostsStore, isStartDirectory, type SavedHost } from "../src/store/hostsStore";
 import { prefsStore } from "../src/store/prefsStore";
@@ -17,6 +18,9 @@ export default function SettingsScreen() {
   const terminalFontSize = useStore(prefsStore, (state) => state.terminalFontSize);
   const voiceKeepAwake = useStore(prefsStore, (state) => state.voiceKeepAwake);
   const voicePlayScreenOff = useStore(prefsStore, (state) => state.voicePlayScreenOff);
+  const talkAudio = useStore(prefsStore, (state) => state.talkAudio);
+  const talkThreshold = useStore(prefsStore, (state) => state.talkThreshold);
+  const [devicesForgotten, setDevicesForgotten] = useState(false);
   const connected = useSession((state) => state.connection.state === "connected");
   const agentMode = useSession((state) => state.agentMode);
   const connectedHostId = useSession((state) => (state.connection.state === "connected" ? state.connection.host?.id : undefined));
@@ -102,6 +106,71 @@ export default function SettingsScreen() {
           />
         </View>
       ) : null}
+      {talkNative() !== null ? (
+        <View style={[styles.settingRow, styles.settingStack]}>
+          <View style={styles.stackCopy}>
+            <Text {...fixedChromeText} style={styles.label}>Talk audio</Text>
+            <Text style={styles.help}>Music-friendly: your music plays between turns. Best voice, no music: the whole talk is a phone call, so your headset's or car's microphone listens and other audio stays paused.</Text>
+          </View>
+          <View style={styles.sizeOptions}>
+            {([["auto", "Music-friendly"], ["call", "Best voice, no music"]] as const).map(([audio, name]) => (
+              <Pressable
+                accessibilityLabel={`Talk audio: ${name}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: audio === talkAudio }}
+                key={name}
+                onPress={() => prefsStore.getState().setTalkAudio(audio)}
+                style={[styles.sizeOption, styles.audioOption, audio === talkAudio && styles.sizeOptionSelected]}
+              >
+                <Text {...fixedChromeText} style={styles.audioLabel}>{name}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ) : null}
+      {talkNative() !== null ? (
+        <View style={[styles.settingRow, styles.settingStack]}>
+          <View style={styles.stackCopy}>
+            <Text {...fixedChromeText} style={styles.label}>Talk threshold</Text>
+            <Text style={styles.help}>How clear, long and loud speech must be before Talk listens. Raise it if other voices or noise get picked up. Lower it if Talk misses you.</Text>
+          </View>
+          <View style={styles.sizeOptions}>
+            {([["low", "Low"], ["medium", "Medium"], ["high", "High"], ["extra", "Extra high"]] as const).map(([threshold, name]) => (
+              <Pressable
+                accessibilityLabel={`Talk threshold: ${name}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: threshold === talkThreshold }}
+                key={name}
+                onPress={() => prefsStore.getState().setTalkThreshold(threshold)}
+                style={[styles.sizeOption, styles.audioOption, threshold === talkThreshold && styles.sizeOptionSelected]}
+              >
+                <Text {...fixedChromeText} style={styles.audioLabel}>{name}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ) : null}
+      {talkNative() !== null ? (
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text {...fixedChromeText} style={styles.label}>Talk Bluetooth devices</Text>
+            <Text style={styles.help}>Talk asks once whether a Bluetooth device is a headset or a speaker. Forget the answers to be asked again.</Text>
+          </View>
+          <Pressable
+            accessibilityLabel="Forget Talk's Bluetooth device answers"
+            accessibilityRole="button"
+            accessibilityState={{ disabled: devicesForgotten }}
+            disabled={devicesForgotten}
+            onPress={() => {
+              talkNative()?.forgetDevices();
+              setDevicesForgotten(true);
+            }}
+            style={[styles.sizeOption, styles.audioOption, devicesForgotten && styles.forgotten]}
+          >
+            <Text {...fixedChromeText} style={styles.audioLabel}>{devicesForgotten ? "Forgotten" : "Forget"}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <Link href="/about" asChild>
         <Pressable accessibilityRole="link" style={styles.settingRow}>
           <Text {...fixedChromeText} style={[styles.label, styles.settingCopy]}>About</Text>
@@ -163,6 +232,9 @@ const styles = StyleSheet.create({
   sectionHeading: { color: colors.chromeDim, fontSize: typeScale.meta, fontWeight: "600", letterSpacing: 0.5, paddingHorizontal: 16, paddingTop: 16, textTransform: "uppercase" },
   settingRow: { alignItems: "center", borderTopColor: colors.chromeBorder, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: "row", gap: 16, marginHorizontal: 16, paddingVertical: 16 },
   settingCopy: { flex: 1, gap: 4 },
+  // Three choices and three sentences do not fit side by side: the choices go under the copy.
+  settingStack: { alignItems: "flex-start", flexDirection: "column", gap: 12 },
+  stackCopy: { gap: 4 },
   label: { color: colors.chromeInkStrong, fontSize: typeScale.rowTitle, fontWeight: "600" },
   input: {
     backgroundColor: colors.chromeRaised,
@@ -180,6 +252,9 @@ const styles = StyleSheet.create({
   sizeOption: { alignItems: "center", borderColor: colors.chromeBorder, borderRadius: radii.pill, borderWidth: StyleSheet.hairlineWidth, justifyContent: "center", minHeight: 44, minWidth: 40 },
   sizeOptionSelected: { backgroundColor: colors.accentWash, borderColor: colors.accent },
   sizeLabel: { color: colors.chromeInkStrong, fontSize: typeScale.body },
+  audioOption: { paddingHorizontal: 10 },
+  forgotten: { opacity: 0.5 },
+  audioLabel: { color: colors.chromeInkStrong, fontSize: typeScale.rowSecondary },
   readOnlyValue: { color: colors.chromeDim, fontSize: typeScale.body },
   chevron: { color: colors.chromeDim, fontSize: 22, lineHeight: 22 },
 });

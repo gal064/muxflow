@@ -33,7 +33,7 @@ describe("parsePersistedPrefs", () => {
     ['{"agentListMode":"Pinned"}', "priority"],
     ['{"agentListMode":"priority"}', "priority"],
   ])("%j → %s", (raw, mode) => {
-    expect(parsePersistedPrefs(raw)).toEqual({ agentListMode: mode, agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: 13, chatMicTipDone: false });
+    expect(parsePersistedPrefs(raw)).toEqual({ agentListMode: mode, agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, talkAudio: "auto", talkThreshold: "medium", terminalFontSize: 13, chatMicTipDone: false });
   });
 
   it.each<[string, number, boolean]>([
@@ -56,6 +56,12 @@ describe("parsePersistedPrefs", () => {
     expect(parsePersistedPrefs('{"voiceKeepAwake":"true"}').voiceKeepAwake).toBe(false);
     expect(parsePersistedPrefs('{"voicePlayScreenOff":false}').voicePlayScreenOff).toBe(false);
     expect(parsePersistedPrefs('{"voicePlayScreenOff":"false"}').voicePlayScreenOff).toBe(true);
+    expect(parsePersistedPrefs('{"talkAudio":"call"}').talkAudio).toBe("call");
+    // A choice that no longer exists: Standard differed from Music-friendly only in a car.
+    expect(parsePersistedPrefs('{"talkAudio":"standard"}').talkAudio).toBe("auto");
+    expect(parsePersistedPrefs('{"talkThreshold":"extra"}').talkThreshold).toBe("extra");
+    expect(parsePersistedPrefs('{"talkThreshold":"toString"}').talkThreshold).toBe("medium");
+    expect(parsePersistedPrefs('{"talkAudio":true}').talkAudio).toBe("auto");
   });
 
   it("accepts only an offered terminal font size and defaults to 13", () => {
@@ -81,7 +87,7 @@ describe("prefsStore", () => {
     store.getState().setAgentListMode("workspace");
     expect(store.getState().agentListMode).toBe("workspace");
     await vi.waitFor(() => expect(setItem).toHaveBeenCalledTimes(1));
-    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "workspace", agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: 13, chatMicTipDone: false });
+    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "workspace", agentCommand: "codex", voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, talkAudio: "auto", talkThreshold: "medium", terminalFontSize: 13, chatMicTipDone: false });
 
     const restarted = createPrefsStore(storage);
     await restarted.getState().hydrate();
@@ -105,7 +111,7 @@ describe("prefsStore", () => {
     // Setting the value already held writes nothing.
     store.getState().setVoiceKeepAwake(true);
     await vi.waitFor(() => expect(setItem).toHaveBeenCalledTimes(4));
-    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "pinned", agentCommand: "codex", voicePlaybackRate: 2, voiceAutoPlay: false, voiceKeepAwake: true, voicePlayScreenOff: false, terminalFontSize: 13, chatMicTipDone: false });
+    expect(JSON.parse(values.get(PREFS_STORAGE_KEY)!)).toEqual({ agentListMode: "pinned", agentCommand: "codex", voicePlaybackRate: 2, voiceAutoPlay: false, voiceKeepAwake: true, voicePlayScreenOff: false, talkAudio: "auto", talkThreshold: "medium", terminalFontSize: 13, chatMicTipDone: false });
     const restarted = createPrefsStore(storage);
     await restarted.getState().hydrate();
     expect(restarted.getState()).toMatchObject({ agentListMode: "pinned", voicePlaybackRate: 2, voiceAutoPlay: false, voiceKeepAwake: true, voicePlayScreenOff: false });

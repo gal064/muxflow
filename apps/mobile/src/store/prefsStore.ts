@@ -7,6 +7,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { isAgentListMode, type AgentListMode } from "../features/agents/agentListModel";
+import { isTalkAudio, isTalkThreshold, type TalkAudio, type TalkThreshold } from "../features/talk/native";
 import { DEFAULT_TERMINAL_FONT_SIZE, isTerminalFontSize, type TerminalFontSize } from "../features/terminal/sizing";
 import { secureStoreStorage, type KeyValueStorage } from "./secureStorage";
 
@@ -31,6 +32,8 @@ export interface PrefsPersisted {
   voiceKeepAwake: boolean;
   /** Android: keep playing voice replies when the phone is turned off on the Voice screen. */
   voicePlayScreenOff: boolean;
+  talkAudio: TalkAudio;
+  talkThreshold: TalkThreshold;
   terminalFontSize: TerminalFontSize;
   /** Voice mode's card on dictating from the reply field is done: Got it, or a first dictation. */
   chatMicTipDone: boolean;
@@ -50,13 +53,15 @@ export interface PrefsActions {
   setVoiceAutoPlay(autoPlay: boolean): void;
   setVoiceKeepAwake(keepAwake: boolean): void;
   setVoicePlayScreenOff(playScreenOff: boolean): void;
+  setTalkAudio(audio: TalkAudio): void;
+  setTalkThreshold(threshold: TalkThreshold): void;
   setTerminalFontSize(size: TerminalFontSize): void;
   setChatMicTipDone(): void;
 }
 
 export type PrefsStore = StoreApi<PrefsState & PrefsActions>;
 
-export const DEFAULT_PREFS: PrefsPersisted = { agentListMode: "priority", agentCommand: DEFAULT_AGENT_COMMAND, voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE, chatMicTipDone: false };
+export const DEFAULT_PREFS: PrefsPersisted = { agentListMode: "priority", agentCommand: DEFAULT_AGENT_COMMAND, voicePlaybackRate: 1, voiceAutoPlay: true, voiceKeepAwake: false, voicePlayScreenOff: true, talkAudio: "auto", talkThreshold: "medium", terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE, chatMicTipDone: false };
 
 /** Tolerates anything on disk: an unknown or missing field falls back to its default. */
 export function parsePersistedPrefs(raw: string | null): PrefsPersisted {
@@ -71,6 +76,8 @@ export function parsePersistedPrefs(raw: string | null): PrefsPersisted {
       voiceAutoPlay: typeof fields.voiceAutoPlay === "boolean" ? fields.voiceAutoPlay : DEFAULT_PREFS.voiceAutoPlay,
       voiceKeepAwake: typeof fields.voiceKeepAwake === "boolean" ? fields.voiceKeepAwake : DEFAULT_PREFS.voiceKeepAwake,
       voicePlayScreenOff: typeof fields.voicePlayScreenOff === "boolean" ? fields.voicePlayScreenOff : DEFAULT_PREFS.voicePlayScreenOff,
+      talkAudio: isTalkAudio(fields.talkAudio) ? fields.talkAudio : DEFAULT_PREFS.talkAudio,
+      talkThreshold: isTalkThreshold(fields.talkThreshold) ? fields.talkThreshold : DEFAULT_PREFS.talkThreshold,
       terminalFontSize: isTerminalFontSize(fields.terminalFontSize) ? fields.terminalFontSize : DEFAULT_PREFS.terminalFontSize,
       chatMicTipDone: typeof fields.chatMicTipDone === "boolean" ? fields.chatMicTipDone : DEFAULT_PREFS.chatMicTipDone,
     };
@@ -85,8 +92,8 @@ export function createPrefsStore(storage: KeyValueStorage): PrefsStore {
 
   return createStore<PrefsState & PrefsActions>((set, get) => {
     const persist = (): void => {
-      const { agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, terminalFontSize, chatMicTipDone } = get();
-      const value = JSON.stringify({ agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, terminalFontSize, chatMicTipDone } satisfies PrefsPersisted);
+      const { agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, talkAudio, talkThreshold, terminalFontSize, chatMicTipDone } = get();
+      const value = JSON.stringify({ agentListMode, agentCommand, voicePlaybackRate, voiceAutoPlay, voiceKeepAwake, voicePlayScreenOff, talkAudio, talkThreshold, terminalFontSize, chatMicTipDone } satisfies PrefsPersisted);
       writes = writes.then(
         () =>
           storage.setItem(PREFS_STORAGE_KEY, value).catch((error: unknown) => {
@@ -148,6 +155,18 @@ export function createPrefsStore(storage: KeyValueStorage): PrefsStore {
       setVoicePlayScreenOff(playScreenOff) {
         if (get().voicePlayScreenOff === playScreenOff && get().hydrated) return;
         set({ voicePlayScreenOff: playScreenOff, hydrated: true });
+        persist();
+      },
+
+      setTalkAudio(audio) {
+        if (get().talkAudio === audio && get().hydrated) return;
+        set({ talkAudio: audio, hydrated: true });
+        persist();
+      },
+
+      setTalkThreshold(threshold) {
+        if (get().talkThreshold === threshold && get().hydrated) return;
+        set({ talkThreshold: threshold, hydrated: true });
         persist();
       },
 

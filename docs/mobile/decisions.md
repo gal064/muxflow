@@ -1579,3 +1579,220 @@ Mock: `docs/design/mobile-driving-voice-mock.html` (the options it replaced:
   (Send now on a 360 dp phone, a large font) wraps its last buttons to a second
   line instead of cutting them off. On a narrow phone that can make the
   terminal's pane taller while Stop shows; a reachable Keyboard is worth it.
+
+## Talk: hands-free voice with one agent (2026-12-23)
+
+Mock: `docs/design/mobile-talk-mode-mock.html`. Android only; behind the Talk
+switch in voice mode, off until it is tapped. Nothing changes on the host, in
+the protocol or on the desktop.
+
+- **A talk is the app's, not a screen's.** `features/talk/talkSession.ts`
+  holds one talk at a time. It goes on when the agent's screen is left, another
+  app is in front or the phone is locked, until it is hung up: the Talk switch,
+  End in the bar or the notification, leaving voice mode, or the agent's pane
+  or host going. It never ends by itself, a microphone that fails aside.
+  Starting one with another agent ends the first.
+- **It reuses voice mode's way to the agent.** The pane's `VoiceController`
+  transcribes each utterance (VOICE_TRANSCRIBE), sends it by the route a
+  released take has, and reads replies aloud as before. `setTalking` is what
+  changes: while a talk is on the session is in use whatever is in front,
+  replies always play, and the expo recorder and voice mode's own pause on
+  other apps are let go. While a talk is on, no other voice screen takes that
+  pause or plays a reply: both would land on the talk's engine.
+- **Send now, never the queue.** A chat message sent while the agent works is
+  queued by the host. Once it shows as queued the talk asks for the chat's own
+  Send now (`chatClient.sendNow`, what the chat screen's Stop does while a
+  message waits), with the chat screen's guard against asking twice
+  (`talkSendNow.ts`). Like the screen, it cuts short only a turn that is
+  running: one that waits for an answer keeps the message until it goes on.
+  OpenCode chats and terminal agents take the message as they do in voice
+  mode.
+- **Native engine** (`modules/muxflow-talk`). One `AudioRecord` on
+  `VOICE_COMMUNICATION` with the platform echo canceller and noise
+  suppressor; Silero VAD on ONNX Runtime cuts it into utterances (32 ms
+  frames; 250 ms of speech opens one, 1.3 s of silence ends it); AAC-LC clips
+  as the recorder makes; one `MediaPlayer` for replies. Speech over a reply
+  pauses it at once on the phone. Once the host has the transcript the reply
+  resumes (nothing said, a listening noise, or the microphone heard the reply
+  itself) or is dropped and the words are sent. "Stop" and "wait" only silence
+  it.
+- **Media audio by default, not a call.** The default path (Settings → Talk
+  audio → Music-friendly) leaves the phone in its normal audio mode with
+  replies on media volume, so Bluetooth stays on its music profile and the
+  phone's own microphone listens, with earbuds in too. The test phone (Pixel
+  9a) cancelled the reply's echo this way as well as in communication mode.
+- **Best voice, no music (2026-12-28).** The other choice makes the whole talk
+  a phone call, in a car too: communication mode with the Bluetooth call
+  device (else a wired headset, else the phone's speaker), so the headset's or
+  the car's microphone listens from the first word, and no reply waits for a
+  link. Other apps' audio is paused for the whole talk, since between turns it
+  would play through the call; one the user starts during it is paused again.
+  A car is not looked for while a Bluetooth call device has the microphone:
+  the phone's routes are the call's then.
+  Until this build the choice was "Phone call" and in a car used the link per
+  reply, as the default does. Not yet tried on a real car or headset in this
+  form. "Standard" (never the link) is gone: it differed from the default only
+  in a car with a call link, and the default falls back to it by itself.
+- **In a car (Android Auto), 2026-12-26.** Measured on one car and one phone
+  (Pixel 9a), over five test builds:
+  - The car's music channel stays silent for 2 to 4 s after music stops, and a
+    reply's start is what stops the music, so a reply played as media was
+    silent to its end. As assistant audio (`USAGE_ASSISTANT`) it was heard
+    within 50 ms.
+  - The phone's microphone hears the car's speakers as loud as the user and
+    the echo canceller does not remove it: the reply interrupted itself about
+    1.3 s in, every time. Loudness rules that stopped that also refused every
+    real interruption.
+  - Over the car's Bluetooth call link the microphone is the car's, the reply
+    is not heard in it (-60 dB), and a voice interrupts it.
+  So with **Music-friendly** audio (the default), in a car with a call link,
+  each reply goes over the link (about 1.2 s before it starts), music plays in
+  between, and a voice can interrupt. When the car has no call link or it
+  does not come up in 3 s, replies and tones play as assistant audio, a voice
+  cannot interrupt a reply (a tap does, and the screen says so), and speech is
+  ignored for 0.9 s after a reply for its echo. A car is known by
+  media going to Android Auto's capture path (`TYPE_REMOTE_SUBMIX`), which
+  Android 13 and later can be asked about: on older phones none of this
+  applies. A screen recording with sound looks the same and is treated as a
+  car. Not handled yet: when the user speaks while a reply waits for the link,
+  the reply still plays once they finish, although their message supersedes
+  it; a voice or a tap stops it.
+- **Music in a car is screened by loudness** (`LoudnessScreen.kt`). The detector
+  takes sung words for speech; each would pause the music and could be sent.
+  While music plays and the phone's own microphone listens in a car, a sound
+  opens an utterance only if its last quarter second is at -20 dB or more and
+  12 dB or more over the 3 s before it, and the music is not touched for one
+  that fails. Both hold for 1.5 s after the app pauses the music, which a car
+  goes on sounding that long. In two screening tests it let through 0 of 38
+  sounds the music made and 18 of 18 phrases, with margins of a few dB. Known
+  limits: speech that stays under -20 dB over music is not heard; a word
+  repeated at once after a missed one is compared with the missed one, so it
+  has to be louder or wait about 3 s; the levels are from one car.
+- **Bluetooth speakers, a car's own Bluetooth among them (2026-12-29).** In a
+  car connected by Bluetooth only (no Android Auto), Music-friendly replies
+  sounded clear but the talk took the agent's reply for the user's speech, and
+  the car's call link (Best voice) made replies sound much worse. The phone's
+  microphone hears any loudspeaker so, and Android gives a speaker and a
+  headset the same device type. So the user is asked: the first time a talk's
+  media plays on a Bluetooth device, a card above the talk's surface asks
+  "What is this Bluetooth device?", Headset or Speaker, and a car's speakers
+  count as a speaker. The talk goes on meanwhile as on a headset, which is
+  what every Bluetooth device got before. The engine keeps the answer
+  (`DeviceKinds.kt`) under a digest of the device's name, in a file Android
+  does not back up, so no name is stored and none reaches JavaScript or the
+  log; a device that gives no name is asked about each time it connects.
+  Android 13 and later only, as a car is: older phones do not say which
+  output media plays on, so no device is asked about there. Android's own LE speaker type is a speaker and
+  a hearing aid a headset, unasked. Settings → Talk Bluetooth devices forgets
+  every answer at once; there is no list to edit, since a wrong answer is one
+  tap to give again.
+  On a speaker, with Music-friendly audio: replies stay media audio (nothing
+  goes over a call link, unlike Android Auto), a voice cannot interrupt a
+  reply (a tap does, and the screen says so), speech is ignored for 0.9 s
+  after a reply, music is screened by loudness as in a car, and music comes
+  back 3 s after the user's last word. With Best voice a speaker changes
+  nothing. Android Auto is still found by itself and is never asked about.
+  The 0.9 s and the loudness levels are Android Auto's from one car: not yet
+  tried on a real Bluetooth car or speaker, whose sound arrives later.
+  Known limit, as in a car: a sentence begun while the reply still sounds, or
+  in the 0.9 s after it, is heard from the end of that guard, so its first
+  word or two are not sent.
+  Voice mode with no talk on is unchanged.
+- **Other apps' audio follows the turns.** Music plays while nobody talks,
+  pauses from the user's first word to their last, and pauses while a reply
+  plays (transient audio focus, taken and given back per turn). It comes back
+  as the utterance closes, while the host transcribes (2026-12-28; it waited
+  3 s before). In a car it still waits 3 s: there it would hide a second
+  sentence from the phone's microphone. On the phone's own speaker it is
+  asked to play quietly in between (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`),
+  because at full volume it hid the user's voice in testing.
+- **A tone marks listening (2026-12-28).** One short tone
+  (`talk_tone_listen`) plays when an utterance opens and again when it closes,
+  sent on or too short (not when a mute or the talk's end cuts it off), on
+  the reply's audio path and without audio focus: with no
+  music to pause and return, nothing else says that the talk picked the user
+  up, or that it stopped mid-sentence. It plays for a noise that opens an
+  utterance too. The sent tone still marks the message's acknowledgement, and
+  a reply needs none. On a loudspeaker the microphone hears the tone: the
+  opening one is inside the clip that is transcribed. The tone was raised
+  5 dB on 2026-12-29 (to a peak of -17.7 dB), having been barely heard; it is
+  still quieter than the sent tone (-14.9 dB), which is unchanged.
+- **Off screen.** A foreground service of the microphone type
+  (`TalkService`) keeps the microphone in the background and shows the
+  ongoing notification: who the talk is with, what it is doing, Mute and End.
+  Its channel is not a silent one, which Android folds away in the shade and
+  leaves off the lock screen; it makes no sound. Mute closes the microphone
+  for real, so Android's own microphone sign goes with it.
+  The merge window and Send now's waits run on the background timer, because
+  JavaScript timers are frozen there.
+- **The bar is under the screens.** While a talk is on and its agent's screen
+  is not in front, a bar at the bottom of every screen names the agent and has
+  End. It is not at the top, as first drawn: a screen with the system's app bar
+  takes the status bar's inset wherever it is drawn, so nothing can sit above
+  it.
+- **False triggers.** The detector's dips between syllables no longer restart
+  the run that opens an utterance; the threshold while a reply plays is capped
+  at 0.9; a lone "um" is dropped; a clip with under 0.8 s of speech is sent
+  only if the detector was sure of it at some point (0.85), which a clear
+  "yes" is and a bump is not; the echo check takes misheard pieces of the
+  reply ("healing test" for "failing test"), and looks only at what the reply
+  said in the seconds before it was interrupted, so the user can answer with
+  words from earlier in it. Speech from other people nearby,
+  a TV, or sung words through a car's speakers can still be sent: telling the
+  user's voice from others is the next step ("Only listen to me").
+- **Talk threshold (2026-12-28).** A setting with four levels, because two
+  messages were sent from other people's speech on a noisy street and the
+  detector scores "speech", not "this speaker". Each level asks for a higher
+  score held for longer, and 150 ms longer again over a reply; High and Extra
+  high also ask that the speech's last quarter second be 6 or 12 dB over what
+  was not speech in the 3 s before it (`LoudnessScreen.kt`, the surroundings'
+  instance), which is what can tell a voice nearby from one farther off.
+  Frames the detector scores 0.35 or more, the app's tones and a reply's echo
+  are kept out of that background, so a false start of the user's own does
+  not raise the bar for their next words. A sound the rule turns away is let
+  go, not kept as a car's music is, so what the user says after it does not
+  start with it. It leaves no line in the log. Low 0.5 / 200 ms, Medium
+  0.6 / 250 ms (what talks used before), High 0.7 / 350 ms / 6 dB, Extra high
+  0.8 / 450 ms / 12 dB. These are first values and unproven: a higher level
+  also misses quiet speech, the microphone is behind a noise suppressor that
+  may flatten the background the rule compares with, and no level tells two
+  voices at the same distance apart.
+- **The log measures each utterance (2026-12-28).** For every utterance sent,
+  dropped or too short: how long its speech was, the detector's mean and peak
+  score, its level, its level as it opened and the background's level in dB,
+  and whether it opened over a reply; the settings in use at the start and at each change;
+  and whether sound comes out of the phone itself. Numbers only. They are
+  there to set the threshold levels from real use.
+- **No "Finished" for the agent a talk is with (2026-12-28).** The talk reads
+  that reply aloud, so the notification said nothing new, and it arrived with
+  the phone locked. Skipped in the foreground and off screen alike
+  (`decide.ts`, reason `talking`); "Needs your input" and other agents'
+  notifications are as before. Decided at the moment the completion arrives:
+  one that lands after the talk ended is posted. The desktop has no talk.
+- **Size.** ONNX Runtime adds about 30 MB to the installed app.
+
+## Voice mode and other apps' audio on Android (2026-12-26)
+
+Three reports from the same phone, and what changed. iOS is as before: its
+recorder takes the audio session when it arms, so other audio stays paused for
+as long as voice mode is in use.
+
+- **Music stopped on entering voice mode.** Voice mode held transient audio
+  focus for as long as it was in use. It is now held for each take
+  (`audioHoldPerTake`): from the press until the take has landed or failed,
+  then given back a second later. A reply pauses other audio itself while it
+  plays. So music plays while nothing is said, as in a talk.
+- **Music at call quality in Bluetooth headphones during a take.** Recording
+  with the headset's microphone puts the headset in call mode, and music that
+  was playing (the old hold was lost for good once the user resumed it) is
+  then heard through the call link. The per-take hold pauses it before the
+  microphone opens and keeps it paused until the headset has left call mode.
+  The headset's microphone is still used.
+- **Silent replies in Android Auto.** The cause is the car's music channel
+  (see Talk, above). With media going to a car, a reply is loaded into the
+  talk engine's player instead of expo-audio's (`carAwarePlayer`), which plays
+  it as assistant audio and pauses other apps while it plays. Away from a car
+  replies play as before.
+- **Tones.** Android plays the three tones on the talk engine too. They take
+  no audio focus, so a tone that sounds after the take's hold was given back
+  does not stop the music again, and in a car they are heard.
