@@ -245,10 +245,12 @@ describe("what Stop does (the desktop's Escape)", () => {
     expect(stopAction(working([...chatItems(), { ...queued, queued: false }]), false)).toBe("interrupt");
   });
 
-  it("keeps Stop available for OpenCode while a follow-up waits", () => {
-    const pane = paneFrom([snapshotEvent(5n, [...chatItems(), queued], { state: state({ adapterId: "opencode", turn: ChatTurnState.WORKING }) })]);
-    expect(stopAction(pane, false)).toBe("interrupt");
-    expect(stopAction(pane, true)).toBe("none");
+  it("keeps Stop available for OpenCode and DeepSeek Harness while a follow-up waits", () => {
+    for (const adapterId of ["opencode", "dsh"]) {
+      const pane = paneFrom([snapshotEvent(5n, [...chatItems(), queued], { state: state({ adapterId, turn: ChatTurnState.WORKING }) })]);
+      expect(stopAction(pane, false)).toBe("interrupt");
+      expect(stopAction(pane, true)).toBe("none");
+    }
   });
 
   it("does nothing more once Stop was pressed", () => {

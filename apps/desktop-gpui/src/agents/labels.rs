@@ -13,7 +13,8 @@ static UUID_LIKE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid pattern")
 });
 static GENERIC_TAB_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:agent|codex|claude(?:[- ]code)?|opencode|pi)$").expect("valid pattern")
+    Regex::new(r"(?i)^(?:agent|codex|claude(?:[- ]code)?|opencode|pi|dsh|deepseek harness)$")
+        .expect("valid pattern")
 });
 /// Claude Code and Codex prefix their tmux window titles with a status marker
 /// (Claude's asterisk frames, Codex's braille spinner, quarter circles, check
@@ -75,6 +76,7 @@ pub fn adapter_fallback(adapter_id: &str) -> &'static str {
         "claude-code" => "Claude",
         "pi" => "Pi",
         "opencode" => "OpenCode",
+        "dsh" => "DeepSeek Harness",
         _ => "Agent",
     }
 }
