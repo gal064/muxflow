@@ -7,8 +7,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "zustand";
 
 import { ChatConnection, ChatTurnState, type ChatCommand, type ChatItem, type ChatOptionsSchema } from "../../protocol/gen/chat_pb";
+import { paneRoute } from "../../navigation/paneRoute";
 import { toRouteParam } from "../../navigation/routeParams";
 import { toast } from "../../session/connectionManager";
+import { sessionStore } from "../../store/sessionStore";
 import { colors } from "../../ui/tokens";
 import { useSession } from "../../ui/hooks";
 import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
@@ -27,7 +29,7 @@ import { sendWithFiles, useAttachments } from "./attach/useAttachments";
 import { EDIT_STARTING, sideQuestion, slashMatches, stopAction, turnOf, withDictation, withPickedCommand } from "./chatModel";
 import { chatClient, chatStore, setVoiceMode } from "./chatRuntime";
 import { refusalText } from "./refusals";
-import { ToolDetailsContext } from "./ui/ToolRow";
+import { ChatPaneOpenContext, ToolDetailsContext } from "./ui/ToolRow";
 import { ChatView } from "./ui/ChatView";
 import type { PendingAnswer } from "./ui/PendingCard";
 import { useChatVoice } from "./useChatVoice";
@@ -322,6 +324,12 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   }, [paneId]);
   const loadOlderOnReach = useCallback(() => loadOlder(false), [loadOlder]);
   const retryOlder = useCallback(() => loadOlder(true), [loadOlder]);
+  const openChild = useCallback((child: string) => {
+    void waitForPane(child, FORK_PANE_WAIT_MS).then((seen) => {
+      if (!seen) return;
+      router.push(paneRoute(sessionStore.getState(), child, sessionId));
+    });
+  }, [router, sessionId]);
 
   return (
     <Animated.View style={[styles.root, { paddingTop: insets.top }, keyboardPadding]}>
@@ -329,6 +337,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
       <ToolDetailsContext.Provider value={detailsReady ? loadTool : undefined}>
       <ChatImagesContext.Provider value={images}>
         <ChatFilesContext.Provider value={fileLinks}>
+        <ChatPaneOpenContext.Provider value={openChild}>
         <ChatView
           actions={actions}
           attach={files}
@@ -372,6 +381,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
           voiceMode={voiceMode}
           focused={focused}
         />
+        </ChatPaneOpenContext.Provider>
         </ChatFilesContext.Provider>
       </ChatImagesContext.Provider>
       </ToolDetailsContext.Provider>

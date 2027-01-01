@@ -52,6 +52,9 @@ function CutProbe({ children, style, onCut }: { children: string; style: StylePr
 
 export const ToolDetailsContext = createContext<((item: ChatItem) => Promise<void>) | undefined>(undefined);
 
+/** Opens a delegated child chat by its pane id. */
+export const ChatPaneOpenContext = createContext<((paneId: string) => void) | undefined>(undefined);
+
 function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   const row = toolRowText(tool);
   const subagent = tool.kind === ChatToolKind.SUBAGENT;
@@ -61,8 +64,10 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   const [cut, onCut] = useState(false);
   const showFull = shortened || cut;
   const files = useContext(ChatFilesContext);
+  const openPane = useContext(ChatPaneOpenContext);
   const edit = files !== undefined && tool.kind === ChatToolKind.EDIT && tool.path !== "";
-  const expandable = !edit && (tool.detailsKey !== "" || tool.outputPreview !== "" || showFull);
+  const opensPane = tool.childPaneId !== "" && openPane !== undefined;
+  const expandable = !edit && !opensPane && (tool.detailsKey !== "" || tool.outputPreview !== "" || showFull);
   const [held, toggle] = useHeldOpen("rows", item.id, tool.detailsKey !== "");
   const open = held && expandable;
   const load = useContext(ToolDetailsContext);
@@ -80,13 +85,13 @@ function ToolRow({ item, tool }: { item: ChatItem; tool: ChatTool }) {
   return (
     <View>
       <Pressable
-        accessibilityHint={edit ? "Opens its changes" : expandable ? (open ? "Hides the rest" : "Shows the rest") : undefined}
+        accessibilityHint={edit ? "Opens its changes" : opensPane ? "Opens the delegated chat" : expandable ? (open ? "Hides the rest" : "Shows the rest") : undefined}
         accessibilityLabel={`${row.verb} ${edit ? row.full : row.subject}, ${row.outcome}`}
-        accessibilityRole={edit || expandable ? "button" : "text"}
+        accessibilityRole={edit || expandable || opensPane ? "button" : "text"}
         accessibilityState={expandable ? { expanded: open } : undefined}
-        disabled={!edit && !expandable}
+        disabled={!edit && !expandable && !opensPane}
         hitSlop={ROW_SLOP}
-        onPress={edit ? () => files?.edit(tool.path) : toggle}
+        onPress={edit ? () => files?.edit(tool.path) : opensPane ? () => openPane(tool.childPaneId) : toggle}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <View style={styles.line}>

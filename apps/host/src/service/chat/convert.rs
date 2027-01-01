@@ -20,7 +20,9 @@ use std::{
 use tmux_agent_protocol::v1;
 
 use super::{
-    ChatRuntime, PaneKey, SessionCommand, pane,
+    ChatRuntime, PaneKey, SessionCommand,
+    delegate::ChildSpec,
+    pane,
     processes::{self, MAX_ENVIRONMENT_BYTES, Processes},
     provider::{ChatProvider, Launch, Resume},
 };
@@ -625,18 +627,97 @@ pub(crate) fn open_fork(
     provider: &dyn ChatProvider,
     launch: &Launch,
 ) -> anyhow::Result<String> {
+    open_chat(source_pane_id, provider, launch, &[])
+}
+
+/// Opens a delegated child chat beside `source_pane_id`, tagged with the
+/// parent pane, task id, task title and any worktree in the same step as the
+/// split.
+pub(crate) fn open_delegate(
+    source_pane_id: &str,
+    provider: &dyn ChatProvider,
+    launch: &Launch,
+    spec: &ChildSpec,
+) -> anyhow::Result<String> {
+    open_chat(source_pane_id, provider, launch, &child_tags(spec))
+}
+
+/// Opens a delegated child chat of another adapter beside `source_pane_id`.
+/// Its agent inherits the host's environment, with `launch.env` on top, and
+/// starts in the parent pane's folder (or `launch.cwd` when that is absolute).
+pub(crate) fn open_delegate_cross(
+    source_pane_id: &str,
+    provider: &dyn ChatProvider,
+    launch: &Launch,
+    spec: &ChildSpec,
+) -> anyhow::Result<String> {
+    use anyhow::Context;
+    let tag = pane::read(source_pane_id).context("the pane is gone")?;
+    let start = Start::prepare_with(
+        provider,
+        host_environment(),
+        std::path::PathBuf::from(&tag.cwd),
+        launch,
+    )?;
+    split_chat(source_pane_id, provider, launch, &start, &child_tags(spec))
+}
+
+fn child_tags<'a>(spec: &'a ChildSpec<'a>) -> [(&'static str, &'a str); 5] {
+    [
+        (pane::PARENT, spec.parent_pane_id),
+        (pane::TASK, spec.task_id),
+        (pane::TASK_TITLE, spec.title),
+        (pane::WORKTREE, spec.worktree),
+        (pane::BRANCH, spec.branch),
+    ]
+}
+
+fn open_chat(
+    source_pane_id: &str,
+    provider: &dyn ChatProvider,
+    launch: &Launch,
+    extra: &[(&'static str, &str)],
+) -> anyhow::Result<String> {
     use anyhow::Context;
     let tag = pane::read(source_pane_id).context("the pane is gone")?;
     let agent = find_agent(&processes::system(), tag.pid, provider.adapter_id())
         .context("the agent is not running")?;
     let start = Start::prepare(provider, &agent, launch)?;
+    split_chat(source_pane_id, provider, launch, &start, extra)
+}
+
+fn split_chat(
+    source_pane_id: &str,
+    provider: &dyn ChatProvider,
+    launch: &Launch,
+    start: &Start,
+    extra: &[(&'static str, &str)],
+) -> anyhow::Result<String> {
     let tags = start.tags(provider, launch, "");
-    let tags = tags.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let mut tags: Vec<(&str, String)> = tags.into_iter().collect();
+    for (name, value) in extra {
+        if !value.is_empty() {
+            tags.push((*name, (*value).to_owned()));
+        }
+    }
+    let tags: Vec<(&str, &str)> = tags
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     let opened = pane::split(source_pane_id, &start.cwd, &start.line, &tags, &launch.name);
     if opened.is_err() {
         start.discard();
     }
     opened
+}
+
+/// The program that runs the agent in `pane_id`, as its process says, for a
+/// launch that starts another chat of the same adapter.
+pub(crate) fn agent_program(pane_id: &str, adapter_id: &str) -> Option<Vec<String>> {
+    let tag = pane::read(pane_id)?;
+    let agent = find_agent(&processes::system(), tag.pid, adapter_id)?;
+    let (program, _) = split_program(&agent.argv)?;
+    Some(program.to_vec())
 }
 
 /// What a chat pane runs for one launch, with what it was given ready on
@@ -649,6 +730,47 @@ struct Start {
     session: String,
 }
 
+/// The host's own environment, in the NUL-separated form an agent's
+/// environment file uses.
+fn host_environment() -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut out = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'=');
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+/// Applies `launch.env` on top of an environment in the NUL-separated form.
+fn apply_environment(
+    environment: Vec<u8>,
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt as _;
+    if overrides.is_empty() {
+        return Ok(environment);
+    }
+    let mut vars = crate::chat_pipe::parse_environment(&environment);
+    for (name, value) in overrides {
+        if name.is_empty() || name.contains('=') || name.contains('\0') || value.contains('\0') {
+            anyhow::bail!("invalid environment override");
+        }
+        vars.retain(|(held, _)| held.as_bytes() != name.as_bytes());
+        vars.push((name.into(), value.into()));
+    }
+    let mut out = Vec::new();
+    for (name, value) in vars {
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'=');
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+    }
+    Ok(out)
+}
+
 impl Start {
     /// The shell line that starts `launch` as `agent` was started: in its
     /// folder, with its environment, which is written for the line to read.
@@ -658,16 +780,29 @@ impl Start {
         launch: &Launch,
     ) -> anyhow::Result<Self> {
         use anyhow::Context;
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-
         let processes = processes::system();
         let environment = processes
             .environment(agent.pid)
             .context("read the environment")?;
+        let started_in = processes.folder(agent.pid).context("read the folder")?;
+        Self::prepare_with(provider, environment, started_in, launch)
+    }
+
+    /// The shell line that starts `launch` in `started_in`, with `environment`
+    /// and `launch.env` on top, written for the line to read.
+    fn prepare_with(
+        provider: &dyn ChatProvider,
+        environment: Vec<u8>,
+        started_in: std::path::PathBuf,
+        launch: &Launch,
+    ) -> anyhow::Result<Self> {
+        use anyhow::Context;
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+        let environment = apply_environment(environment, &launch.env)?;
         if environment.len() > MAX_ENVIRONMENT_BYTES {
             anyhow::bail!("the agent's environment is too large");
         }
-        let started_in = processes.folder(agent.pid).context("read the folder")?;
         let cwd = if launch.cwd.is_empty() {
             started_in
         } else {
@@ -722,7 +857,7 @@ impl Start {
     }
 
     /// The chat did not start: nothing will read what it was given.
-    fn discard(self) {
+    fn discard(&self) {
         let _ = std::fs::remove_file(&self.environment_path);
     }
 }

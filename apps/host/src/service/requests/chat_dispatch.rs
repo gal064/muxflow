@@ -16,8 +16,9 @@ use tmux_agent_protocol::v1;
 
 use super::super::SequencerControl;
 use super::super::chat::{
-    Attached, ChatError, ChatRuntime, PaneKey, SessionCommand, admit_attachments, open_fork,
-    terminal_commands as commands_of,
+    Attached, ChatError, ChatRuntime, PaneKey, SessionCommand, admit_attachments, agent_program,
+    cancel_children, delegate, open_delegate, open_delegate_cross, open_fork, pane, stop_task,
+    task_cancel, task_status, terminal_commands as commands_of,
 };
 use super::super::snapshot::tmux_command;
 use super::super::terminal::validate_tmux_id;
@@ -55,13 +56,27 @@ pub(super) async fn handle(
     let chat = request.chat.as_ref();
     let action = chat.and_then(|chat| Action::try_from(chat.action).ok());
     let key = chat
-        .filter(|_| !matches!(action, Some(Action::TerminalCommands | Action::SetMode)))
+        .filter(|_| {
+            !matches!(
+                action,
+                Some(
+                    Action::TerminalCommands
+                        | Action::SetMode
+                        | Action::Delegate
+                        | Action::TaskStatus
+                        | Action::TaskCancel
+                )
+            )
+        })
         .map(|chat| PaneKey {
             server_identity: chat.expected_server_identity.clone(),
             pane_id: chat.pane_id.clone(),
         });
     let mut previous = None;
-    let slow = matches!(action, Some(Action::Fork | Action::SideFork | Action::End));
+    let slow = matches!(
+        action,
+        Some(Action::Fork | Action::SideFork | Action::End | Action::Delegate)
+    );
     if let Some(key) = &key {
         let mut tasks = tasks.lock().unwrap();
         tasks.retain(|_, task| !task.is_finished());
@@ -169,6 +184,7 @@ async fn answer(
                 v1::ChatAction::SideFork,
                 v1::ChatAction::SetMode,
                 v1::ChatAction::End,
+                v1::ChatAction::Delegate,
             ]
             .iter()
             .any(|action| chat.action == i32::from(*action));
@@ -319,6 +335,67 @@ fn dispatch(
                 ..Default::default()
             });
         }
+        Action::Delegate => {
+            let response = delegate(
+                runtime,
+                &request,
+                |parent_key, task_id| {
+                    let tag = pane::read(&parent_key.pane_id).ok_or_else(|| {
+                        ChatError::new("chat_unavailable", "The parent pane has closed.")
+                    })?;
+                    crate::service::git::create_delegate_worktree(&tag.cwd, task_id).map_err(
+                        |error| {
+                            ChatError::new(
+                                "chat_delegate_unavailable",
+                                format!("The worktree could not be made: {error}"),
+                            )
+                        },
+                    )
+                },
+                |parent_key, provider, launch, spec| {
+                    let parent_tag = pane::read(&parent_key.pane_id).ok_or_else(|| {
+                        ChatError::new("chat_unavailable", "The parent pane has closed.")
+                    })?;
+                    let same = parent_tag.adapter == provider.adapter_id();
+                    if same {
+                        let program = agent_program(&parent_key.pane_id, provider.adapter_id())
+                            .ok_or_else(|| {
+                                ChatError::new(
+                                    "chat_delegate_unavailable",
+                                    "The parent agent is not running.",
+                                )
+                            })?;
+                        launch.program = program;
+                        open_delegate(&parent_key.pane_id, provider.as_ref(), launch, spec)
+                    } else {
+                        let adapter =
+                            crate::service::agents::adapters::by_id(provider.adapter_id())
+                                .ok_or_else(|| {
+                                    ChatError::new(
+                                        "chat_delegate_unavailable",
+                                        "That provider cannot start a chat.",
+                                    )
+                                })?;
+                        launch.program = vec![adapter.executable().to_owned()];
+                        launch.delegate = provider.adapter_id() == "claude-code";
+                        open_delegate_cross(&parent_key.pane_id, provider.as_ref(), launch, spec)
+                    }
+                    .map_err(|_| {
+                        ChatError::new(
+                            "chat_delegate_unavailable",
+                            "The delegated chat could not be opened.",
+                        )
+                    })
+                },
+                |made| {
+                    let _ = crate::service::git::remove_delegate_worktree(made);
+                },
+            )?;
+            *topology_baseline.lock().unwrap() = None;
+            return Ok(response);
+        }
+        Action::TaskStatus => return task_status(runtime, &request),
+        Action::TaskCancel => return task_cancel(runtime, &request),
         _ => {}
     }
 
@@ -385,7 +462,11 @@ fn dispatch(
             item_id: request.client_message_id,
             attachments,
         }),
-        Action::Interrupt => command(SessionCommand::Interrupt),
+        Action::Interrupt => {
+            let result = command(SessionCommand::Interrupt);
+            cancel_children(runtime, &key);
+            result
+        }
         Action::SendNow => command(SessionCommand::SendNow),
         // A missing answer is not a denial.
         Action::Answer => command(SessionCommand::Answer {
@@ -405,16 +486,25 @@ fn dispatch(
             )?))
         }
         // The runtime checks that the state lists it as one that can be stopped.
-        Action::StopTask => command(SessionCommand::StopTask {
-            task_id: request.task_id,
-        }),
+        Action::StopTask => {
+            if let Some(result) = stop_task(runtime, &key, &request.task_id) {
+                result.map(|()| v1::ChatResponse::default())
+            } else {
+                command(SessionCommand::StopTask {
+                    task_id: request.task_id,
+                })
+            }
+        }
         Action::GetToolDetails => {
             runtime.tool_details(&key, &adapter_id, &request.item_id, &request.details_key)
         }
         Action::LoadOlder => runtime.load_older(&key, &adapter_id, &request.older_cursor),
         // The pane's own tag says whether it is a chat: the topology this
         // connection saw may be from before it became one.
-        Action::End => runtime.end(&key).map(|()| v1::ChatResponse::default()),
+        Action::End => {
+            cancel_children(runtime, &key);
+            runtime.end(&key).map(|()| v1::ChatResponse::default())
+        }
         Action::SideFork => {
             let forked_pane_id = side_fork(runtime, &key, &adapter_id, &request.text, &title)?;
             // The topology actor publishes the server as it is with the fork.
@@ -434,9 +524,13 @@ fn dispatch(
                 ..Default::default()
             })
         }
-        Action::Unspecified | Action::SetMode | Action::Close | Action::TerminalCommands => {
-            unreachable!("answered above")
-        }
+        Action::Unspecified
+        | Action::SetMode
+        | Action::Close
+        | Action::TerminalCommands
+        | Action::Delegate
+        | Action::TaskStatus
+        | Action::TaskCancel => unreachable!("answered above"),
     }
 }
 

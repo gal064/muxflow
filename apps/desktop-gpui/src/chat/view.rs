@@ -687,7 +687,9 @@ impl ChatPane {
         let tool = item.tool.clone().unwrap_or_default();
         let id = item.id.clone();
         let edit = tool.kind == i32::from(ChatToolKind::Edit) && !tool.path.is_empty();
+        let delegated = !tool.child_pane_id.is_empty();
         let expandable = !edit
+            && !delegated
             && (!tool.details_key.is_empty()
                 || !tool.output_preview.is_empty()
                 || tool.detail.len() > 256);
@@ -810,7 +812,7 @@ impl ChatPane {
             .rounded(ui(7.))
             .bg(palette.chrome_bg)
             .overflow_hidden();
-        if !edit && !expandable {
+        if !edit && !expandable && !delegated {
             return row.child(head).context_menu(menu).into_any_element();
         }
         let (hover, wash) = (palette.chrome_hover, palette.accent_wash);
@@ -829,6 +831,13 @@ impl ChatPane {
                 if edit {
                     let path = tool.path.clone();
                     this.open_edit(&path, cx);
+                    return;
+                }
+                if delegated {
+                    let pane = tool.child_pane_id.clone();
+                    if let Err(reason) = crate::agents::open_pane(&this.profile_id, &pane, cx) {
+                        this.refused(&reason, cx);
+                    }
                     return;
                 }
                 if !this.expanded.remove(&id) {

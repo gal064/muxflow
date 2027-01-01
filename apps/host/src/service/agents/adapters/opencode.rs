@@ -215,6 +215,15 @@ mod tests {
         assert!(tui.contains(r#""--adapter", "opencode","#));
         assert!(tui.contains(&format!(r#""--managed-version", "{MANAGED_VERSION}""#)));
         assert!(server.contains("id: \"muxflow.agent-status\""));
+        assert!(server.contains(r#"const HELPER = "/opt/muxflow's/muxflow-host";"#));
+        assert!(server.contains("delegate_task"));
+        assert!(server.contains("task_status"));
+        assert!(server.contains("task_cancel"));
+        assert!(server.contains("isolation"));
+        assert!(server.contains("provider"));
+        assert!(server.contains("worktree"));
+        assert!(server.contains("branch"));
+        assert!(server.contains(r#"["chat", verb]"#));
         assert!(!tui.contains("__MUXFLOW_"));
         assert!(!server.contains("__MUXFLOW_"));
     }
