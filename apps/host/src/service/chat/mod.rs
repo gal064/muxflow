@@ -32,10 +32,11 @@ mod attach;
 mod claude;
 mod codex;
 mod convert;
+mod delegate;
 mod items;
 mod naming;
 mod opencode;
-mod pane;
+pub(crate) mod pane;
 mod processes;
 mod provider;
 mod scripted;
@@ -47,7 +48,12 @@ mod tests;
 mod websocket;
 
 pub(crate) use attach::{Attached, admit as admit_attachments};
-pub(crate) use convert::{agent_hooked, agents_detected, open_fork};
+pub(crate) use convert::{
+    agent_hooked, agent_program, agents_detected, open_delegate, open_delegate_cross, open_fork,
+};
+pub(crate) use delegate::{
+    cancel_children, claude_mcp_config_path, delegate, stop_task, task_cancel, task_status,
+};
 pub(crate) use pane::{ADAPTER as CHAT_OPTION, SIDE as SIDE_OPTION};
 use provider::{Change, ChatProvider, ChatSession, ChatSink};
 pub(crate) use provider::{ChatError, SessionCommand};
@@ -156,6 +162,7 @@ pub(super) struct Panes(BTreeMap<PaneKey, Pane>);
 pub(crate) struct ChatRuntime {
     providers: BTreeMap<&'static str, Arc<dyn ChatProvider>>,
     panes: Arc<Mutex<Panes>>,
+    delegates: Arc<Mutex<delegate::Delegates>>,
     settings_path: PathBuf,
     /// The stored agent mode, read from `settings_path` on first use.
     mode: Mutex<Option<v1::ChatAgentMode>>,
@@ -191,6 +198,7 @@ impl ChatRuntime {
                 .map(|provider| (provider.adapter_id(), provider))
                 .collect(),
             panes: Arc::default(),
+            delegates: Arc::default(),
             settings_path,
             mode: Mutex::new(None),
             chat_since: Mutex::new(None),
@@ -214,6 +222,13 @@ impl ChatRuntime {
     /// so that a chat nobody has open still reports what its agent waits on,
     /// and a daemon that restarts picks its chats up where they are.
     pub(crate) fn adopt(&self, server_identity: &str, panes: &[tmux_control::Pane]) {
+        {
+            let mut delegates = self
+                .delegates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            delegates.adopt(server_identity, panes);
+        }
         for pane in panes {
             if pane.chat_adapter_id.is_empty() || self.provider(&pane.chat_adapter_id).is_none() {
                 continue;
@@ -332,6 +347,7 @@ impl ChatRuntime {
             pane_id,
             ChatSink {
                 panes: Arc::downgrade(&self.panes),
+                delegates: Arc::downgrade(&self.delegates),
                 key: key.clone(),
             },
         );
@@ -453,37 +469,36 @@ impl ChatRuntime {
         native: &str,
         text: String,
     ) -> Result<(), String> {
-        let closed = || format!("Chat closed or unavailable · {adapter} {native}");
-        let candidates: Vec<_> = self
-            .panes()
-            .0
-            .iter()
-            .filter(|(key, pane)| {
-                key.server_identity == server
-                    && pane.state.adapter_id == adapter
-                    && pane.state.native_session_id == native
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        let mut live = candidates.into_iter().filter(|key| {
-            pane::read(&key.pane_id)
-                .is_some_and(|tag| tag.adapter == adapter && tag.session == native)
-        });
-        let key = live.next().ok_or_else(closed)?;
-        if live.next().is_some() {
-            return Err(format!("Chat open in multiple panes · {adapter} {native}"));
+        send_to_session_in(&self.panes, server, adapter, native, text)
+    }
+
+    /// The pane whose chat is the agent session `native` of `adapter`.
+    pub(crate) fn find_session(&self, adapter: &str, native: &str) -> Result<PaneKey, ChatError> {
+        let panes = self.panes();
+        let mut found: Option<PaneKey> = None;
+        for (key, pane) in &panes.0 {
+            if pane.state.adapter_id == adapter && pane.state.native_session_id == native {
+                if found.is_some() {
+                    return Err(ChatError::new(
+                        "chat_unavailable",
+                        "This session is open in more than one chat.",
+                    ));
+                }
+                found = Some(key.clone());
+            }
         }
-        self.checked_command(
-            &key,
-            adapter,
-            Some(native),
-            SessionCommand::Send {
-                text,
-                item_id: String::new(),
-                attachments: Vec::new(),
-            },
-        )
-        .map_err(|error| error.message)
+        found.ok_or_else(|| {
+            ChatError::new(
+                "chat_unavailable",
+                "This session is not open in a Muxflow chat.",
+            )
+        })
+    }
+
+    /// Re-publishes the parent's state with its delegated background tasks
+    /// as they now stand.
+    pub(crate) fn refresh_delegates(&self, key: &PaneKey) {
+        delegate::refresh_delegates(&self.panes, &self.delegates, key);
     }
 
     /// Checks one command against the pane's state and hands it to the provider.
@@ -781,6 +796,83 @@ fn now_unix_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// Delivers `text` to the live chat whose agent session is `native` of
+/// `adapter` on `server`, without starting a provider for it.
+pub(super) fn send_to_session_in(
+    panes: &Arc<Mutex<Panes>>,
+    server: &str,
+    adapter: &str,
+    native: &str,
+    text: String,
+) -> Result<(), String> {
+    let closed = || format!("Chat closed or unavailable · {adapter} {native}");
+    let candidates: Vec<_> = panes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .0
+        .iter()
+        .filter(|(key, pane)| {
+            key.server_identity == server
+                && pane.state.adapter_id == adapter
+                && pane.state.native_session_id == native
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    let mut live = candidates.into_iter().filter(|key| {
+        pane::read(&key.pane_id).is_some_and(|tag| tag.adapter == adapter && tag.session == native)
+    });
+    let key = live.next().ok_or_else(closed)?;
+    if live.next().is_some() {
+        return Err(format!("Chat open in multiple panes · {adapter} {native}"));
+    }
+    let mut command = SessionCommand::Send {
+        text,
+        item_id: String::new(),
+        attachments: Vec::new(),
+    };
+    loop {
+        let session = panes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .get(&key)
+            .ok_or_else(|| ChatError::new("chat_unavailable", "That chat has closed."))
+            .map_err(|error| error.message)?
+            .session
+            .clone()
+            .ok_or_else(|| {
+                ChatError::new("chat_not_ready", "The chat is still connecting. Try again.")
+            })
+            .map_err(|error| error.message)?;
+        let mut running = session.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut guard = panes.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.0.get_mut(&key) {
+                Some(pane)
+                    if pane
+                        .session
+                        .as_ref()
+                        .is_some_and(|its| Arc::ptr_eq(its, &session)) =>
+                {
+                    if pane.state.adapter_id != adapter
+                        || pane.state.native_session_id != native
+                        || pane.state.connection() != v1::ChatConnection::Ready
+                    {
+                        return Err(ChatError::new(
+                            "chat_unavailable",
+                            "The target chat changed or is no longer ready.",
+                        )
+                        .message);
+                    }
+                    pane.admit(&mut command).map_err(|error| error.message)?;
+                }
+                _ => continue,
+            }
+        }
+        return running.command(command).map_err(|error| error.message);
+    }
 }
 
 impl Panes {

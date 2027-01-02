@@ -13,7 +13,7 @@ import type { ChatPane } from "../chatModel";
 import { backgroundTask, FILE, paneFrom, snapshotEvent, state, stepItems, subagent, text, tool } from "../testing";
 import { ChatFileLinks } from "../chatFileLinks";
 import { ChatFilesContext } from "../markdown/ChatMarkdown";
-import { ToolDetailsContext } from "./ToolRow";
+import { ChatPaneOpenContext, ToolDetailsContext } from "./ToolRow";
 import { ChatView } from "./ChatView";
 
 // The replies' Copy buttons reach the clipboard, which is native.
@@ -280,6 +280,23 @@ describe("edits open their diff", () => {
     press(byLabel(view, "+2"));
     expect(byLabel(view, /^4 steps/).props.accessibilityState).toEqual({ expanded: true });
     expect(allByLabel(view, /^edit /)).toHaveLength(4);
+  });
+});
+
+describe("delegated chats open from their row", () => {
+  it("A delegated subagent row is a button that opens its child chat", () => {
+    const opened: string[] = [];
+    const child = subagent("d1", { agentType: "OpenCode", detail: "Child", childPaneId: "%9", resultSummary: "delegated" });
+    const element = (
+      <ChatPaneOpenContext.Provider value={(paneId) => opened.push(paneId)}>
+        {chat(idle([user("q"), child, says("a")]))}
+      </ChatPaneOpenContext.Provider>
+    );
+    const view = render(element);
+    const row = view.root.find((node) => node.props.accessibilityHint === "Opens the delegated chat");
+    expect(row.props.accessibilityRole).toBe("button");
+    press(row);
+    expect(opened).toEqual(["%9"]);
   });
 });
 

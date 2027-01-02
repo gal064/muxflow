@@ -255,6 +255,7 @@ impl ChatProvider for ClaudeProvider {
             directories: read.values("--add-dir").cloned().collect(),
             name: read.value("--name").unwrap_or_default().to_owned(),
             passthrough,
+            delegate: true,
             resume,
             prompt,
             ..Default::default()
@@ -299,6 +300,11 @@ impl ChatProvider for ClaudeProvider {
         }
         if !launch.name.is_empty() {
             push(&mut argv, &["--name", &launch.name]);
+        }
+        if launch.delegate
+            && let Ok(config) = super::claude_mcp_config_path()
+        {
+            push(&mut argv, &["--mcp-config", &config]);
         }
         argv.extend(launch.passthrough.iter().cloned());
         if !launch.directories.is_empty() {

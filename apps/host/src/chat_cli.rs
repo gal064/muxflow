@@ -7,6 +7,8 @@
 //! - `answer <pane> <request-id> <answers | - | --skip>` answers that question,
 //!   or skips it. Skipping a permission request denies it. Nothing here allows
 //!   one: that stays with a person.
+//! - `delegate`, `task-status` and `task-cancel` take one JSON object on
+//!   stdin and print one on stdout, for an agent's delegation tool.
 //!
 //! A chat pane's agent reads only what the daemon writes to it: typing into
 //! the pane is thrown away, and connecting to the agent's socket takes it
@@ -31,7 +33,10 @@ use crate::paths;
 
 const USAGE: &str = "usage: muxflow-host chat <send [--socket PATH] <pane-id> <message | -> \
                      | pending [--socket PATH] <pane-id> \
-                     | answer [--socket PATH] <pane-id> <request-id> <answers | - | --skip>>";
+                     | answer [--socket PATH] <pane-id> <request-id> <answers | - | --skip> \
+                     | delegate [--socket PATH] \
+                     | task-status [--socket PATH] \
+                     | task-cancel [--socket PATH]>";
 /// How long the daemon may take to answer one request.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -50,6 +55,35 @@ enum Command {
         request_id: String,
         answers: Option<String>,
     },
+    Delegate,
+    TaskStatus,
+    TaskCancel,
+}
+
+/// What `delegate` takes on stdin.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelegateInput {
+    session_id: String,
+    task: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    isolation: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    env: std::collections::HashMap<String, String>,
+}
+
+/// What `task-status` and `task-cancel` take on stdin.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskInput {
+    session_id: String,
+    task_id: String,
 }
 
 /// One entry of `answer`'s JSON list.
@@ -90,7 +124,87 @@ pub(crate) fn run(arguments: Vec<String>) -> anyhow::Result<()> {
                 .transpose()?;
             answer(&socket, &pane_id, &request_id, answers)
         }
+        Command::Delegate => {
+            let mut input = String::new();
+            std::io::stdin()
+                .read_to_string(&mut input)
+                .context("read the delegate request from stdin")?;
+            let given: DelegateInput = serde_json::from_str(&input)
+                .context("the delegate request is not a JSON object")?;
+            delegate(&socket, given)
+        }
+        Command::TaskStatus => task(&socket, TaskVerb::Status),
+        Command::TaskCancel => task(&socket, TaskVerb::Cancel),
     }
+}
+
+enum TaskVerb {
+    Status,
+    Cancel,
+}
+
+fn delegate(socket: &std::path::Path, given: DelegateInput) -> anyhow::Result<()> {
+    let mut daemon = Daemon::connect(socket)?;
+    let options = (!given.model.is_empty()).then(|| v1::ChatOptions {
+        model: given.model,
+        ..Default::default()
+    });
+    let response = daemon.chat_response(v1::ChatRequest {
+        action: v1::ChatAction::Delegate.into(),
+        native_session_id: given.session_id,
+        adapter_id: "opencode".to_owned(),
+        text: given.task,
+        title: given.title,
+        options,
+        isolation: given.isolation,
+        target_adapter: given.provider,
+        env: given.env,
+        ..Default::default()
+    })?;
+    println!(
+        "{}",
+        json!({
+            "taskId": response.task_id,
+            "childPaneId": response.child_pane_id,
+            "status": response.status,
+            "worktree": response.worktree,
+            "branch": response.branch,
+        })
+    );
+    Ok(())
+}
+
+fn task(socket: &std::path::Path, verb: TaskVerb) -> anyhow::Result<()> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .context("read the task request from stdin")?;
+    let given: TaskInput =
+        serde_json::from_str(&input).context("the task request is not a JSON object")?;
+    let mut daemon = Daemon::connect(socket)?;
+    let action = match verb {
+        TaskVerb::Status => v1::ChatAction::TaskStatus,
+        TaskVerb::Cancel => v1::ChatAction::TaskCancel,
+    };
+    let response = daemon.chat_response(v1::ChatRequest {
+        action: action.into(),
+        native_session_id: given.session_id,
+        adapter_id: "opencode".to_owned(),
+        task_id: given.task_id,
+        ..Default::default()
+    })?;
+    println!(
+        "{}",
+        json!({
+            "taskId": response.task_id,
+            "childPaneId": response.child_pane_id,
+            "status": response.status,
+            "summary": response.summary,
+            "worktree": response.worktree,
+            "branch": response.branch,
+        })
+    );
+    Ok(())
 }
 
 fn from_stdin(value: String, what: &str) -> anyhow::Result<String> {
@@ -130,6 +244,9 @@ fn parse(arguments: Vec<String>) -> anyhow::Result<(PathBuf, Command)> {
             request_id: request_id.clone(),
             answers: (answers != "--skip").then(|| answers.clone()),
         },
+        ("delegate", []) => Command::Delegate,
+        ("task-status", []) => Command::TaskStatus,
+        ("task-cancel", []) => Command::TaskCancel,
         _ => bail!(USAGE),
     };
     Ok((socket, command))
@@ -315,7 +432,7 @@ fn describe(pending: &v1::ChatPendingRequest) -> Value {
 }
 
 /// A connection to the daemon.
-struct Daemon {
+pub(crate) struct Daemon {
     writer: UnixStream,
     reader: BufReader<UnixStream>,
     next_request_id: u64,
@@ -325,7 +442,7 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn connect(socket: &std::path::Path) -> anyhow::Result<Self> {
+    pub(crate) fn connect(socket: &std::path::Path) -> anyhow::Result<Self> {
         let stream = UnixStream::connect(socket).with_context(|| {
             format!(
                 "the Muxflow helper is not running at {}; open Muxflow to start it",
@@ -352,7 +469,7 @@ impl Daemon {
     }
 
     /// The identity of the tmux server `pane_id` is a chat on.
-    fn chat_pane(&mut self, pane_id: &str) -> anyhow::Result<String> {
+    pub(crate) fn chat_pane(&mut self, pane_id: &str) -> anyhow::Result<String> {
         // A full snapshot tells the daemon which panes this connection has
         // seen, which is how it learns that the pane is a chat and which agent
         // runs it.
@@ -398,6 +515,16 @@ impl Daemon {
 
     fn chat(&mut self, chat: v1::ChatRequest) -> anyhow::Result<()> {
         self.request(v1::Operation::Chat, Some(chat)).map(drop)
+    }
+
+    /// Sends one chat request and answers its `ChatResponse`.
+    pub(crate) fn chat_response(
+        &mut self,
+        chat: v1::ChatRequest,
+    ) -> anyhow::Result<v1::ChatResponse> {
+        self.request(v1::Operation::Chat, Some(chat))?
+            .chat
+            .context("the helper sent no chat response")
     }
 
     /// Sends one request and waits for its answer, keeping the state of any

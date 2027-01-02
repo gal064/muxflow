@@ -1,6 +1,7 @@
 //! What a chat adapter implements. Nothing above this trait names a provider.
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Mutex, PoisonError, Weak},
 };
@@ -48,6 +49,12 @@ pub(crate) struct Launch {
     pub(crate) name: String,
     /// Arguments the agent's chat takes exactly as its terminal did.
     pub(crate) passthrough: Vec<String>,
+    /// Environment variables set for this agent, on top of the environment it
+    /// inherits.
+    pub(crate) env: BTreeMap<String, String>,
+    /// The agent is given Muxflow's delegation MCP server, when it supports
+    /// one.
+    pub(crate) delegate: bool,
     pub(crate) resume: Resume,
     /// The last message kept of a conversation resumed part of the way.
     pub(crate) resume_at: String,
@@ -243,6 +250,7 @@ pub(crate) enum SessionCommand {
 #[derive(Clone)]
 pub(crate) struct ChatSink {
     pub(super) panes: Weak<Mutex<super::Panes>>,
+    pub(super) delegates: Weak<Mutex<super::delegate::Delegates>>,
     pub(super) key: super::PaneKey,
 }
 
@@ -251,10 +259,37 @@ impl ChatSink {
     /// connections that opened the pane. Answers the title the pane is to be
     /// given, when the change gives it another: a provider with a pane
     /// process sets it, off the lock.
-    pub(crate) fn publish(&self, change: Change) -> Option<String> {
+    pub(crate) fn publish(&self, mut change: Change) -> Option<String> {
         let panes = self.panes.upgrade()?;
-        let mut panes = panes.lock().unwrap_or_else(PoisonError::into_inner);
-        panes.publish(&self.key, change)
+        let state = match &change {
+            Change::State(state) => Some(state.clone()),
+            _ => None,
+        };
+        // A delegated child's running task is listed in its parent's
+        // background, whatever the provider's own state says.
+        if let Change::State(state) = &mut change
+            && let Some(delegates) = self.delegates.upgrade()
+        {
+            let tasks = delegates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .background_for(&self.key);
+            for task in tasks {
+                if !state.background.iter().any(|held| held.id == task.id) {
+                    state.background.push(task);
+                }
+            }
+        }
+        let title = {
+            let mut panes = panes.lock().unwrap_or_else(PoisonError::into_inner);
+            panes.publish(&self.key, change)
+        };
+        if let Some(state) = state
+            && let Some(delegates) = self.delegates.upgrade()
+        {
+            super::delegate::on_child_state(&panes, &delegates, &self.key, &state);
+        }
+        title
     }
 
     /// Takes back an item published earlier that turned out to have nothing

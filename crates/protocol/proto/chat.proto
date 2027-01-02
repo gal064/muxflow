@@ -63,6 +63,16 @@ enum ChatAction {
   CHAT_ACTION_SEND_NOW = 15;
   // Fetch the full bounded tool for a row that the user expanded or copied.
   CHAT_ACTION_GET_TOOL_DETAILS = 16;
+  // Starts a delegated child chat beside the chat named by
+  // `native_session_id` (or `pane_id`), with `text` as its first message and
+  // `options.model` as its model. Answers with the child's pane and task id.
+  CHAT_ACTION_DELEGATE = 17;
+  // Reads a delegated task started by the chat named by
+  // `native_session_id` (or `pane_id`): `task_id`.
+  CHAT_ACTION_TASK_STATUS = 18;
+  // Stops a delegated task started by the chat named by `native_session_id`
+  // (or `pane_id`): `task_id`.
+  CHAT_ACTION_TASK_CANCEL = 19;
 }
 
 enum ChatPermissionMode {
@@ -198,6 +208,11 @@ message ChatTool {
   string details_key = 16;
   bool has_output = 17;
   bool detail_truncated = 18;
+  // SUBAGENT: the pane a delegated child runs in, when this row is a
+  // delegated task rather than the provider's own subagent.
+  string child_pane_id = 19;
+  // SUBAGENT: the task id a delegated child is tracked by.
+  string task_id = 20;
 }
 
 // A file sent with a user message, already on the host.
@@ -390,7 +405,8 @@ message ChatRequest {
   // The tmux server the caller saw the pane on. Pane ids are local to a
   // server, so a request quoting another server is refused.
   string expected_server_identity = 3;
-  // SEND and SIDE_FORK.
+  // SEND, SIDE_FORK and DELEGATE: the message, or the task the child is
+  // asked to do.
   string text = 4;
   // SEND: chosen by the caller, at random, and used as the id of the USER
   // item, so the caller can match the item to what it sent. One already in
@@ -414,11 +430,28 @@ message ChatRequest {
   bool initialize_if_unset = 12;
   // SEND: files on the host to send with `text`.
   repeated ChatAttachment attachments = 13;
-  // STOP_TASK: a `ChatBackgroundTask.id`.
+  // STOP_TASK, TASK_STATUS and TASK_CANCEL: a `ChatBackgroundTask.id` or a
+  // delegated task's id.
   string task_id = 14;
   ChatResume resume = 15;
   // GET_TOOL_DETAILS pairs this with item_id.
   string details_key = 16;
+  // DELEGATE, TASK_STATUS and TASK_CANCEL: the agent's own session id of
+  // the chat that asks, when the caller does not name its pane.
+  string native_session_id = 17;
+  // DELEGATE, TASK_STATUS and TASK_CANCEL: the chat adapter of the session
+  // named by `native_session_id`.
+  string adapter_id = 18;
+  // DELEGATE: the title of the child chat.
+  string title = 19;
+  // DELEGATE: "shared" (default) or "worktree". A worktree child starts at
+  // the parent's commit in a checkout of its own.
+  string isolation = 20;
+  // DELEGATE: the adapter the child runs, when not the parent's own.
+  string target_adapter = 21;
+  // DELEGATE: environment variables set for the child's agent, on top of the
+  // environment it inherits.
+  map<string, string> env = 22;
 }
 
 message ChatResponse {
@@ -441,6 +474,20 @@ message ChatResponse {
   // TERMINAL_COMMANDS: the agent's commands and skills, without Muxflow's own.
   repeated ChatCommand commands = 6;
   ChatTool tool = 7;
+  // DELEGATE: the task id of the child just started.
+  string task_id = 8;
+  // DELEGATE and TASK_STATUS: the child's pane.
+  string child_pane_id = 9;
+  // DELEGATE, TASK_STATUS and TASK_CANCEL: working, waiting, done, failed,
+  // cancelled, or cancel_requested.
+  string status = 10;
+  // TASK_STATUS: the child's final summary, empty until it is done.
+  string summary = 11;
+  // DELEGATE and TASK_STATUS: the worktree a child runs in, empty when it
+  // shares the parent's checkout.
+  string worktree = 12;
+  // DELEGATE and TASK_STATUS: the branch of that worktree.
+  string branch = 13;
 }
 
 // Text appended to a `streaming` item.

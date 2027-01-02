@@ -868,6 +868,7 @@ async fn the_scripted_session_cannot_stop_a_task_it_does_not_list() {
     // list before the session hears of it.
     let sink = provider::ChatSink {
         panes: std::sync::Weak::new(),
+        delegates: std::sync::Weak::new(),
         key: pane("%1"),
     };
     let mut session = ScriptedProvider::new(Duration::ZERO).connect("%1", sink);
@@ -1526,6 +1527,7 @@ fn quiet_runtime(directory: &tempfile::TempDir) -> (ChatRuntime, Connection, Cha
     connection.open(&runtime, "%1");
     let sink = ChatSink {
         panes: Arc::downgrade(&runtime.panes),
+        delegates: Arc::downgrade(&runtime.delegates),
         key: pane("%1"),
     };
     (runtime, connection, sink)
@@ -1720,6 +1722,7 @@ fn a_pane_takes_one_command_at_a_time_from_its_check_to_its_effect() {
     let session = Gated {
         sink: ChatSink {
             panes: std::sync::Weak::new(),
+            delegates: std::sync::Weak::new(),
             key: pane("%1"),
         },
         entered,
@@ -3097,4 +3100,270 @@ async fn pages_and_live_changes_defer_tool_details_and_reject_stale_reads() {
             .tool_details(&pane("%1"), "quiet", "run", &summary.details_key)
             .is_err()
     );
+}
+
+// --- delegated child chats --------------------------------------------------
+
+fn paced_scripted_runtime(directory: &tempfile::TempDir) -> ChatRuntime {
+    ChatRuntime::new(
+        directory.path().join("settings.json"),
+        vec![Arc::new(ScriptedProvider::new(Duration::from_millis(20)))],
+    )
+}
+
+fn delegate_request(task: &str, title: &str, model: &str) -> v1::ChatRequest {
+    v1::ChatRequest {
+        action: v1::ChatAction::Delegate.into(),
+        native_session_id: "scripted-%1".to_owned(),
+        adapter_id: scripted::ADAPTER_ID.to_owned(),
+        text: task.to_owned(),
+        title: title.to_owned(),
+        options: Some(v1::ChatOptions {
+            model: model.to_owned(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_delegated_child_is_listed_in_the_parent_background_until_it_finishes() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = paced_scripted_runtime(&directory);
+    let mut parent = Connection::new();
+    let _ = parent.open(&runtime, "%1");
+
+    let response = delegate(
+        &runtime,
+        &delegate_request("demo markdown", "Child", "opus-5-5"),
+        |_, _| Err(ChatError::new("chat_delegate_unavailable", "no worktree")),
+        |_, _, _, _| Ok("%2".to_owned()),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(response.child_pane_id, "%2");
+    assert_eq!(response.status, "working");
+    assert!(!response.task_id.is_empty());
+
+    let listed = parent
+        .until(|change| {
+            matches!(change, Change::State(state)
+                if state.background.iter().any(|task| task.id == response.task_id))
+        })
+        .await;
+    let Some(Change::State(state)) = listed.last().unwrap().change.as_ref() else {
+        panic!("the parent's state did not list the child")
+    };
+    let task = state
+        .background
+        .iter()
+        .find(|task| task.id == response.task_id)
+        .unwrap();
+    assert!(task.stoppable);
+    assert_eq!(task.kind, i32::from(v1::ChatTaskKind::Subagent));
+    assert_eq!(task.description, "Child");
+
+    // Wait for the child's scripted turn to finish and the parent's background
+    // to drop it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let done = runtime
+            .panes()
+            .0
+            .get(&pane("%2"))
+            .is_some_and(|pane| pane.state.turn() == v1::ChatTurnState::Idle);
+        let cleared = runtime.panes().0.get(&pane("%1")).is_some_and(|pane| {
+            !pane
+                .state
+                .background
+                .iter()
+                .any(|task| task.id == response.task_id)
+        });
+        if done && cleared {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the child did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let status = task_status(
+        &runtime,
+        &v1::ChatRequest {
+            action: v1::ChatAction::TaskStatus.into(),
+            native_session_id: "scripted-%1".to_owned(),
+            adapter_id: scripted::ADAPTER_ID.to_owned(),
+            task_id: response.task_id.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(status.status, "done");
+    assert!(!status.summary.is_empty());
+    assert_eq!(status.child_pane_id, "%2");
+}
+
+#[tokio::test]
+async fn delegation_refuses_an_unknown_session_a_missing_task_and_an_unlisted_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = paced_scripted_runtime(&directory);
+    let mut parent = Connection::new();
+    let _ = parent.open(&runtime, "%1");
+
+    let missing_session = delegate(
+        &runtime,
+        &v1::ChatRequest {
+            action: v1::ChatAction::Delegate.into(),
+            native_session_id: "nobody".to_owned(),
+            adapter_id: scripted::ADAPTER_ID.to_owned(),
+            text: "do it".to_owned(),
+            ..Default::default()
+        },
+        |_, _| Err(ChatError::new("chat_delegate_unavailable", "no worktree")),
+        |_, _, _, _| Ok("%2".to_owned()),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(missing_session.code, "chat_unavailable");
+
+    let empty_task = delegate(
+        &runtime,
+        &delegate_request("  ", "Child", "opus-5-5"),
+        |_, _| Err(ChatError::new("chat_delegate_unavailable", "no worktree")),
+        |_, _, _, _| Ok("%2".to_owned()),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(empty_task.code, "chat_invalid_request");
+
+    let bad_model = delegate(
+        &runtime,
+        &delegate_request("demo markdown", "Child", "not-a-model"),
+        |_, _| Err(ChatError::new("chat_delegate_unavailable", "no worktree")),
+        |_, _, _, _| Ok("%2".to_owned()),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(bad_model.code, "chat_invalid_request");
+
+    let bad_isolation = delegate(
+        &runtime,
+        &v1::ChatRequest {
+            action: v1::ChatAction::Delegate.into(),
+            native_session_id: "scripted-%1".to_owned(),
+            adapter_id: scripted::ADAPTER_ID.to_owned(),
+            text: "demo markdown".to_owned(),
+            isolation: "somewhere".to_owned(),
+            ..Default::default()
+        },
+        |_, _| Err(ChatError::new("chat_delegate_unavailable", "no worktree")),
+        |_, _, _, _| Ok("%2".to_owned()),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(bad_isolation.code, "chat_invalid_request");
+
+    let bad_provider = delegate(
+        &runtime,
+        &v1::ChatRequest {
+            action: v1::ChatAction::Delegate.into(),
+            native_session_id: "scripted-%1".to_owned(),
+            adapter_id: scripted::ADAPTER_ID.to_owned(),
+            text: "demo markdown".to_owned(),
+            target_adapter: "nobody".to_owned(),
+            ..Default::default()
+        },
+        |_, _| Err(ChatError::new("chat_delegate_unavailable", "no worktree")),
+        |_, _, _, _| Ok("%2".to_owned()),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(bad_provider.code, "chat_delegate_unavailable");
+
+    let no_task = task_status(
+        &runtime,
+        &v1::ChatRequest {
+            action: v1::ChatAction::TaskStatus.into(),
+            native_session_id: "scripted-%1".to_owned(),
+            adapter_id: scripted::ADAPTER_ID.to_owned(),
+            task_id: "missing".to_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(no_task.code, "chat_task_not_found");
+}
+
+#[tokio::test]
+async fn a_worktree_child_starts_in_its_checkout_and_reports_the_branch() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = paced_scripted_runtime(&directory);
+    let mut parent = Connection::new();
+    let _ = parent.open(&runtime, "%1");
+    let made = crate::service::git::DelegateWorktree {
+        root: "/repo".to_owned(),
+        path: "/state/worktrees/task".to_owned(),
+        branch: "muxflow/delegate/task".to_owned(),
+    };
+    let mut request = delegate_request("demo markdown", "Child", "opus-5-5");
+    request.isolation = "worktree".to_owned();
+    request.env.insert(
+        "ANTHROPIC_BASE_URL".to_owned(),
+        "http://127.0.0.1:8790".to_owned(),
+    );
+    let expected = made.clone();
+    let response = delegate(
+        &runtime,
+        &request,
+        move |_, _| Ok(expected),
+        move |_, _, launch, spec| {
+            assert_eq!(launch.cwd, "/state/worktrees/task");
+            assert_eq!(
+                launch.env.get("ANTHROPIC_BASE_URL").unwrap(),
+                "http://127.0.0.1:8790"
+            );
+            assert_eq!(spec.worktree, "/state/worktrees/task");
+            assert_eq!(spec.branch, "muxflow/delegate/task");
+            Ok("%2".to_owned())
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(response.worktree, "/state/worktrees/task");
+    assert_eq!(response.branch, "muxflow/delegate/task");
+}
+
+#[tokio::test]
+async fn a_worktree_is_removed_when_the_child_cannot_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = paced_scripted_runtime(&directory);
+    let mut parent = Connection::new();
+    let _ = parent.open(&runtime, "%1");
+    let made = crate::service::git::DelegateWorktree {
+        root: "/repo".to_owned(),
+        path: "/state/worktrees/task".to_owned(),
+        branch: "muxflow/delegate/task".to_owned(),
+    };
+    let mut request = delegate_request("demo markdown", "Child", "opus-5-5");
+    request.isolation = "worktree".to_owned();
+    let expected = made.clone();
+    let removed = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let removed_inside = removed.clone();
+    let error = delegate(
+        &runtime,
+        &request,
+        move |_, _| Ok(expected),
+        |_, _, _, _| {
+            Err(ChatError::new(
+                "chat_delegate_unavailable",
+                "could not open",
+            ))
+        },
+        move |made| *removed_inside.lock().unwrap() = Some(made.clone()),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "chat_delegate_unavailable");
+    assert_eq!(removed.lock().unwrap().as_ref(), Some(&made));
 }

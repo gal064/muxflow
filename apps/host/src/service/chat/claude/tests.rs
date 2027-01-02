@@ -64,7 +64,13 @@ fn read_history(home: &Path, rewound_to: &str) -> Done {
 #[test]
 fn a_terminal_start_is_read_into_what_its_chat_starts_with() {
     let plain = launch(&[], None).unwrap();
-    assert_eq!(plain, Launch::default());
+    assert_eq!(
+        plain,
+        Launch {
+            delegate: true,
+            ..Default::default()
+        }
+    );
 
     let full = launch(
         &[
@@ -96,6 +102,7 @@ fn a_terminal_start_is_read_into_what_its_chat_starts_with() {
             directories: strings(&["/a", "/b"]),
             name: "Fix tests".into(),
             passthrough: strings(&["--mcp-config", "one.json", "two.json"]),
+            delegate: true,
             prompt: "fix the tests".into(),
             ..Default::default()
         }

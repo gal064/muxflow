@@ -36,28 +36,50 @@ pub(crate) const SIDE: &str = "@muxflow-chat-side";
 /// How the chat was started, so it can be started again the same way: a
 /// [`Launch`] as JSON, in hex so that no byte of it means anything to tmux.
 pub(super) const START: &str = "@muxflow-chat-start";
+/// The pane of the chat that delegated this child, when this pane is one.
+pub(crate) const PARENT: &str = "@muxflow-chat-parent";
+/// The task id a delegated child is tracked by.
+pub(crate) const TASK: &str = "@muxflow-chat-task";
+/// The title of a delegated child's task.
+pub(crate) const TASK_TITLE: &str = "@muxflow-chat-task-title";
+/// The worktree a delegated child runs in, empty when it shares its parent's.
+pub(crate) const WORKTREE: &str = "@muxflow-chat-worktree";
+/// The branch of that worktree.
+pub(crate) const BRANCH: &str = "@muxflow-chat-branch";
 
-const TAG_OPTIONS: [&str; 6] = [ADAPTER, SOCKET, SESSION, REWOUND_TO, START, SIDE];
+const TAG_OPTIONS: [&str; 11] = [
+    ADAPTER, SOCKET, SESSION, REWOUND_TO, START, SIDE, PARENT, TASK, TASK_TITLE, WORKTREE, BRANCH,
+];
 const SEPARATOR: &str = "__MUXFLOW_CHAT_FIELD_4E1B__";
 
 /// What tmux says about one pane.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Tag {
+pub(crate) struct Tag {
     /// Empty for a pane that is not a chat.
-    pub(super) adapter: String,
-    pub(super) socket: PathBuf,
-    pub(super) session: String,
-    pub(super) rewound_to: String,
-    pub(super) launch: Launch,
+    pub(crate) adapter: String,
+    pub(crate) socket: PathBuf,
+    pub(crate) session: String,
+    pub(crate) rewound_to: String,
+    pub(crate) launch: Launch,
     /// The pane was opened for a side question.
-    pub(super) side: bool,
+    pub(crate) side: bool,
+    /// The pane of the chat that delegated this child. Empty otherwise.
+    pub(crate) parent: String,
+    /// The task id of a delegated child. Empty otherwise.
+    pub(crate) task: String,
+    /// The title of a delegated child's task. Empty otherwise.
+    pub(crate) task_title: String,
+    /// The worktree a delegated child runs in. Empty otherwise.
+    pub(crate) worktree: String,
+    /// The branch of that worktree. Empty otherwise.
+    pub(crate) branch: String,
     /// The pane's own process, which the agent runs beneath.
-    pub(super) pid: u32,
-    pub(super) cwd: String,
+    pub(crate) pid: u32,
+    pub(crate) cwd: String,
 }
 
 /// Reads a pane's tag. `None` when the pane is gone.
-pub(super) fn read(pane_id: &str) -> Option<Tag> {
+pub(crate) fn read(pane_id: &str) -> Option<Tag> {
     let format = [
         "#{@muxflow-chat}",
         "#{@muxflow-chat-socket}",
@@ -65,6 +87,11 @@ pub(super) fn read(pane_id: &str) -> Option<Tag> {
         "#{@muxflow-chat-at}",
         "#{@muxflow-chat-start}",
         "#{@muxflow-chat-side}",
+        "#{@muxflow-chat-parent}",
+        "#{@muxflow-chat-task}",
+        "#{@muxflow-chat-task-title}",
+        "#{@muxflow-chat-worktree}",
+        "#{@muxflow-chat-branch}",
         "#{pane_pid}",
         "#{pane_current_path}",
     ]
@@ -87,6 +114,11 @@ pub(super) fn read(pane_id: &str) -> Option<Tag> {
         rewound_to: next()?,
         launch: decode_launch(&next()?),
         side: !next()?.is_empty(),
+        parent: next()?,
+        task: next()?,
+        task_title: next()?,
+        worktree: next()?,
+        branch: next()?,
         pid: next()?.parse().ok()?,
         cwd: next()?,
     })

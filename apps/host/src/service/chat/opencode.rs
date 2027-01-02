@@ -1542,15 +1542,35 @@ fn status_of(status: &str) -> Status {
 /// the command itself arrives later, on the first `tool_call_update`.
 fn build_tool(update: &Value) -> Option<v1::ChatItem> {
     let tool_call_id = update.get("toolCallId").and_then(Value::as_str)?;
-    let kind = tool_kind(
-        update
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    );
-    let title = tool_verb(kind);
-    let detail = tool_detail(update).unwrap_or_default();
-    let mut item = items::tool(tool_call_id, kind, title, detail);
+    let named = update
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let (kind, title, detail) = if named == "delegate_task" {
+        (
+            ToolKind::Subagent,
+            "agent".to_owned(),
+            delegate_detail(update),
+        )
+    } else {
+        let kind = tool_kind(
+            update
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        (
+            kind,
+            tool_verb(kind).to_owned(),
+            tool_detail(update).unwrap_or_default(),
+        )
+    };
+    let mut item = items::tool(tool_call_id, kind, &title, detail);
+    if kind == ToolKind::Subagent
+        && let Some(tool) = item.tool.as_mut()
+    {
+        tool.agent_type = "OpenCode".to_owned();
+    }
     item.at_unix_millis = super::now_unix_millis();
     apply_status(
         &mut item,
@@ -1560,6 +1580,37 @@ fn build_tool(update: &Value) -> Option<v1::ChatItem> {
             .unwrap_or_default(),
     );
     Some(item)
+}
+
+/// What a delegated task row says it was asked: the title when one was
+/// given, else the first line of the task.
+fn delegate_detail(update: &Value) -> String {
+    for field in ["rawInput", "input"] {
+        let Some(value) = update.get(field) else {
+            continue;
+        };
+        let value = match value {
+            Value::String(text) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let title = value
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if !title.is_empty() {
+            return title.chars().take(200).collect();
+        }
+        let task = value
+            .get("task")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let line = task.lines().next().unwrap_or_default().trim();
+        if !line.is_empty() {
+            return line.chars().take(200).collect();
+        }
+    }
+    tool_detail(update).unwrap_or_default()
 }
 
 /// Folds a `tool_call_update` into an existing row: its status, the command it
@@ -1591,8 +1642,19 @@ fn apply_tool_update(item: &mut v1::ChatItem, update: &Value) -> bool {
     {
         let bounded: String = output.chars().take(16 * 1024).collect();
         tool.output_truncated = output.chars().count() > 16 * 1024;
-        tool.output_preview = bounded;
+        tool.output_preview = bounded.clone();
         changed = true;
+        if tool.kind == i32::from(ToolKind::Subagent)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&bounded)
+        {
+            if let Some(child) = parsed.get("childPaneId").and_then(Value::as_str) {
+                tool.child_pane_id = child.to_owned();
+                tool.result_summary = "delegated".to_owned();
+            }
+            if let Some(task) = parsed.get("taskId").and_then(Value::as_str) {
+                tool.task_id = task.to_owned();
+            }
+        }
     } else if update.get("status").and_then(Value::as_str) == Some("failed") {
         // A failed call says why under `rawOutput.error`, where its
         // `content` can be bare: the row shows the reason, not nothing.

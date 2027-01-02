@@ -68,6 +68,8 @@ use status::{
     RepositoryIdentity, discover_repository, read_status_cancellable, validate_metadata_capability,
 };
 mod watch;
+mod worktree;
+pub(crate) use worktree::{DelegateWorktree, create_delegate_worktree, remove_delegate_worktree};
 
 /// Standard repository excludes, including the common directory of a linked
 /// worktree. This is configuration only, never a directory-list capability.
