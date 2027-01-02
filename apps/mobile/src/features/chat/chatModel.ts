@@ -334,8 +334,9 @@ export const EDIT_STARTING = "The agent is still starting.";
  */
 export function stopAction(pane: ChatPane | undefined, stopping: boolean): "none" | "sendNow" | "interrupt" {
   if (stopping) return "none";
-  // OpenCode cannot expedite a follow-up without cancelling the step.
-  if (pane?.state?.adapterId === "opencode") return "interrupt";
+  // OpenCode and DeepSeek Harness cannot expedite a follow-up without
+  // cancelling the step.
+  if (pane?.state?.adapterId === "opencode" || pane?.state?.adapterId === "dsh") return "interrupt";
   return pane?.items.some((item) => item.queued) ? "sendNow" : "interrupt";
 }
 

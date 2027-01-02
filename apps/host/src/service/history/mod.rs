@@ -571,6 +571,8 @@ fn generic(title: &str) -> bool {
             | "claude-code"
             | "opencode"
             | "pi"
+            | "dsh"
+            | "deepseek harness"
             // What tmux names a tab after the shell a launch starts in.
             | "sh"
             | "bash"

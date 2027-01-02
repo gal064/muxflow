@@ -859,6 +859,11 @@ pub(crate) fn manage(verb: &str, arguments: Vec<String>) -> anyhow::Result<()> {
         .as_deref()
         .map(|id| crate::service::agents::adapters::by_id(id).context("unsupported hook adapter"))
         .transpose()?;
+    if let Some(adapter) = selected
+        && !adapter.supports_hooks()
+    {
+        bail!("{} does not support lifecycle hooks", adapter.id());
+    }
     let config_override = match (settings_path, selected) {
         (Some(path), Some(adapter)) => Some((adapter.id(), path)),
         (Some(_), None) => {
@@ -1542,7 +1547,7 @@ fn prune_fallbacks(runtime: &Path, prefix: &str) {
 fn parse_adapter(arguments: &[String]) -> anyhow::Result<v1::AgentAdapterKind> {
     let value = Options::parse(arguments)
         .adapter
-        .context("hook ingest requires --adapter codex|claude-code|pi|opencode")?;
+        .context("hook ingest requires --adapter codex|claude-code|pi|opencode|dsh")?;
     crate::service::agents::adapters::by_id(&value)
         .map(|adapter| adapter.legacy_kind())
         .ok_or_else(|| anyhow::anyhow!("unsupported hook adapter"))

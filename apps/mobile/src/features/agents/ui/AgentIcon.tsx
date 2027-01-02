@@ -1,6 +1,6 @@
 import Svg, { Circle, G, Path } from "react-native-svg";
 
-import { CLAUDE_ICON, CODEX_ICON, GENERIC_ICON, isClaudeAdapter, isCodexAdapter, isOpencodeAdapter, isPiAdapter, OPENCODE_ICON, PI_ICON, PIN_ICON } from "../agentIconPaths";
+import { CLAUDE_ICON, CODEX_ICON, DSH_ICON, GENERIC_ICON, isClaudeAdapter, isCodexAdapter, isDshAdapter, isOpencodeAdapter, isPiAdapter, OPENCODE_ICON, PI_ICON, PIN_ICON } from "../agentIconPaths";
 
 /**
  * The adapter marks, drawn from the desktop's geometry (`agentIconPaths.ts`,
@@ -42,6 +42,13 @@ export function AgentIcon({ adapterId, size, color }: { adapterId: string; size:
           <Path d={OPENCODE_ICON.frame} fill={color} />
           <Path d={OPENCODE_ICON.block} fill={color} opacity={OPENCODE_ICON.blockOpacity} />
         </G>
+      </Svg>
+    );
+  }
+  if (isDshAdapter(adapterId)) {
+    return (
+      <Svg height={size} viewBox={DSH_ICON.viewBox} width={size}>
+        <Path d={DSH_ICON.path} fill={color} />
       </Svg>
     );
   }

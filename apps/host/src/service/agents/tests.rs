@@ -205,7 +205,7 @@ fn lifecycle_change_time_ignores_same_status_hooks_and_advances_on_transition() 
 
 #[test]
 fn retained_dead_panes_neither_keep_nor_discover_agents_from_cached_commands() {
-    for command in ["claude", "codex", "pi", "opencode"] {
+    for command in ["claude", "codex", "pi", "opencode", "dsh"] {
         let runtime = runtime("retained-dead-pane");
         let mut snapshot = topology(command);
         assert!(runtime.reconcile_topology(&snapshot, "server-a").unwrap());

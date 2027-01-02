@@ -1,7 +1,7 @@
-# Codex, Claude Code, pi and OpenCode hooks
+# Codex, Claude Code, pi, OpenCode and DeepSeek Harness hooks
 
-Codex, Claude Code, pi and OpenCode are the agent adapters. The app can launch them or
-detect manually started processes.
+Codex, Claude Code, pi, OpenCode and DeepSeek Harness are the agent adapters.
+The app can launch them or detect manually started processes.
 
 **Hooks are the primary source of lifecycle state.** For Codex, the daemon also
 watches each active child's exact turn in the transcript identified by that
@@ -186,6 +186,30 @@ The full TUI's command line has no fork option (forking there is a palette
 action), so branch uses `opencode mini --session <id> --fork`, OpenCode's
 minimal interface. `mini` loads no TUI plugins, so a branched session's state is
 not reported.
+
+## DeepSeek Harness
+
+DeepSeek Harness (`dsh`) ships no interactive terminal profile in 0.4.0-rc.2
+and no lifecycle hook bridge. Its chat runs the automation-only ACP profile,
+`dsh --profile acp` (or `dsh acp`), which `chat-pipe` carries to the pane's
+socket. muxflow writes a managed Cordis plugin to the runtime directory and
+injects it with `--patch` when it starts the pane. The plugin listens to the
+harness's `agent/created`, `session/event`, `agent/paused`, `agent/resumed`
+and `session/disposed` events and reports the lifecycle names the adapter maps
+(`SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`,
+`Stop`, `StopFailure`, `SessionEnd`) through `muxflow-host hook ingest
+--adapter dsh`. It also writes each root session's committed events to a
+history snapshot under the runtime directory, which the chat reads on resume
+to rebuild its timeline. There is no hook file to install, so the adapter
+reports `supportsHooks: false` and stays out of `muxflow-host hook
+status|install|uninstall`.
+
+The ACP profile takes no model or effort flag, so `terminal_options` is empty.
+It has no `session/load` replay and no fork: history comes from the plugin's
+snapshot, and a branch starts a fresh ACP pane. Resume uses `session/resume`
+when the pane carries a session id; a reconnect to the same live process
+reuses its active session because ACP refuses to resume one that is already
+active.
 
 ## Events taken, and the gaps
 

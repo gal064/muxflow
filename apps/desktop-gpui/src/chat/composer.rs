@@ -227,8 +227,10 @@ impl ChatPane {
     /// A message sent while the agent works waits for it: Escape has it
     /// answered now rather than stop the agent.
     pub(super) fn escape_sends_now(&self) -> bool {
-        // OpenCode cannot expedite a follow-up without cancelling the step.
-        self.chat.state.adapter_id != "opencode" && self.chat.items.iter().any(|item| item.queued)
+        // OpenCode and DeepSeek Harness cannot expedite a follow-up without
+        // cancelling the step.
+        !matches!(self.chat.state.adapter_id.as_str(), "opencode" | "dsh")
+            && self.chat.items.iter().any(|item| item.queued)
     }
 
     /// Escape anywhere in the chat that nothing inside it took: closes a

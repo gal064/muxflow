@@ -127,6 +127,7 @@ impl HookManager {
         running: &std::collections::BTreeSet<&str>,
     ) -> Vec<ObservedAdapter> {
         adapters::all()
+            .filter(|adapter| adapter.supports_hooks())
             .map(|adapter| {
                 let config_path = self.config_path(adapter);
                 let observed = match self.inspect_wiring(adapter, &config_path, running) {
@@ -226,7 +227,7 @@ impl HookManager {
     /// rules as install/uninstall so packaging cannot drift from hook formats.
     pub(crate) fn managed_adapters(&self) -> anyhow::Result<Vec<&'static str>> {
         let mut managed = Vec::new();
-        for adapter in adapters::all() {
+        for adapter in adapters::all().filter(|adapter| adapter.supports_hooks()) {
             let path = self.config_path(adapter);
             let owned = if let Some(files) = adapter.managed_files(&self.helper_path) {
                 // A managed plugin directory is ours when any file we would write
@@ -263,6 +264,9 @@ impl HookManager {
         action: v1::HookManagementAction,
     ) -> anyhow::Result<v1::HookManagementPlan> {
         let adapter_impl = adapters::adapter(adapter).context("agent adapter is required")?;
+        if !adapter_impl.supports_hooks() {
+            bail!("{} does not support lifecycle hooks", adapter_impl.id());
+        }
         let path = self.config_path(adapter_impl);
         if let Some(files) = adapter_impl.managed_files(&self.helper_path) {
             return self.review_tree(adapter, action, &path, &files);
@@ -753,6 +757,7 @@ impl WiringCache {
                 Err(error) => {
                     let detail = error.to_string();
                     return adapters::all()
+                        .filter(|adapter| adapter.supports_hooks())
                         .map(|adapter| {
                             (
                                 adapter,
@@ -807,7 +812,7 @@ impl HookManager {
     fn wiring_fingerprint(&self) -> Vec<u8> {
         let mut fingerprint = Vec::new();
         fingerprint.extend_from_slice(self.helper_path.to_string_lossy().as_bytes());
-        for adapter in adapters::all() {
+        for adapter in adapters::all().filter(|adapter| adapter.supports_hooks()) {
             let path = self.config_path(adapter);
             fingerprint.push(0);
             fingerprint.extend_from_slice(path.to_string_lossy().as_bytes());

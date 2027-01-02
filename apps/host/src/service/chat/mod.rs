@@ -32,6 +32,7 @@ mod attach;
 mod claude;
 mod codex;
 mod convert;
+mod dsh;
 mod items;
 mod naming;
 mod opencode;
@@ -1296,6 +1297,7 @@ fn registered_providers(
         providers.push(Arc::new(claude::ClaudeProvider));
         providers.push(Arc::new(codex::CodexProvider));
         providers.push(Arc::new(opencode::OpenCodeProvider));
+        providers.push(Arc::new(dsh::DshProvider));
     }
     if test_build || scripted::enabled(scripted_switch) {
         providers.push(Arc::new(scripted::ScriptedProvider::new(step)));

@@ -4,6 +4,7 @@ use tmux_agent_protocol::v1;
 
 use crate::service::topology::agent_title_suffix;
 
+mod dsh;
 mod opencode;
 mod pi;
 
@@ -86,6 +87,12 @@ pub(crate) trait AgentAdapter: Send + Sync {
         5
     }
     fn hook_trust_guidance(&self) -> &'static str;
+    /// Whether this adapter has a lifecycle hook configuration this host can
+    /// install and inspect. A harness that reports lifecycle only through its
+    /// chat link answers false and stays out of the hook installer.
+    fn supports_hooks(&self) -> bool {
+        true
+    }
     fn identifies_process(&self, command: &str) -> bool;
     fn launch(&self, native_session_id: Option<&str>) -> LaunchSpec;
     /// Continues a copy of a conversation under a new native session. Required
@@ -149,7 +156,7 @@ pub(crate) trait AgentAdapter: Send + Sync {
             display_name: self.display_name().into(),
             supports_launch: true,
             supports_resume: true,
-            supports_hooks: true,
+            supports_hooks: self.supports_hooks(),
             supports_process_detection: true,
             hook_config_path: self.hook_path(home).to_string_lossy().into_owned(),
             hook_events: self
@@ -426,11 +433,13 @@ pub(crate) fn adapter(kind: v1::AgentAdapterKind) -> Option<&'static dyn AgentAd
     static CLAUDE: ClaudeCodeAdapter = ClaudeCodeAdapter;
     static PI: pi::PiAdapter = pi::PiAdapter;
     static OPENCODE: opencode::OpenCodeAdapter = opencode::OpenCodeAdapter;
+    static DSH: dsh::DshAdapter = dsh::DshAdapter;
     [
         &CODEX as &dyn AgentAdapter,
         &CLAUDE as &dyn AgentAdapter,
         &PI as &dyn AgentAdapter,
         &OPENCODE as &dyn AgentAdapter,
+        &DSH as &dyn AgentAdapter,
     ]
     .into_iter()
     .find(|adapter| adapter.legacy_kind() == kind)
@@ -442,6 +451,7 @@ pub(crate) fn all() -> impl Iterator<Item = &'static dyn AgentAdapter> {
         v1::AgentAdapterKind::ClaudeCode,
         v1::AgentAdapterKind::Pi,
         v1::AgentAdapterKind::Opencode,
+        v1::AgentAdapterKind::Dsh,
     ]
     .into_iter()
     .filter_map(adapter)
@@ -686,6 +696,7 @@ mod tests {
                 v1::AgentHookWiring::NotWired,
                 v1::AgentHookWiring::Absent,
                 v1::AgentHookWiring::Absent,
+                v1::AgentHookWiring::Absent,
             ])
             .map(|(adapter, state)| {
                 (
@@ -700,7 +711,7 @@ mod tests {
             })
             .collect();
         let descriptors = descriptors(home, &observed);
-        assert_eq!(descriptors.len(), 4);
+        assert_eq!(descriptors.len(), 5);
         let codex = adapter(v1::AgentAdapterKind::Codex).unwrap();
         assert_eq!(codex.hook_path(home), home.join(".codex/hooks.json"));
         assert_eq!(codex.hook_events().len(), 10);
@@ -756,6 +767,7 @@ mod tests {
                 ("claude-code", v1::AgentHookWiring::NotWired as i32, true),
                 ("pi", v1::AgentHookWiring::Absent as i32, false),
                 ("opencode", v1::AgentHookWiring::Absent as i32, false),
+                ("dsh", v1::AgentHookWiring::Absent as i32, false),
             ]
         );
         let pi = adapter(v1::AgentAdapterKind::Pi).unwrap();
@@ -785,6 +797,10 @@ mod tests {
                 .managed_files(Path::new("/opt/muxflow-host"))
                 .is_some()
         );
+        let dsh = adapter(v1::AgentAdapterKind::Dsh).unwrap();
+        assert_eq!(dsh.descriptor(home, &observed[4].1).id, "dsh");
+        assert!(!dsh.descriptor(home, &observed[4].1).supports_hooks);
+        assert_eq!(dsh.display_name(), "DeepSeek Harness");
     }
 
     /// Only a running subagent extends the user's turn. Ordinary background
