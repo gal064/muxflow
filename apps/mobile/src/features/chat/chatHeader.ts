@@ -26,7 +26,7 @@ export interface HeaderLine {
 export function headerState(pane: ChatPane | undefined, connected: boolean, finished = false): HeaderState | undefined {
   if (!connected || !pane || pane.status === "opening" || pane.status === "error") return undefined;
   const connection = pane.state?.connection;
-  if (pane.status === "gone" || connection === ChatConnection.ENDED || connection === ChatConnection.FAILED) return { word: "Ended", mark: "idle" };
+  if (pane.status === "gone" || connection === ChatConnection.ENDED || (connection === ChatConnection.FAILED && !pane.state?.pending)) return { word: "Ended", mark: "idle" };
   switch (turnOf(pane)) {
     case ChatTurnState.WORKING:
       return { word: "Working", mark: "working" };

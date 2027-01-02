@@ -194,6 +194,21 @@ describe("phone chat mocks", () => {
     writeRender("permission", view.toJSON());
   });
 
+  it("keeps a live request answerable if history fails to load", () => {
+    const calls = newCalls();
+    const pane = paneFrom([
+      snapshotEvent(5n, []),
+      stateEvent(6n, state({ connection: ChatConnection.FAILED, failure: "History unavailable", turn: ChatTurnState.WAITING, pending: permissionRequest() })),
+    ]);
+    const view = render(<Harness calls={calls} pane={pane} />);
+    expect(textOf(view.toJSON())).toContain("History unavailable");
+    expect(byText(view, "Deny").props.disabled).toBeFalsy();
+    press(byText(view, "Deny"));
+    expect(calls.answers).toEqual([{ kind: "permission", allow: false }]);
+    rerender(view, <Harness calls={calls} pane={pane} connected={false} />);
+    expect(byText(view, "Deny").props.disabled).toBe(true);
+  });
+
   it("Question from the agent: one option per row, Other with a field, 1 of 2, then Submit", () => {
     const calls = newCalls();
     const pane = paneFrom([snapshotEvent(0n, chatItems()), ...questionTurnEvents(0n)]);

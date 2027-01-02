@@ -229,6 +229,10 @@ What differs from the plan above:
   says (`CLAUDE_CONFIG_DIR`, else its `HOME`), not in the daemon's home.
 - **Status.** The chat reports through the hook ingest path what no hook says:
   blocked on a pending request and its end, and a Claude turn that was stopped.
+- **Codex history.** On 0.180.0, resume and fork use `excludeTurns`. The host
+  pages through `thread/turns/list` and `thread/items/list` with image references
+  (`deferImages`, which requires `experimentalApi`). Each page must fit the
+  64 MiB WebSocket limit.
 - **Codex speed** goes with a turn only once it was chosen in the chat. Until
   then the thread keeps the service tier it was configured with, which may be
   one the chat has no name for.
@@ -244,8 +248,7 @@ a side fork in Chat mode therefore leaves the fork the terminal made behind,
 unused; conversion on a macOS host is written but has run on no Mac yet (see
 "After the owner's first questions"); a request
 Codex was waiting on is not shown again after a daemon restart (stop the turn);
-Codex history arrives as one message (bounded at 64 MiB) and is not paged; Codex
-keeps nothing of an answer that was stopped part of the way; `codex resume
+Codex keeps nothing of an answer that was stopped part of the way; `codex resume
 --last` is mapped to `thread/list` and was not run against a real server. An
 answer that was streaming when the daemon restarted shows only what arrived
 after the restart until the answer ends and replaces it; a Codex answer stopped
