@@ -544,10 +544,14 @@ async fn the_recorded_session_reads_as_the_conversation_it_was() {
     );
     let mut lines = links.next().unwrap().lines().peekable();
     replay.connect(&tag(THREAD, Launch::default()));
-    replay.play(&mut lines, "@thread/resume");
+    replay.play_before(&mut lines, "@thread/resume");
+    paged(
+        &mut replay,
+        serde_json::from_str(lines.next().unwrap()).unwrap(),
+    );
     assert_eq!(
         replay.last_asked("thread/resume")["params"],
-        json!({"threadId": THREAD})
+        json!({"threadId": THREAD, "excludeTurns": true})
     );
     replay.client.assert_settled();
     assert_eq!(replay.client.items, shown, "{:#?}", replay.client.outline());
@@ -573,7 +577,11 @@ async fn the_recorded_session_reads_as_the_conversation_it_was() {
     replay.disconnect();
     let mut lines = links.next().unwrap().lines().peekable();
     replay.connect(&tag(THREAD, Launch::default()));
-    replay.play(&mut lines, "@thread/resume");
+    replay.play_before(&mut lines, "@thread/resume");
+    paged(
+        &mut replay,
+        serde_json::from_str(lines.next().unwrap()).unwrap(),
+    );
     // The turn is still the server's, and what was said of it still shown.
     // A thread in a turn is one the server's hooks speak for.
     assert_eq!(replay.reports.len(), reported);
@@ -645,12 +653,8 @@ async fn a_thread_is_opened_the_way_its_agent_was_started() {
             opened["params"].clone(),
         )
     };
-    let checked = json!({"approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
-                         "sandbox": "workspace-write"});
-    let with = |mut params: Value, name: &str, value: &str| {
-        params[name] = json!(value);
-        params
-    };
+    let resumed = json!({"approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
+                         "sandbox": "workspace-write", "threadId":"other", "excludeTurns":true});
     assert_eq!(
         params(
             Launch {
@@ -675,22 +679,27 @@ async fn a_thread_is_opened_the_way_its_agent_was_started() {
     };
     assert_eq!(
         params(session(false), ""),
-        (
-            "thread/resume".to_owned(),
-            with(checked.clone(), "threadId", "other")
-        )
+        ("thread/resume".to_owned(), resumed.clone())
     );
+    let mut forked = resumed;
+    forked["deferGoalContinuation"] = json!(true);
     assert_eq!(
         params(session(true), ""),
-        (
-            "thread/fork".to_owned(),
-            with(checked.clone(), "threadId", "other")
-        )
+        ("thread/fork".to_owned(), forked)
     );
     // A pane that has its thread already goes back to it, however it started.
     assert_eq!(
-        params(session(true), THREAD),
-        ("thread/resume".to_owned(), json!({"threadId": THREAD}))
+        params(
+            Launch {
+                model: "original-model".into(),
+                ..session(true)
+            },
+            THREAD
+        ),
+        (
+            "thread/resume".to_owned(),
+            json!({"threadId": THREAD, "excludeTurns": true})
+        )
     );
 
     // The newest thread of the folder is asked for first, and resumed; with
@@ -743,7 +752,7 @@ async fn a_replys_fork_is_the_thread_through_that_turn() {
     replay.play(&mut lines, "@skills/list");
     assert_eq!(
         replay.last_asked("thread/fork")["params"],
-        json!({"threadId": "other", "lastTurnId": "t1", "approvalPolicy": "on-request",
+        json!({"threadId": "other", "lastTurnId": "t1", "excludeTurns": true, "deferGoalContinuation":true, "approvalPolicy": "on-request",
                "approvalsReviewer": "auto_review", "sandbox": "workspace-write"})
     );
 
@@ -1799,7 +1808,10 @@ async fn a_message_that_joined_a_goals_turn_is_not_read_back_as_its_opener() {
         turn("k1", json!([{"type": "contextCompaction", "id": "cc1"}])),
     ];
     let thread = json!({"id": THREAD, "turns": turns});
-    replay.agent(&json!({"id": "@thread/resume", "result": {"thread": thread}}).to_string());
+    paged(
+        &mut replay,
+        json!({"id": "@thread/resume", "result": {"thread": thread}}),
+    );
     assert!(replay.client.item("g1").unwrap().rewindable);
     assert!(!replay.client.item("m2").unwrap().rewindable);
     assert_eq!(replay.fork("a2").unwrap().resume_at, "t2");
@@ -2452,6 +2464,7 @@ async fn a_thread_goes_by_its_own_name_and_a_new_one_by_its_start() {
     copy.connect(&tag("", named.clone()));
     initialized(&mut copy);
     copy.agent(&thread_open("thread/fork", json!("Source name")));
+    page(&mut copy, "turns", json!([]), None);
     assert_eq!(copy.titles, ["Fix tests (fork)"]);
     assert_eq!(
         copy.last_asked("thread/name/set")["params"],
@@ -2462,6 +2475,7 @@ async fn a_thread_goes_by_its_own_name_and_a_new_one_by_its_start() {
     resumed.connect(&tag(THREAD, named));
     initialized(&mut resumed);
     resumed.agent(&thread_open("thread/resume", json!("Mine")));
+    page(&mut resumed, "turns", json!([]), None);
     assert_eq!(resumed.titles, ["Mine"]);
     assert!(
         resumed
@@ -2567,10 +2581,10 @@ async fn a_review_read_back_is_in_order_and_not_interrupted() {
             {"type": "agentMessage", "id": "m", "text": "Looks right."},
         ]},
     ]);
-    replay.agent(
-        &json!({"id": "@thread/resume", "result": {
-            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
-        .to_string(),
+    paged(
+        &mut replay,
+        json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}}),
     );
     let ids: Vec<&str> = replay
         .client
@@ -2600,10 +2614,10 @@ async fn a_review_running_when_read_back_takes_no_message() {
         assert!(!replay.client.item("m1").unwrap().queued);
         replay.connect(&tag(THREAD, Launch::default()));
         initialized(&mut replay);
-        replay.agent(
-            &json!({"id": "@thread/resume", "result": {
-                "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
-            .to_string(),
+        paged(
+            &mut replay,
+            json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}}),
         );
         assert!(replay.client.item("m1").unwrap().queued);
         replay.send("m2", "and then this");
@@ -2652,10 +2666,10 @@ async fn a_review_never_entered_keeps_its_steps_where_it_ran() {
             {"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "next"}]},
         ]},
     ]);
-    replay.agent(
-        &json!({"id": "@thread/resume", "result": {
-            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
-        .to_string(),
+    paged(
+        &mut replay,
+        json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}}),
     );
     let ids: Vec<&str> = replay
         .client
@@ -2683,10 +2697,10 @@ async fn a_subagent_read_back_ends_as_its_activities_or_its_thread_say() {
             sub_agent("a-done", "completed", "sub-a"),
         ]},
     ]);
-    replay.agent(
-        &json!({"id": "@thread/resume", "result": {
-            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
-        .to_string(),
+    paged(
+        &mut replay,
+        json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}}),
     );
     let ids: Vec<&str> = replay
         .client
@@ -3033,10 +3047,10 @@ async fn a_message_sent_again_after_a_stop_is_read_back_once() {
             {"type": "agentMessage", "id": "a", "text": "Banana."},
         ]},
     ]);
-    replay.agent(
-        &json!({"id": "@thread/resume", "result": {
-            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}})
-        .to_string(),
+    paged(
+        &mut replay,
+        json!({"id": "@thread/resume", "result": {
+            "thread": {"id": THREAD, "name": "n", "turns": turns}, "model": "m"}}),
     );
     let ids: Vec<&str> = replay
         .client
@@ -3209,7 +3223,7 @@ fn read_back(resumed: &str) -> Replay<Codex> {
     let mut replay = replay();
     replay.connect(&tag(&thread, Launch::default()));
     initialized(&mut replay);
-    replay.agent(&answer.to_string());
+    paged(&mut replay, answer);
     replay
 }
 
@@ -3457,4 +3471,242 @@ async fn live_codex_says_a_subagent_came_back_while_no_turn_ran() {
         said,
         "live and read back differ"
     );
+}
+
+fn page(replay: &mut Replay<Codex>, kind: &str, data: Value, next: Option<&str>) {
+    replay.agent(
+        &json!({"id":format!("@thread/{kind}/list"),
+        "result":{"data":data, "nextCursor":next}})
+        .to_string(),
+    );
+}
+
+/// Split recorded conversations into the two newest-first streams.
+fn paged(replay: &mut Replay<Codex>, mut answer: Value) {
+    let mut turns = answer["result"]["thread"]["turns"].take();
+    let mut entries = Vec::new();
+    for turn in turns.as_array_mut().unwrap() {
+        for item in turn["items"].take().as_array().unwrap() {
+            entries.push(json!({"turnId": turn["id"], "item":item}));
+        }
+    }
+    turns.as_array_mut().unwrap().reverse();
+    entries.reverse();
+    replay.agent(&answer.to_string());
+    let empty = turns.as_array().unwrap().is_empty();
+    page(replay, "turns", turns, None);
+    if !empty {
+        page(replay, "items", Value::Array(entries), None);
+    }
+}
+
+fn side_fork() -> Tag {
+    tag("", launch(&["fork", THREAD]).unwrap())
+}
+
+#[tokio::test]
+async fn a_side_question_waits_for_all_pages_and_is_sent_once_on_the_copy() {
+    let mut replay = replay();
+    replay.connect(&side_fork());
+    replay.send("question", "why?");
+    initialized(&mut replay);
+    replay.agent(r#"{"id":"@thread/fork","result":{"thread":{"id":"copy"}}}"#);
+    assert!(matches!(replay.jobs.as_slice(), [Job::Tag { thread, .. }] if thread == "copy"));
+    let params = &replay.last_asked("thread/turns/list")["params"];
+    assert_eq!(params["threadId"], "copy");
+    assert_eq!(params["itemsView"], "notLoaded");
+    assert_eq!(params["sortDirection"], "desc");
+    page(
+        &mut replay,
+        "turns",
+        json!([{"id":"new","status":"completed"}]),
+        Some("t"),
+    );
+    assert_eq!(
+        replay.last_asked("thread/turns/list")["params"]["cursor"],
+        "t"
+    );
+    page(
+        &mut replay,
+        "turns",
+        json!([{"id":"old","status":"completed"}]),
+        None,
+    );
+    assert_eq!(
+        replay.last_asked("initialize")["params"]["capabilities"]["experimentalApi"],
+        true
+    );
+    let params = &replay.last_asked("thread/items/list")["params"];
+    assert_eq!(params["deferImages"], true);
+    assert_eq!(params["threadId"], "copy");
+    assert_eq!(params["sortDirection"], "desc");
+    page(
+        &mut replay,
+        "items",
+        json!([
+            {"turnId":"new","item":{"type":"agentMessage","id":"reply","text":"answer"}},
+        ]),
+        Some("i"),
+    );
+    assert_eq!(
+        replay.last_asked("thread/items/list")["params"]["cursor"],
+        "i"
+    );
+    assert!(!replay.written.iter().any(|m| m["method"] == "turn/start"));
+    page(
+        &mut replay,
+        "items",
+        json!([
+            {"turnId":"new","item":{"type":"userMessage","id":"u","content":[{"type":"text","text":"ask"}]}},
+            {"turnId":"old","item":{"type":"agentMessage","id":"first","text":"first"}},
+        ]),
+        None,
+    );
+    let ids: Vec<_> = replay
+        .client
+        .items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(ids, ["first", "u", "reply", "question"]);
+    assert!(replay.client.item("u").unwrap().rewindable);
+    let starts: Vec<_> = replay
+        .written
+        .iter()
+        .filter(|m| m["method"] == "turn/start")
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0]["params"]["threadId"], "copy");
+    assert_eq!(starts[0]["params"]["clientUserMessageId"], "question");
+}
+
+#[tokio::test]
+async fn reconnect_during_paging_resumes_the_copy_even_before_its_tag_is_visible() {
+    let mut replay = replay();
+    replay.connect(&side_fork());
+    replay.send("question", "why?");
+    initialized(&mut replay);
+    replay.agent(r#"{"id":"@thread/fork","result":{"thread":{"id":"copy"}}}"#);
+    page(&mut replay, "turns", json!([{"id":"discarded"}]), None);
+    replay.disconnect();
+    replay.connect(&side_fork());
+    initialized(&mut replay);
+    assert_eq!(
+        replay.last_asked("thread/resume")["params"],
+        json!({"threadId":"copy","excludeTurns":true})
+    );
+    assert_eq!(times_asked(&replay, "thread/fork"), 1);
+    replay.agent(r#"{"id":"@thread/resume","result":{"thread":{"id":"copy"},"turnsBackwardsCursor":"tc","itemsBackwardsCursor":"ic"}}"#);
+    assert_eq!(
+        replay.last_asked("thread/turns/list")["params"]["cursor"],
+        "tc"
+    );
+    page(
+        &mut replay,
+        "turns",
+        json!([{"id":"running","status":"inProgress"}]),
+        None,
+    );
+    assert_eq!(
+        replay.last_asked("thread/items/list")["params"]["cursor"],
+        "ic"
+    );
+    replay.agent(r#"{"method":"item/agentMessage/delta","params":{"threadId":"copy","itemId":"a","delta":" world"}}"#);
+    replay.agent(r#"{"method":"item/completed","params":{"threadId":"copy","turnId":"running","item":{"id":"final","type":"agentMessage","text":"Done."}}}"#);
+    replay.agent(r#"{"method":"turn/completed","params":{"threadId":"copy","turn":{"id":"running","status":"completed"}}}"#);
+    // The replay also has an unanswered request from the previous link.
+    let id = &replay.last_asked("thread/items/list")["id"];
+    replay.agent(&json!({"id":id,"result":{"data":[{"turnId":"running","item":{"id":"a","type":"agentMessage","text":"hello"}}]}}).to_string());
+    assert_eq!(
+        replay
+            .client
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "final", "question"]
+    );
+    assert!(replay.client.item("question").unwrap().rewindable);
+    assert_eq!(replay.client.item("a").unwrap().text, "hello world");
+    assert!(!replay.client.item("a").unwrap().streaming);
+    assert_eq!(
+        replay.last_asked("turn/start")["params"]["threadId"],
+        "copy"
+    );
+    assert!(!replay.written.iter().any(|m| m["method"] == "turn/steer"));
+}
+
+#[tokio::test]
+async fn a_retried_message_already_in_the_restored_conversation_is_not_sent_again() {
+    let mut replay = replay();
+    replay.connect(&tag(THREAD, Launch::default()));
+    initialized(&mut replay);
+    replay.agent(&thread_open("thread/resume", json!("Mine")));
+    page(
+        &mut replay,
+        "turns",
+        json!([{"id":"t","status":"completed"}]),
+        None,
+    );
+    replay.send("q", "why?");
+    replay.send("echoed", "and this?");
+    replay.agent(r#"{"method":"item/completed","params":{"turnId":"t","item":{"type":"userMessage","id":"u2","clientId":"echoed","content":[{"type":"text","text":"and this?"}]}}}"#);
+    page(
+        &mut replay,
+        "items",
+        json!([
+            {"turnId":"t","item":{"type":"agentMessage","id":"a","text":"Done."}},
+            {"turnId":"t","item":{"type":"userMessage","id":"u","clientId":"q","content":[{"type":"text","text":"why?"}]}}
+        ]),
+        None,
+    );
+    assert_eq!(times_asked(&replay, "turn/start"), 0);
+    assert_eq!(times_asked(&replay, "turn/steer"), 0);
+    assert_eq!(replay.client.items.len(), 3);
+    assert!(!replay.client.item("echoed").unwrap().queued);
+    assert!(!replay.client.item("q").unwrap().queued);
+}
+
+#[tokio::test]
+async fn a_lost_fork_response_does_not_create_another_fork() {
+    let mut replay = replay();
+    replay.connect(&side_fork());
+    initialized(&mut replay);
+    replay.disconnect();
+    replay.connect(&side_fork());
+    initialized(&mut replay);
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert_eq!(times_asked(&replay, "thread/fork"), 1);
+}
+
+#[tokio::test]
+async fn a_failed_history_page_never_sends_a_held_question_or_claims_complete_history() {
+    let mut replay = replay();
+    replay.connect(&side_fork());
+    initialized(&mut replay);
+    replay.agent(r#"{"id":"@thread/fork","result":{"thread":{"id":"copy"}}}"#);
+    page(&mut replay, "turns", json!([]), None);
+    assert!(replay.client.state.history_complete);
+    replay.disconnect();
+    replay.connect(&tag("copy", Launch::default()));
+    initialized(&mut replay);
+    replay.send("q", "why?");
+    replay.agent(r#"{"id":"@thread/resume","result":{"thread":{"id":"copy"}}}"#);
+    page(&mut replay, "turns", json!([{"id":"t"}]), None);
+    replay.agent(r#"{"method":"item/tool/requestUserInput","id":10,"params":{"threadId":"copy","questions":[{"id":"why","question":"Why?"}]}}"#);
+    replay.agent(r#"{"id":"@thread/items/list","error":{"message":"History unavailable"}}"#);
+    assert_eq!(
+        replay.client.state.pending.as_ref().unwrap().request_id,
+        "10"
+    );
+    assert_eq!(
+        replay.client.state.connection,
+        i32::from(Connection::Failed)
+    );
+    assert!(!replay.client.state.history_complete);
+    assert_eq!(replay.client.state.failure, "History unavailable");
+    assert!(!replay.written.iter().any(|m| m["method"] == "turn/start"));
 }

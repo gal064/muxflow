@@ -120,8 +120,9 @@ export function ChatView(props: ChatViewProps) {
   // An edit rewinds first, which waits for the agent to be ready; a new message the host holds until then.
   const editRefusal = props.editing !== undefined && state?.connection === ChatConnection.CONNECTING ? EDIT_STARTING : undefined;
   const pending = turn === ChatTurnState.WAITING ? state?.pending : undefined;
-  const ended = pane?.status === "gone" || state?.connection === ChatConnection.ENDED || state?.connection === ChatConnection.FAILED;
-  const usable = connected && pane?.status === "open" && !ended;
+  // A failed history load can leave a live agent waiting for an answer.
+  const canAnswer = connected && pane?.status === "open" && state?.connection !== ChatConnection.ENDED;
+  const usable = canAnswer && state?.connection !== ChatConnection.FAILED;
   const banner = bannerFor(pane, connected);
 
   const shown = pane && pane.status !== "opening" ? pane : undefined;
@@ -205,7 +206,7 @@ export function ChatView(props: ChatViewProps) {
 
       {pending ? (
         <RequestDock
-          busy={props.busy || !usable}
+          busy={props.busy || !canAnswer}
           folded={folded}
           key={pending.requestId}
           onAnswer={props.onAnswer}

@@ -7,8 +7,10 @@
 //! thread is always named by its id, so a server shared between panes would
 //! change nothing here but which socket is used.
 //!
-//! The server keeps the conversation: what a chat opens on is what
-//! `thread/resume` returns, and a turn goes on while nobody is connected.
+//! The server keeps the conversation. Resume and fork open it by id,
+//! then the chat pages through its turns and items while live events wait.
+
+mod history;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -239,6 +241,7 @@ enum Asked {
     Latest,
     /// `thread/start`, `thread/resume` or `thread/fork`.
     Thread,
+    History(history::Page),
     /// `turn/start`: its answer names the turn.
     Turn,
     /// `turn/steer`, with the message it carried.
@@ -329,6 +332,9 @@ pub(super) struct Codex {
     thread: String,
     /// The pane has been told which thread is its own.
     noted: bool,
+    /// A lost fork response must never turn a reconnect into a second fork.
+    forking: bool,
+    history: Option<history::History>,
     /// The thread is loaded on this link and takes turns.
     ready: bool,
     ended: bool,
@@ -390,8 +396,6 @@ pub(super) struct Codex {
     /// The turn each subagent was spawned in, by its thread.
     spawned_in: BTreeMap<String, String>,
     naming: Naming,
-    /// The thread being opened is a new one: started, or a copy.
-    new_thread: bool,
     goal: Option<Goal>,
     /// The turn each of the user's messages was said in, by item id.
     said_in: BTreeMap<String, String>,
@@ -1055,10 +1059,6 @@ impl Codex {
 
     /// Starts on the thread the pane is for, or the one its launch names.
     fn open_thread(&mut self, out: &mut Output) {
-        self.new_thread = matches!(
-            (&self.launch.resume, self.thread.is_empty()),
-            (Resume::Fresh | Resume::Session { fork: true, .. }, true)
-        );
         let mut params = json!({});
         if !self.launch.model.is_empty() {
             params["model"] = json!(self.launch.model);
@@ -1070,11 +1070,12 @@ impl Codex {
         };
         let resumed = |mut params: Value, thread: &str| {
             params["threadId"] = json!(thread);
+            params["excludeTurns"] = json!(true);
             params
         };
         if !self.thread.is_empty() {
             // The thread is this chat's already, with the settings it has.
-            let params = json!({"threadId": self.thread});
+            let params = resumed(json!({}), &self.thread);
             return self.request("thread/resume", params, Asked::Thread, out);
         }
         params["approvalPolicy"] = json!(policy);
@@ -1087,8 +1088,17 @@ impl Codex {
             }
             Resume::Session { id, fork: true } => {
                 let mut params = resumed(params, &id);
-                // A reply's fork: through that turn, inclusive (0.169.0
-                // schema; not yet tried against a live server).
+                if self.forking {
+                    return self.failed(
+                        "The connection closed before Codex confirmed the fork.",
+                        out,
+                    );
+                }
+                self.forking = true;
+                // An inherited goal must not start a new turn between
+                // listing the fork's turns and reading their items.
+                params["deferGoalContinuation"] = json!(true);
+                // A reply's fork copies through that turn, inclusive.
                 if !self.launch.resume_at.is_empty() {
                     params["lastTurnId"] = json!(self.launch.resume_at);
                 }
@@ -1103,17 +1113,23 @@ impl Codex {
         }
     }
 
-    /// The answer to `thread/start`, `thread/resume` or `thread/fork`: the
-    /// thread, how it is set, and the conversation so far.
+    /// Record the thread before requesting history. A reconnect during a
+    /// fork's first page must resume the copy, never fork the source again.
     fn thread_opened(&mut self, result: &Value, out: &mut Output) {
         let thread = &result["thread"];
         let id = string(thread, "id");
         if id.is_empty() {
             return self.failed("The agent could not open the conversation.", out);
         }
+        let fresh = self.thread.is_empty() && matches!(self.launch.resume, Resume::Fresh);
+        let new_thread = fresh || self.forking;
         if id != self.thread {
             self.thread = id.to_owned();
             self.noted = false;
+        }
+        self.forking = false;
+        if !fresh {
+            self.note_thread(out);
         }
         // The thread's own name comes before the one the chat was started
         // under: the user may have renamed it since. A new thread is the
@@ -1121,7 +1137,7 @@ impl Codex {
         // its own: it goes by the one it was started under, and the server
         // is told so.
         let theirs = string(thread, "name");
-        let name = if self.new_thread && !self.launch.name.is_empty() {
+        let name = if new_thread && !self.launch.name.is_empty() {
             self.naming
                 .unsent
                 .get_or_insert_with(|| self.launch.name.clone());
@@ -1145,6 +1161,14 @@ impl Codex {
         let fast = string(result, "serviceTier") == FAST_TIER;
         options.speed = if fast { Speed::Fast } else { Speed::Standard }.into();
 
+        if fresh {
+            self.show_history(&[], Vec::new(), out);
+        } else {
+            self.read_history(result, out);
+        }
+    }
+
+    fn show_history(&mut self, turns: &[history::Turn], events: Vec<Value>, out: &mut Output) {
         let mut timeline: Vec<v1::ChatItem> = Vec::new();
         self.turns.clear();
         self.said_in.clear();
@@ -1163,17 +1187,16 @@ impl Codex {
         // The thread as read has every step of an ended turn ended.
         self.execs.clear();
         self.state.background.clear();
-        let turns = thread["turns"].as_array().map_or(&[][..], Vec::as_slice);
         // The steps of a review's own turn, by the turn of the review.
         let mut reviews: BTreeMap<&str, Vec<v1::ChatItem>> = BTreeMap::new();
         for turn in turns {
-            let running = string(turn, "status") == "inProgress";
-            let turn_id = string(turn, "id");
+            let running = turn.status == "inProgress";
+            let turn_id = turn.id.as_str();
             // A review's own turn is the one Codex stops, not the review's,
             // which is read after it.
             if running && self.root.as_deref() != Some(turn_id) {
                 self.turn = Some(turn_id.to_owned());
-                self.root = match string(turn, "rootTurnId") {
+                self.root = match turn.root.as_str() {
                     "" => None,
                     root => Some(root.to_owned()),
                 };
@@ -1185,9 +1208,9 @@ impl Codex {
             // turn as its root. It is read before that turn, and as
             // interrupted although it ended: its steps go under the review's
             // notice, and its prompt, which Codex wrote, is not shown.
-            let root = string(turn, "rootTurnId");
+            let root = turn.root.as_str();
             let inner = !root.is_empty() && root != turn_id;
-            let sources = turn["items"].as_array().map_or(&[][..], Vec::as_slice);
+            let sources = turn.items.as_slice();
             // A review or a compaction is a built-in's turn. A goal's has no
             // message either, and may compact.
             let is = |kind: &'static str| move |source: &Value| string(source, "type") == kind;
@@ -1284,7 +1307,7 @@ impl Codex {
                 let at = start + usize::from(opened_by);
                 timeline.splice(at..at, steps);
             }
-            if string(turn, "status") == "interrupted" && !inner && !dropped {
+            if turn.status == "interrupted" && !inner && !dropped {
                 let id = format!("{turn_id}-interrupted");
                 timeline.push(items::text(id, Kind::Notice, "Interrupted"));
             }
@@ -1300,22 +1323,31 @@ impl Codex {
                 }
             }
         }
-        if !self.turns.is_empty() {
-            self.note_thread(out);
-        } else if !self.launch.directories.is_empty() {
+        if self.turns.is_empty() && !self.launch.directories.is_empty() {
             // A new thread is told of the agent's other folders with its
             // first turn.
             self.permission_chosen = true;
         }
-        // What was sent before the thread was ready is still on its way.
-        let opens = self.turn.is_none();
-        for (index, held) in self.held.iter().enumerate() {
-            timeline.push(held.record_item(opens && index == 0, &mut self.queued));
-        }
         self.state.history_complete = true;
         out.reset(timeline, true);
-        self.ready = true;
         self.starting = false;
+        self.queued.clear();
+        for event in events {
+            self.server_event(&event, out);
+        }
+        // A retry after a lost acknowledgement may already be in a page
+        // or in a live echo received while the page was loading.
+        self.held
+            .retain(|held| !self.said_in.contains_key(&held.item_id));
+        // Finish the previous turn's events before placing the next message.
+        // A completion while paging can change which turn the message joins.
+        let opens = self.turn.is_none();
+        for (index, held) in self.held.iter().enumerate() {
+            out.publish(Change::Item(
+                held.record_item(opens && index == 0, &mut self.queued),
+            ));
+        }
+        self.ready = true;
         self.state.connection = Connection::Ready.into();
         self.publish_state(out);
         self.sync_agent_tasks(out);
@@ -1335,9 +1367,8 @@ impl Codex {
         self.ask_title(out);
     }
 
-    /// Notes the thread on the pane, for the daemon that comes next. Only a
-    /// thread that has had a turn: the server keeps no record of one that
-    /// has not, and could not open it again.
+    /// A resumed thread or fork can be tagged immediately. A fresh thread
+    /// only exists on disk once its first turn starts.
     fn note_thread(&mut self, out: &mut Output) {
         if !std::mem::replace(&mut self.noted, true) {
             out.job(Job::Tag {
@@ -1348,6 +1379,13 @@ impl Codex {
     }
 
     fn failed(&mut self, reason: &str, out: &mut Output) {
+        // Even on a failed page, the server can be waiting for an answer.
+        if let Some(history) = self.history.take() {
+            for event in history.events {
+                self.server_event(&event, out);
+            }
+        }
+        self.state.history_complete = false;
         self.state.connection = Connection::Failed.into();
         self.state.failure = reason.to_owned();
         self.publish_state(out);
@@ -2081,7 +2119,7 @@ impl Codex {
         Ok(())
     }
 
-    fn answered(&mut self, id: u64, message: &Value, out: &mut Output) {
+    fn answered(&mut self, id: u64, message: &mut Value, out: &mut Output) {
         let Some(asked) = self.asked.remove(&id) else {
             return;
         };
@@ -2137,7 +2175,7 @@ impl Codex {
                     self.open_thread(out);
                 }
             },
-            Asked::Thread if failed => {
+            Asked::Thread | Asked::History(_) if failed => {
                 let reason = match string(&message["error"], "message") {
                     "" => "The agent could not open the conversation.",
                     reason => reason,
@@ -2145,6 +2183,7 @@ impl Codex {
                 self.failed(reason, out);
             }
             Asked::Thread => self.thread_opened(result, out),
+            Asked::History(page) => self.history_page(page, &mut message["result"], out),
             Asked::Turn => {
                 self.starting = false;
                 if failed {
@@ -2284,6 +2323,15 @@ impl Codex {
             self.stopping = true;
             let params = json!({"threadId": self.thread, "turnId": turn});
             self.request("turn/interrupt", params, Asked::Other, out);
+        }
+    }
+
+    fn server_event(&mut self, message: &Value, out: &mut Output) {
+        let method = string(message, "method");
+        if message["id"].is_null() {
+            self.notification(method, &message["params"], out);
+        } else {
+            self.asked_by_server(&message["id"], method, &message["params"], out);
         }
     }
 
@@ -2596,8 +2644,12 @@ impl Dialect for Codex {
     fn connected(&mut self, tag: &Tag, out: &mut Output) -> Option<Job> {
         self.launch = tag.launch.clone();
         self.cwd.clone_from(&tag.cwd);
-        self.thread.clone_from(&tag.session);
-        self.noted = !self.thread.is_empty();
+        // A just-created copy may not have reached the pane yet. Only
+        // forget an untagged fresh thread, which Codex cannot resume.
+        if !tag.session.is_empty() || !self.noted {
+            self.thread.clone_from(&tag.session);
+            self.noted = !tag.session.is_empty();
+        }
         self.ready = false;
         self.asked.clear();
         self.pending.clear();
@@ -2632,12 +2684,14 @@ impl Dialect for Codex {
             }
         }
         self.state.connection = Connection::Connecting.into();
+        self.state.failure.clear();
         self.publish_state(out);
         let version = env!("CARGO_PKG_VERSION");
         let client = json!({"name": "muxflow", "title": "Muxflow", "version": version});
         self.request(
             "initialize",
-            json!({"clientInfo": client}),
+            // Request image references instead of inline bytes on history pages.
+            json!({"clientInfo": client, "capabilities": {"experimentalApi": true}}),
             Asked::Initialize,
             out,
         );
@@ -2645,20 +2699,17 @@ impl Dialect for Codex {
     }
 
     fn message(&mut self, message: &str, out: &mut Output) {
-        let Ok(message) = serde_json::from_str::<Value>(message) else {
+        let Ok(mut message) = serde_json::from_str::<Value>(message) else {
             return;
         };
-        let id = &message["id"];
-        match message["method"].as_str() {
-            Some(method) if !id.is_null() => {
-                self.asked_by_server(id, method, &message["params"], out);
+        if message["method"].is_string() {
+            if let Some(history) = &mut self.history {
+                history.events.push(message);
+            } else {
+                self.server_event(&message, out);
             }
-            Some(method) => self.notification(method, &message["params"], out),
-            None => {
-                if let Some(id) = id.as_u64() {
-                    self.answered(id, &message, out);
-                }
-            }
+        } else if let Some(id) = message["id"].as_u64() {
+            self.answered(id, &mut message, out);
         }
     }
 
@@ -2833,8 +2884,7 @@ impl Dialect for Codex {
     }
 
     /// A copy of the thread through the reply's turn: `thread/fork` with
-    /// `lastTurnId`, which takes no turn still in progress (0.169.0 schema;
-    /// not yet tried against a live server).
+    /// `lastTurnId`, which takes no turn still in progress.
     fn fork(&mut self, at: &ForkAt, _out: &mut Output) -> Result<ForkPlan, ChatError> {
         if self.ended {
             return Err(ChatError::new("chat_unavailable", "The agent has exited."));
@@ -2891,6 +2941,7 @@ impl Dialect for Codex {
     }
 
     fn disconnected(&mut self, out: &mut Output) {
+        self.history = None;
         self.ready = false;
         self.state.connection = Connection::Connecting.into();
         self.publish_state(out);
