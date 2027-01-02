@@ -81,7 +81,7 @@ export default Plugin.define({
         name: "delegate_task",
         options: { codemode: false },
         description:
-          "Start a child Muxflow chat beside this chat with only `task` as its first message. Choose another model with `model` (an id from this chat's catalog) and another provider with `provider` (an adapter id such as opencode or claude-code). Set `isolation:'worktree'` for a separate checkout from this chat's commit. Set `env` for environment overrides on the child's agent, such as ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for a Claude Code child. The child is listed in this chat's background tasks. Keep `taskId` for `task_status` and `task_cancel`. The child's reply wakes this chat when it finishes. No secrets in `task`.",
+          "Start a child Muxflow chat beside this chat with only `task` as its first message. Choose another model with `model` (an id from this chat's catalog) and another provider with `provider` (an adapter id such as opencode, claude-code, or codex). Set `isolation:'worktree'` for a separate checkout from this chat's commit. Set `env` for environment overrides on the child's agent, such as ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for a Claude Code child. The child is listed in this chat's background tasks. Keep `taskId` for `task_status` and `task_cancel`. The child's reply wakes this chat when it finishes. No secrets in `task`.",
         input: Schema.Struct({
           task: Schema.String.annotate({ description: "What the child is asked to do." }),
           model: Schema.optional(Schema.String).annotate({
@@ -94,7 +94,7 @@ export default Plugin.define({
             description: "shared (default) or worktree for a separate checkout.",
           }),
           provider: Schema.optional(Schema.String).annotate({
-            description: "Adapter id for the child, such as opencode or claude-code.",
+            description: "Adapter id for the child, such as opencode, claude-code, or codex.",
           }),
           env: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
             description: "Environment variables set for the child's agent.",

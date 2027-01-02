@@ -93,7 +93,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "delegate_task",
-            "description": "Start a child Muxflow chat beside this chat with only `task` as its first message. Choose another model with `model`, another provider with `provider` (an adapter id such as opencode or claude-code), a separate checkout with `isolation:'worktree'`, and environment overrides with `env` (such as ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for a Claude Code child). Keep `taskId` for `task_status` and `task_cancel`. The child's reply wakes this chat when it finishes. No secrets in `task`.",
+            "description": "Start a child Muxflow chat beside this chat with only `task` as its first message. Choose another model with `model`, another provider with `provider` (an adapter id such as opencode, claude-code, or codex), a separate checkout with `isolation:'worktree'`, and environment overrides with `env` (such as ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for a Claude Code child). Keep `taskId` for `task_status` and `task_cancel`. The child's reply wakes this chat when it finishes. No secrets in `task`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -101,7 +101,7 @@ fn tools() -> Value {
                     "model": { "type": "string", "description": "Model id for the child; omit to inherit this chat's model." },
                     "title": { "type": "string", "description": "A short title for the child chat." },
                     "isolation": { "type": "string", "enum": ["shared", "worktree"], "description": "shared (default) or worktree for a separate checkout." },
-                    "provider": { "type": "string", "description": "Adapter id for the child, such as opencode or claude-code." },
+                    "provider": { "type": "string", "description": "Adapter id for the child, such as opencode, claude-code, or codex." },
                     "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Environment variables set for the child's agent." }
                 },
                 "required": ["task"]
